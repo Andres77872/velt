@@ -1,0 +1,132 @@
+# Velt
+
+Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick conversations, screenshots and file attachments, reusable Markdown skills, and cited web answers using your own API keys.
+
+## Features
+
+- **Fast floating panel:** Summon and hide Velt from anywhere with a global shortcut while preserving your active session in memory.
+- **Bring your own provider:** Connect **OpenAI**, **Anthropic**, **OpenRouter**, or any **OpenAI-compatible** endpoint (Chat Completions or Responses API) with dynamic model catalog loading or manual model IDs.
+- **Screenshots & attachments:** Paste screenshots from the clipboard, drag and drop files onto the panel, or attach images and text files directly.
+- **Cited web search:** Use hosted OpenAI/Anthropic web search or connect **Brave Search**, **Serper.dev**, **Exa**, or **Tavily** for tool-driven web answers with clickable citations.
+- **Reusable skills:** Create, edit, and import `SKILL.md` prompts with optional Markdown reference files and activate them per turn.
+- **Secure local credentials:** API keys are stored in your OS credential store (Secret Service on Linux, Keychain on macOS) or kept in memory for the current session only.
+- **Bilingual UI:** Switch between **English** and **Español** directly from Settings.
+
+---
+
+## Install
+
+### Download a prebuilt release
+
+Download the latest package for your platform from **GitHub Releases**:
+
+#### Linux (`amd64`)
+
+- **Debian / Ubuntu (`.deb`):**
+  ```sh
+  sudo apt install ./velt_<version>_linux_amd64.deb
+  ```
+- **AppImage (`.AppImage`):**
+  ```sh
+  chmod +x ./velt_<version>_linux_amd64.AppImage
+  ./velt_<version>_linux_amd64.AppImage
+  ```
+- **Portable archive (`.tar.gz`):**
+  ```sh
+  tar -xzf velt_<version>_linux_amd64.tar.gz
+  ./velt_<version>_linux_amd64/velt
+  ```
+
+#### macOS (13+, Apple Silicon `arm64` & Intel `amd64`)
+
+- **Disk image (`.dmg`):** Open `velt_<version>_darwin_<arch>.dmg` and drag **Velt** into **Applications**.
+- **Archive (`.tar.gz`):** Extract `velt_<version>_darwin_<arch>.tar.gz` and open `Velt.app`.
+
+### Build from source
+
+**Prerequisites:** Rust 1.95+ and Node.js 22.12+.
+
+- **macOS:** Install Xcode Command Line Tools (`xcode-select --install`).
+- **Ubuntu / Debian:** Install the desktop development libraries:
+  ```sh
+  sudo apt install build-essential curl file \
+    libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev \
+    libayatana-appindicator3-dev librsvg2-dev libssl-dev
+  ```
+
+**Run in development mode:**
+
+```sh
+npm ci
+./scripts/dev.sh
+```
+
+**Build release bundles locally:**
+
+```sh
+./scripts/build.sh
+```
+
+Or target specific bundles:
+
+```sh
+./scripts/build.sh --bundles deb
+./scripts/build.sh --bundles appimage
+./scripts/build.sh --bundles tar
+./scripts/build.sh --bundles dmg        # macOS
+./scripts/build.sh --no-bundle          # Release binary only (target/release/velt)
+```
+
+Built packages are placed under `target/release/bundle/`.
+
+---
+
+## How to Use
+
+### 1. Connect a model
+
+1. Open **Settings** (`Ctrl+,` on Linux or `Cmd+,` on macOS) and go to **Connections**.
+2. Choose **OpenAI**, **Anthropic**, **OpenRouter**, or **OpenAI-compatible**.
+3. Enter your API key (saved to the OS credential store by default, or enable **Use for this session** to keep it in memory until you quit).
+4. Click **Load models** to browse and filter available models, or type a model ID manually.
+5. Enable the **Model capabilities** your model supports (images, function calling, provider web search), use **Test connection** to verify, and click **Save connection**.
+
+### 2. Everyday shortcuts & controls
+
+| Action | Shortcut / Command |
+| --- | --- |
+| Open or focus Velt | `Ctrl+Alt+Space` (configurable in **Settings → General**, or run `velt --show`) |
+| Start hidden in tray | `velt --background` |
+| Send message / New line | `Enter` / `Shift+Enter` |
+| Dismiss menu or hide panel | `Escape` (keeps current conversation) |
+| Open Settings | `Ctrl+,` (Linux) / `Cmd+,` (macOS) |
+| Zoom in / out / reset | `Ctrl`/`Cmd` + `+` / `-` / `0` |
+
+> On Wayland desktops where global shortcuts must be configured in system settings, **Settings → General** shows the current binding status and instructions for binding `velt --show`.
+
+### 3. Screenshots & attachments
+
+- Paste an image directly into the composer, drag and drop image or text files onto the panel, or click **Attach** to pick a file or pull image/text content from the clipboard.
+- Click an attached image chip to preview it at full resolution.
+
+### 4. Web search & citations
+
+1. Open **Settings → Tools** and allow web search for your connection.
+2. Select a search provider:
+   - **Automatic:** Uses hosted OpenAI or Anthropic search when available, otherwise falls back to Brave Search.
+   - **Brave Search**, **Serper.dev**, **Exa**, or **Tavily:** Add a saved or session key for that provider and make sure **Function calling** is enabled on your connection.
+3. Ask normally in the composer—the footer displays the active search provider, and answers that query the web include clickable source links.
+
+### 5. Skills
+
+- Open **Settings → Skills** to create, edit, import, or delete `SKILL.md` files and attach Markdown references.
+- Pick a skill from the composer before sending a message and optionally include its reference files for that turn.
+
+### 6. Language, session & local data
+
+- Switch between **English** and **Español** in **Settings → General → Interface language**.
+- Conversations live in memory for the current session; use **Stop**, **Retry**, **Copy**, or **New chat** inside the panel, and **Quit** to end the session.
+- **Data locations:**
+  - Settings: OS application config directory (`$XDG_CONFIG_HOME/io.velt.desktop/settings.json` on Linux, `~/Library/Application Support/io.velt.desktop/settings.json` on macOS).
+  - Skills: `$XDG_DATA_HOME/io.velt.desktop/skills/` (default `~/.local/share/io.velt.desktop/skills/`) on Linux, `~/Library/Application Support/io.velt.desktop/skills/` on macOS.
+  - API keys: OS credential store (Secret Service / macOS Keychain) unless set to session-only.

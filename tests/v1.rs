@@ -1,0 +1,550 @@
+use velt_core::{
+    Error, Result, attachments,
+    config::{Auth, Config, Dialect, Profile, Provider, SearchProvider, Secret, Vault},
+    locale::{Language, Message},
+    provider::{self, Input, ToolChoice},
+    skills::Skills,
+};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Default)]
+struct TestVault(Arc<Mutex<HashMap<String, String>>>);
+
+impl Vault for TestVault {
+    fn get(&self, id: &str) -> Result<Secret> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .map(Secret::new)
+            .ok_or_else(|| Error::message("Missing test credential"))
+    }
+
+    fn put(&self, id: &str, secret: &str) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(id.to_owned(), secret.to_owned());
+        Ok(())
+    }
+
+    fn remove(&self, id: &str) {
+        self.0.lock().unwrap().remove(id);
+    }
+}
+
+fn compatible(base: &str) -> Profile {
+    serde_json::from_value(json!({
+        "name":"Fixture", "provider":"compatible", "dialect":"chat_completions",
+        "model":"fixture", "base_url":base, "auth":"header", "key_header":"Ocp-Apim-Subscription-Key"
+    })).unwrap()
+}
+
+#[test]
+fn keys_are_destroyed_on_replacement_and_bound_to_endpoint() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let vault = TestVault::default();
+    let config = Config::open(path.clone(), Box::new(vault.clone())).unwrap();
+    let view = config
+        .save_profile(
+            compatible("https://gateway.example/proxy/v1/"),
+            Some(Secret::new("synthetic-key".to_owned())),
+            false,
+            false,
+        )
+        .unwrap();
+    let id = &view.selected_profile;
+    let profile = config.profile(id).unwrap();
+    assert_eq!(
+        profile.endpoint().unwrap().as_str(),
+        "https://gateway.example/proxy/v1/chat/completions"
+    );
+    assert_eq!(profile.key_header, "ocp-apim-subscription-key");
+    let wire = serde_json::to_string(&view).unwrap();
+    assert!(!wire.contains("synthetic-key") && !wire.contains("\"credential\""));
+    assert!(!fs::read_to_string(&path).unwrap().contains("synthetic-key"));
+    assert_eq!(
+        config.inference_key(&profile).unwrap().unwrap().as_str(),
+        "synthetic-key"
+    );
+    let mut edited: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    edited["profiles"][0]["base_url"] = json!("https://gateway.example/other-tenant/v1");
+    fs::write(&path, serde_json::to_vec(&edited).unwrap()).unwrap();
+    let reloaded = Config::open(path, Box::new(vault.clone())).unwrap();
+    assert!(
+        reloaded
+            .inference_key(&reloaded.profile(id).unwrap())
+            .is_err()
+    );
+
+    config
+        .save_profile(
+            profile.clone(),
+            Some(Secret::new("rotated-key".into())),
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(vault.0.lock().unwrap().len(), 1);
+    assert_eq!(
+        config.inference_key(&profile).unwrap().unwrap().as_str(),
+        "rotated-key"
+    );
+    config
+        .save_search_key(
+            SearchProvider::Brave,
+            Some(Secret::new("search-key".into())),
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        config.search_key(SearchProvider::Brave).unwrap().as_str(),
+        "search-key"
+    );
+    assert_eq!(
+        config.inference_key(&profile).unwrap().unwrap().as_str(),
+        "rotated-key"
+    );
+    config.remove_profile(id).unwrap();
+    assert!(vault.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn search_keys_migrate_brave_and_remain_bound_to_their_provider() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let vault = TestVault::default();
+    let reference = "00000000-0000-4000-8000-000000000001_brave-search";
+    vault.put(reference, "legacy-brave-key").unwrap();
+    fs::write(
+        &path,
+        json!({ "version": 1, "brave_credential": reference }).to_string(),
+    )
+    .unwrap();
+    let config = Config::open(path.clone(), Box::new(vault.clone())).unwrap();
+    assert_eq!(
+        config.search_key(SearchProvider::Brave).unwrap().as_str(),
+        "legacy-brave-key"
+    );
+    assert_eq!(
+        config.view().search_key_states[&SearchProvider::Brave],
+        "saved"
+    );
+    assert!(config.search_key(SearchProvider::Exa).is_err());
+
+    let view = config
+        .save_search_key(
+            SearchProvider::Exa,
+            Some(Secret::new("exa-key".into())),
+            false,
+        )
+        .unwrap();
+    config
+        .save_search_key(
+            SearchProvider::Tavily,
+            Some(Secret::new("tavily-key".into())),
+            true,
+        )
+        .unwrap();
+    assert!(!serde_json::to_string(&view).unwrap().contains(reference));
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(
+        !raw.contains("exa-key")
+            && !raw.contains("tavily-key")
+            && !raw.contains("brave_credential")
+    );
+    let mut settings: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(settings["search_credentials"]["brave"], reference);
+    settings["search_credentials"]["serper"] = settings["search_credentials"]["exa"].clone();
+    fs::write(&path, settings.to_string()).unwrap();
+
+    let reopened = Config::open(path, Box::new(vault.clone())).unwrap();
+    assert_eq!(
+        reopened.search_key(SearchProvider::Exa).unwrap().as_str(),
+        "exa-key"
+    );
+    assert!(reopened.search_key(SearchProvider::Serper).is_err());
+    assert!(reopened.search_key(SearchProvider::Tavily).is_err());
+    reopened
+        .save_search_key(SearchProvider::Exa, None, false)
+        .unwrap();
+    assert_eq!(vault.0.lock().unwrap().len(), 1);
+    assert_eq!(
+        reopened.search_key(SearchProvider::Brave).unwrap().as_str(),
+        "legacy-brave-key"
+    );
+}
+
+#[test]
+fn image_input_and_user_skill_workflow_use_each_dialect() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = Skills::new(root.path().join("skills"));
+    let markdown = "---\nname: release-notes\ndescription: Summarize release notes.\nallowed-tools: shell\n---\n\nExplain the current release.\n";
+    let summary = skills.save(markdown, None, true).unwrap();
+    let reference = root.path().join("context.md");
+    fs::write(&reference, "# Context\nA short note.").unwrap();
+    skills.add_reference(&summary.name, &reference).unwrap();
+    assert!(
+        skills
+            .select(&summary.name, &["../../settings.json".into()])
+            .is_err()
+    );
+    assert!(skills.save(markdown, Some("old-revision"), true).is_err());
+    let selection = skills
+        .select(&summary.name, &["context.md".into()])
+        .unwrap();
+    let image = attachments::from_rgba(2, 1, vec![255; 8]).unwrap();
+    assert!(
+        image
+            .view()
+            .preview
+            .unwrap()
+            .starts_with("data:image/png;base64,")
+    );
+    let input = Input {
+        question: "What is shown?".into(),
+        attachments: vec![Arc::new(image)],
+        skill: Some(Arc::new(selection)),
+        evidence: vec![],
+        deferred_text: false,
+        retained_excerpt: String::new(),
+    };
+    for (dialect, image_type) in [
+        (Dialect::Responses, "input_image"),
+        (Dialect::Messages, "image"),
+        (Dialect::ChatCompletions, "image_url"),
+    ] {
+        let message = input.message(dialect);
+        assert_eq!(message["role"], "user");
+        assert_eq!(message["content"][0]["type"], image_type);
+        assert!(
+            message["content"][1]["text"]
+                .as_str()
+                .unwrap()
+                .contains("A short note.")
+        );
+    }
+    let mut profile = compatible("https://gateway.example/v1");
+    profile.normalize().unwrap();
+    let body = provider::body(
+        &profile,
+        &[input.message(profile.dialect)],
+        &[],
+        ToolChoice::None,
+    );
+    assert!(body.get("tools").is_none() && body.get("store").is_none());
+    assert!(attachments::from_rgba(4096, 4096, vec![]).is_err());
+}
+
+#[test]
+fn configuration_rejects_redirect_like_bases_and_reserved_headers() {
+    let mut insecure = compatible("http://gateway.example/v1");
+    assert!(insecure.normalize().is_err());
+    let mut query = compatible("https://gateway.example/v1?token=secret");
+    assert!(query.normalize().is_err());
+    let mut header = compatible("https://gateway.example/v1");
+    header.key_header = "Host".into();
+    assert!(header.normalize().is_err());
+    assert!(provider::safe_url("file:///etc/hosts").is_none());
+}
+
+#[test]
+fn catalog_accepts_unsaved_drafts_and_keeps_saved_keys_bound_to_their_route() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = TestVault::default();
+    let config = Config::open(
+        directory.path().join("settings.json"),
+        Box::new(vault.clone()),
+    )
+    .unwrap();
+    let mut draft = compatible("https://gateway.example/tenant/v1/");
+    draft.model.clear();
+    draft.name.clear();
+    let (route, key) = config
+        .catalog_connection(draft, Some(Secret::new("draft-key".into())), false)
+        .unwrap();
+    assert_eq!(
+        route.models_endpoint().unwrap().as_str(),
+        "https://gateway.example/tenant/v1/models"
+    );
+    assert_eq!(route.key_header, "ocp-apim-subscription-key");
+    assert_eq!(key.unwrap().as_str(), "draft-key");
+    assert!(config.view().profiles.is_empty() && vault.0.lock().unwrap().is_empty());
+
+    let view = config
+        .save_profile(
+            compatible("https://gateway.example/tenant/v1"),
+            Some(Secret::new("saved-key".into())),
+            false,
+            false,
+        )
+        .unwrap();
+    let mut draft = config.profile(&view.selected_profile).unwrap();
+    draft.model.clear();
+    let (_, key) = config
+        .catalog_connection(draft.clone(), None, false)
+        .unwrap();
+    assert_eq!(key.unwrap().as_str(), "saved-key");
+    let (_, key) = config
+        .catalog_connection(draft.clone(), None, true)
+        .unwrap();
+    assert!(key.is_none());
+    draft.base_url = "https://gateway.example/other-tenant/v1".into();
+    let (_, key) = config.catalog_connection(draft, None, false).unwrap();
+    assert!(key.is_none());
+}
+
+#[test]
+fn openrouter_preset_uses_bearer_chat_completions_and_its_model_catalog() {
+    let mut profile: Profile = serde_json::from_value(json!({
+        "provider": "open_router",
+        "name": "OpenRouter",
+        "model": "vendor/model",
+        "dialect": "responses",
+        "auth": "none",
+        "base_url": "https://custom.example",
+        "capabilities": { "hosted_search": true }
+    }))
+    .unwrap();
+    profile.normalize().unwrap();
+    assert_eq!(profile.provider, Provider::OpenRouter);
+    assert_eq!(profile.auth, Auth::Bearer);
+    assert_eq!(profile.dialect, Dialect::ChatCompletions);
+    assert_eq!(
+        profile.endpoint().unwrap().as_str(),
+        "https://openrouter.ai/api/v1/chat/completions"
+    );
+    assert_eq!(
+        profile.models_endpoint().unwrap().as_str(),
+        "https://openrouter.ai/api/v1/models"
+    );
+    assert!(!profile.capabilities.hosted_search);
+    assert_eq!(
+        provider::body(&profile, &[], &[], ToolChoice::None)["model"],
+        "vendor/model"
+    );
+}
+
+#[test]
+fn old_settings_default_to_english_and_preserve_profiles_when_language_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let vault = TestVault::default();
+    let id = "00000000-0000-4000-8000-000000000001";
+    fs::write(
+        &path,
+        json!({
+            "version": 1,
+            "selected_profile": id,
+            "profiles": [{
+                "id": id, "name": "Fixture", "provider": "open_ai",
+                "dialect": "responses", "model": "fixture"
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = Config::open(path.clone(), Box::new(vault.clone())).unwrap();
+    assert_eq!(config.language(), Language::English);
+    let before = config.profile(id).unwrap();
+    let view = config.set_language(Language::Spanish).unwrap();
+    assert_eq!(view.language, Language::Spanish);
+    assert_eq!(view.selected_profile, id);
+    let reopened = Config::open(path, Box::new(vault)).unwrap();
+    assert_eq!(reopened.language(), Language::Spanish);
+    assert_eq!(reopened.profile(id).unwrap(), before);
+}
+
+#[test]
+fn provider_status_parameters_survive_localization_and_ipc_serialization() {
+    let error = Error::message("error.http_rate_delay")
+        .with("status", 429)
+        .with("seconds", 12);
+    let wire = serde_json::to_value(&error).unwrap();
+    assert_eq!(
+        wire,
+        json!({
+            "key": "error.http_rate_delay",
+            "args": { "status": "429", "seconds": "12" }
+        })
+    );
+    let spanish = error.0.render(Language::Spanish);
+    assert!(spanish.contains("429") && spanish.contains("12 s"));
+    assert_ne!(error.to_string(), spanish);
+    assert_eq!(
+        Message::new("turn.waiting").to_string(),
+        "Waiting for the model…"
+    );
+}
+
+#[test]
+fn draft_connection_test_enforces_route_bound_credentials() {
+    let directory = tempfile::tempdir().unwrap();
+    let vault = TestVault::default();
+    let config = Config::open(
+        directory.path().join("settings.json"),
+        Box::new(vault.clone()),
+    )
+    .unwrap();
+
+    // Unsaved draft with explicit key works without persisting anything.
+    let mut unsaved = compatible("https://gateway.example/tenant/v1/");
+    unsaved.name.clear();
+    let (route, key) = config
+        .test_draft_connection(unsaved, Some(Secret::new("draft-key".into())), false)
+        .unwrap();
+    assert_eq!(route.model, "fixture");
+    assert_eq!(key.unwrap().as_str(), "draft-key");
+    assert!(config.view().profiles.is_empty() && vault.0.lock().unwrap().is_empty());
+
+    // Save a profile and verify same-route model change reuses the stored key.
+    let view = config
+        .save_profile(
+            compatible("https://gateway.example/tenant/v1"),
+            Some(Secret::new("saved-key".into())),
+            false,
+            false,
+        )
+        .unwrap();
+    let mut draft = config.profile(&view.selected_profile).unwrap();
+    draft.model = "new-model".into();
+    let (route, key) = config
+        .test_draft_connection(draft.clone(), None, false)
+        .unwrap();
+    assert_eq!(route.model, "new-model");
+    assert_eq!(key.unwrap().as_str(), "saved-key");
+
+    // Clearing key or changing endpoint/header/provider must NOT reuse stored key.
+    assert_eq!(
+        config
+            .test_draft_connection(draft.clone(), None, true)
+            .err()
+            .unwrap()
+            .0
+            .key,
+        "error.key_required"
+    );
+    let mut moved = draft.clone();
+    moved.base_url = "https://gateway.example/other-tenant/v1".into();
+    assert_eq!(
+        config
+            .test_draft_connection(moved, None, false)
+            .err()
+            .unwrap()
+            .0
+            .key,
+        "error.key_required"
+    );
+    let mut reheadered = draft.clone();
+    reheadered.key_header = "x-other-key".into();
+    assert_eq!(
+        config
+            .test_draft_connection(reheadered, None, false)
+            .err()
+            .unwrap()
+            .0
+            .key,
+        "error.key_required"
+    );
+    let mut insecure = compatible("http://gateway.example/v1");
+    insecure.model = "fixture".into();
+    assert_eq!(
+        config
+            .test_draft_connection(insecure, Some(Secret::new("k".into())), false)
+            .err()
+            .unwrap()
+            .0
+            .key,
+        "error.api_base_https"
+    );
+}
+
+#[test]
+fn skill_delete_and_reference_removal_are_symlink_safe_and_clean_state() {
+    let root = tempfile::tempdir().unwrap();
+    let skills = Skills::new(root.path().join("skills"));
+    let config = Config::open(
+        root.path().join("settings.json"),
+        Box::new(TestVault::default()),
+    )
+    .unwrap();
+
+    // Verify quoted YAML descriptions containing colons and custom frontmatter round-trip cleanly.
+    let markdown = "---\nname: api-audit\ndescription: \"Use for: HTTP 401/403 & release notes\"\nallowed-tools: shell\n---\n\nCheck auth headers.\n";
+    let saved = skills.save(markdown, None, true).unwrap();
+    assert_eq!(saved.description, "Use for: HTTP 401/403 & release notes");
+
+    let ref_a = root.path().join("alpha.md");
+    let ref_b = root.path().join("beta.md");
+    fs::write(&ref_a, "# Alpha").unwrap();
+    fs::write(&ref_b, "# Beta").unwrap();
+    skills.add_reference("api-audit", &ref_a).unwrap();
+    skills.add_reference("api-audit", &ref_b).unwrap();
+
+    // Remove one reference; invalid traversal names must fail.
+    assert!(skills.remove_reference("api-audit", "../SKILL.md").is_err());
+    assert!(skills.remove_reference("api-audit", ".hidden.md").is_err());
+    skills.remove_reference("api-audit", "alpha.md").unwrap();
+    let after = skills.read("api-audit", true).unwrap();
+    assert_eq!(after.summary.references, vec!["beta.md"]);
+
+    // Disable, delete, clean config state, and recreate -> must start enabled.
+    config.set_skill_enabled("api-audit", false).unwrap();
+    assert!(!config.skill_enabled("api-audit"));
+    skills.delete("api-audit").unwrap();
+    config.remove_skill_state("api-audit").unwrap();
+    assert!(!skills.exists("api-audit"));
+    assert!(config.skill_enabled("api-audit"));
+    assert!(skills.delete("../outside").is_err());
+
+    #[cfg(unix)]
+    {
+        let outside = root.path().join("outside-dir");
+        fs::create_dir(&outside).unwrap();
+        let secret_file = outside.join("SKILL.md");
+        fs::write(&secret_file, markdown).unwrap();
+        std::os::unix::fs::symlink(&outside, root.path().join("skills").join("linked-skill"))
+            .unwrap();
+        assert!(skills.delete("linked-skill").is_err());
+        assert!(secret_file.exists());
+    }
+}
+
+#[test]
+fn clipboard_image_uri_and_file_validation_reject_non_images_and_symlinks() {
+    let root = tempfile::tempdir().unwrap();
+    let image = attachments::from_rgba(2, 2, vec![255; 16]).unwrap();
+    let (png_bytes, _) = image.image_data().unwrap();
+    let img_path = root.path().join("my shot.png");
+    fs::write(&img_path, png_bytes).unwrap();
+    let txt_path = root.path().join("note.txt");
+    fs::write(&txt_path, "not an image").unwrap();
+
+    let uri = format!(
+        "file://{}",
+        img_path.to_str().unwrap().replace(' ', "%20")
+    );
+    let parsed = attachments::file_uri_to_path(&uri).unwrap();
+    assert_eq!(parsed, img_path);
+    assert!(attachments::is_image_path(&parsed));
+    assert!(!attachments::is_image_path(&txt_path));
+    assert!(attachments::file_uri_to_path("https://example.com/a.png").is_none());
+
+    let loaded = attachments::from_image_file(&parsed).unwrap();
+    assert_eq!(loaded.name, "my shot.png");
+    assert!(attachments::from_image_file(&txt_path).is_err());
+
+    #[cfg(unix)]
+    {
+        let link = root.path().join("linked.png");
+        std::os::unix::fs::symlink(&img_path, &link).unwrap();
+        assert!(attachments::from_image_file(&link).is_err());
+    }
+}

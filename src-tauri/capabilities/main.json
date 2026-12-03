@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "Local Velt window",
+  "windows": ["main"],
+  "permissions": ["core:event:default", "core:window:allow-start-dragging", "core:webview:allow-set-webview-zoom"]
+}

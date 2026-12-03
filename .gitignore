@@ -1,0 +1,50 @@
+# Rust / Cargo / Tauri build artifacts
+/target
+/src-tauri/target
+/src-tauri/gen
+*.rs.bk
+
+# Frontend / Node / Vite / TypeScript
+/node_modules
+/dist
+*.tsbuildinfo
+.vite/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Release and test artifacts
+/release-assets
+/test-results
+/playwright-report
+/coverage
+*.profraw
+*.profdata
+
+# Secrets, environment files, and signing credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.keystore
+*.jks
+*.mobileprovision
+*.certSigningRequest
+/settings.json
+
+# IDE and editor files
+.idea/
+*.iml
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS clutter
+.DS_Store
+Thumbs.db
+Desktop.ini

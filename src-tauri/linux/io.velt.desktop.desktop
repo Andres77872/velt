@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Velt
+Comment=Open the Velt panel
+Exec=velt --show
+Icon=velt
+Terminal=false
+NoDisplay=true
+StartupNotify=true
+Categories=Utility;

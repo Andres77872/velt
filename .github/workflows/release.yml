@@ -1,0 +1,351 @@
+name: release
+
+on:
+  push:
+    branches: [ master ]
+  workflow_dispatch:
+    inputs:
+      release_as:
+        description: "Optional version override, e.g. v1.1.0"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.workflow }}-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Enforce master branch
+        if: github.ref != 'refs/heads/master'
+        run: |
+          echo "releases are only allowed from master; got ${GITHUB_REF}" >&2
+          exit 1
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: prepare
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --silent
+
+      - name: Run checks and core tests
+        run: ./scripts/check.sh
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Determine release tag
+        id: tag
+        env:
+          RELEASE_AS: ${{ github.event.inputs.release_as || '' }}
+          GITHUB_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --force --tags origin
+
+          emit_tag() {
+            local t="$1"
+            echo "tag=${t}" >> "${GITHUB_OUTPUT}"
+            echo "version=${t#v}" >> "${GITHUB_OUTPUT}"
+          }
+
+          existing="$(git tag --points-at "${GITHUB_SHA}" 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+          if [[ -n "${existing}" ]]; then
+            emit_tag "${existing}"
+            exit 0
+          fi
+
+          bump_patch() {
+            local t="$1"
+            if [[ "$t" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+              printf 'v%s.%s.%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$((BASH_REMATCH[3] + 1))"
+            else
+              echo "unsupported tag format: $t" >&2
+              exit 1
+            fi
+          }
+
+          if [[ -n "${RELEASE_AS}" ]]; then
+            tag="${RELEASE_AS}"
+            [[ "$tag" == v* ]] || tag="v${tag}"
+
+            if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || [[ "$tag" == "v0.0.0" ]]; then
+              echo "ERROR: release_as must be semver vX.Y.Z (e.g. v1.1.0). Got: ${tag}" >&2
+              exit 1
+            fi
+
+            latest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+            if [[ -n "$latest" ]]; then
+              highest="$(printf '%s\n%s\n' "$latest" "$tag" | sort -V | tail -n1)"
+              if [[ "$tag" == "$latest" || "$highest" != "$tag" ]]; then
+                echo "ERROR: ${tag} must be strictly greater than latest tag ${latest}" >&2
+                exit 1
+              fi
+            fi
+
+            git tag -a "${tag}" "${GITHUB_SHA}" -m "Release ${tag}"
+            git push origin "refs/tags/${tag}"
+            emit_tag "${tag}"
+            exit 0
+          fi
+
+          base_version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          for attempt in $(seq 1 20); do
+            latest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+            if [[ -z "${latest}" ]]; then
+              tag="v${base_version}"
+            else
+              tag="$(bump_patch "${latest}")"
+            fi
+
+            git tag -a "${tag}" "${GITHUB_SHA}" -m "Release ${tag}"
+
+            if git push origin "refs/tags/${tag}"; then
+              emit_tag "${tag}"
+              exit 0
+            fi
+
+            git tag -d "${tag}" >/dev/null 2>&1 || true
+            sleep $((attempt * 2))
+            git fetch --force --tags origin
+          done
+
+          echo "Failed to create unique release tag after 20 attempts" >&2
+          exit 1
+
+  build-linux:
+    needs: prepare
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Install Linux desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            curl \
+            file \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libdbus-1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libssl-dev \
+            patchelf \
+            xdg-utils
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-amd64
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --silent
+
+      - name: Build Linux bundles (.deb and .AppImage)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          npm run tauri -- build \
+            --ci \
+            --bundles deb,appimage \
+            --config "{\"version\":\"${VERSION}\"}"
+
+      - name: Collect Linux release files (.deb, .AppImage, .tar.gz)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+
+          deb_file="$(find target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | head -n1)"
+          appimage_file="$(find target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | head -n1)"
+          [ -n "${deb_file}" ] || { echo "ERROR: .deb bundle not found" >&2; exit 1; }
+          [ -n "${appimage_file}" ] || { echo "ERROR: .AppImage bundle not found" >&2; exit 1; }
+
+          cp "${deb_file}" "release-assets/velt_${VERSION}_linux_amd64.deb"
+          cp "${appimage_file}" "release-assets/velt_${VERSION}_linux_amd64.AppImage"
+          chmod 0755 "release-assets/velt_${VERSION}_linux_amd64.AppImage"
+
+          ./scripts/package-tar.sh \
+            --os linux \
+            --arch amd64 \
+            --version "${VERSION}" \
+            --binary target/release/velt \
+            --out-dir release-assets
+
+          ls -lh release-assets/
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-amd64
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-macos:
+    needs: prepare
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: amd64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: darwin-${{ matrix.arch }}
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --silent
+
+      - name: Build macOS bundles (.dmg and .app)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          npm run tauri -- build \
+            --ci \
+            --target "${TARGET}" \
+            --bundles dmg,app \
+            --config "{\"version\":\"${VERSION}\"}"
+
+      - name: Collect macOS release files (.dmg and .tar.gz)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+
+          dmg_file="$(find "target/${TARGET}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' | head -n1)"
+          app_dir="target/${TARGET}/release/bundle/macos/Velt.app"
+          [ -n "${dmg_file}" ] || { echo "ERROR: .dmg bundle not found" >&2; exit 1; }
+          [ -d "${app_dir}" ] || { echo "ERROR: Velt.app bundle not found" >&2; exit 1; }
+
+          cp "${dmg_file}" "release-assets/velt_${VERSION}_darwin_${ARCH}.dmg"
+
+          ./scripts/package-tar.sh \
+            --os darwin \
+            --arch "${ARCH}" \
+            --version "${VERSION}" \
+            --app "${app_dir}" \
+            --out-dir release-assets
+
+          ls -lh release-assets/
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-darwin-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+
+  publish:
+    needs: [ prepare, build-linux, build-macos ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          LC_ALL=C sha256sum velt_* > "velt_${VERSION}_checksums.txt"
+          cat "velt_${VERSION}_checksums.txt"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --repo "${REPO}" --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --repo "${REPO}" \
+              --title "${TAG}" \
+              --generate-notes
+          fi

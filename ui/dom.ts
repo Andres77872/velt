@@ -1,0 +1,148 @@
+import {
+  ArrowDown, ArrowUp, BookOpen, Check, ChevronDown, CircleAlert, Clipboard,
+  Copy, ExternalLink, FileText, Globe, Image, Keyboard, Maximize2, Paperclip,
+  Plus, RotateCcw, Settings2, Square, Terminal, Trash2, TriangleAlert, X,
+  createElement,
+} from "lucide";
+import { messageText, t } from "./i18n";
+import type { Message } from "./i18n";
+
+const glyphs = {
+  "arrow-down": ArrowDown, "arrow-up": ArrowUp, "book-open": BookOpen, check: Check,
+  "chevron-down": ChevronDown, "circle-alert": CircleAlert, clipboard: Clipboard,
+  copy: Copy, "external-link": ExternalLink, "file-text": FileText, globe: Globe,
+  image: Image, keyboard: Keyboard, "maximize-2": Maximize2, paperclip: Paperclip,
+  plus: Plus, "rotate-ccw": RotateCcw, "settings-2": Settings2, square: Square,
+  terminal: Terminal, "trash-2": Trash2, "triangle-alert": TriangleAlert, x: X,
+};
+const iconMarkup = Object.fromEntries(Object.entries(glyphs).map(([name, glyph]) => {
+  const svg = createElement(glyph);
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("focusable", "false");
+  svg.setAttribute("stroke-width", "1.75");
+  return [name, svg.outerHTML];
+}));
+
+export function icon(name: keyof typeof glyphs): string {
+  return iconMarkup[name];
+}
+
+export function isMac(): boolean {
+  const uaData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  const platform = uaData?.platform ?? navigator.platform ?? "";
+  return /mac/i.test(platform);
+}
+
+export function primaryShortcut(key: string): string {
+  return `${isMac() ? "Cmd" : "Ctrl"}+${key}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+export function displayShortcut(description: string) {
+  const gtk = description.match(/((?:<[\w-]+>)+)([\w-]+)$/u);
+  const keys = gtk ? [...(gtk[1].match(/[\w-]+/g) ?? []), gtk[2]] : description.split("+");
+  if (keys.length < 2 || keys.some((key) => !/^[\w-]+$/u.test(key.trim()))) return description;
+  const mac = isMac();
+  const names: Record<string, string> = {
+    control: "Ctrl", ctrl: "Ctrl", alt: mac ? "Option" : "Alt", option: "Option",
+    shift: t("key.shift"), super: mac ? "Cmd" : "Super", command: "Cmd", cmd: "Cmd",
+    primary: mac ? "Cmd" : "Ctrl", commandorcontrol: mac ? "Cmd" : "Ctrl", space: t("key.space"),
+  };
+  return keys.map((key) => names[key.trim().toLowerCase()] ?? key.trim()).join(" + ");
+}
+
+const modifierCodes = new Set([
+  "ControlLeft", "ControlRight", "AltLeft", "AltRight",
+  "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
+]);
+
+const specialKeyCodes: Record<string, string> = {
+  Space: "Space", Tab: "Tab", Enter: "Enter", Backspace: "Backspace", Delete: "Delete",
+  Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown",
+  ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", ArrowLeft: "ArrowLeft", ArrowRight: "ArrowRight",
+  Minus: "Minus", Equal: "Equal", BracketLeft: "BracketLeft", BracketRight: "BracketRight",
+  Backslash: "Backslash", Semicolon: "Semicolon", Quote: "Quote",
+  Comma: "Comma", Period: "Period", Slash: "Slash", Backquote: "Backquote",
+};
+
+export function captureShortcut(event: KeyboardEvent): {
+  chord?: string;
+  modifiersOnly?: boolean;
+  needsModifier?: boolean;
+} {
+  if (modifierCodes.has(event.code)) return { modifiersOnly: true };
+  let key: string | null = null;
+  if (/^Key([A-Z])$/.test(event.code)) key = event.code.slice(3);
+  else if (/^Digit([0-9])$/.test(event.code)) key = event.code.slice(5);
+  else if (/^F([1-9]|1[0-2])$/.test(event.code)) key = event.code;
+  else if (Object.hasOwn(specialKeyCodes, event.code)) key = specialKeyCodes[event.code];
+  if (!key) return {};
+
+  const mac = isMac();
+  const mods: string[] = [];
+  if (event.ctrlKey) mods.push(mac ? "Control" : "Ctrl");
+  if (event.altKey) mods.push(mac ? "Option" : "Alt");
+  if (event.shiftKey) mods.push("Shift");
+  if (event.metaKey) mods.push(mac ? "Cmd" : "Super");
+  if (!mods.length) return { needsModifier: true };
+  return { chord: [...mods, key].join("+") };
+}
+
+export function escape(value: unknown) {
+  return String(value ?? "").replace(/[&<>"']/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  })[char]!);
+}
+
+export function required<T extends HTMLElement>(selector: string, root: ParentNode = document): T {
+  const node = root.querySelector<T>(selector);
+  if (!node) throw new Error(`Missing required element ${selector}`);
+  return node;
+}
+
+export function errorText(error: unknown) {
+  if (error && typeof error === "object" && "key" in error && typeof error.key === "string") {
+    return messageText(error as Message);
+  }
+  return error instanceof Error ? error.message : t("app.operation_failed");
+}
+
+let confirmationId = 0;
+
+export function confirmAction(
+  title: string,
+  detail: string,
+  action: string,
+  danger = false,
+): Promise<boolean> {
+  const trigger = document.activeElement;
+  const uid = ++confirmationId;
+  const dialog = document.createElement("dialog");
+  dialog.className = "confirmation";
+  dialog.setAttribute("aria-labelledby", `confirmation-title-${uid}`);
+  dialog.setAttribute("aria-describedby", `confirmation-detail-${uid}`);
+  dialog.innerHTML = `
+    <form method="dialog" class="stack">
+      <h2 id="confirmation-title-${uid}">${escape(title)}</h2>
+      <p id="confirmation-detail-${uid}">${escape(detail)}</p>
+      <div class="form-actions">
+        <button value="cancel" class="quiet" autofocus>${t("app.cancel")}</button>
+        <button value="confirm" class="${danger ? "primary danger-solid" : "primary"}">${escape(action)}</button>
+      </div>
+    </form>`;
+  document.body.append(dialog);
+  return new Promise((resolve) => {
+    dialog.addEventListener("close", () => {
+      const accepted = dialog.returnValue === "confirm";
+      dialog.remove();
+      if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
+      resolve(accepted);
+    }, { once: true });
+    dialog.showModal();
+  });
+}
