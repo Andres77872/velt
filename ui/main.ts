@@ -11,7 +11,9 @@ import { localizeMarkup, messageText, setLanguage, t } from "./i18n";
 import { SettingsPanel } from "./settings";
 import type { SettingsTab } from "./settings";
 import { searchRoute } from "./types";
-import type { Bootstrap, Citation, Event, Session, Settings, Shortcut, Skill, Turn } from "./types";
+import type {
+  Bootstrap, Citation, Event, Session, Settings, Shortcut, Skill, Turn, UpdateSnapshot,
+} from "./types";
 import "./style.css";
 
 const markdownEngine = new Marked();
@@ -36,6 +38,11 @@ const ALLOWED_MD_TAGS = [
   "p", "br", "strong", "em", "del", "ul", "ol", "li", "pre", "code",
   "blockquote", "hr", "h3", "h4", "h5", "h6", "table", "thead", "tbody", "tr", "th", "td",
 ];
+
+function renderSanitizedNotes(markdown: string): string {
+  const html = markdownEngine.parse(markdown) as string;
+  return DOMPurify.sanitize(html, { ALLOWED_TAGS: ALLOWED_MD_TAGS, ALLOWED_ATTR: [] });
+}
 
 const CONNECTION_ERROR_KEYS = new Set([
   "error.key_required", "error.http_auth", "error.vault_locked", "error.credential_access",
@@ -70,6 +77,13 @@ root.innerHTML = `
   </div>
   <p id="answer-updates" class="sr-only" role="status" aria-atomic="true"></p>
   <div class="composer-wrap">
+    <div id="update-banner" role="status" aria-atomic="true" class="update-banner" hidden>
+      <span id="update-banner-text"></span>
+      <div class="update-banner-actions">
+        <button type="button" class="quiet" id="update-banner-cta" data-action="update-view"></button>
+        <button type="button" class="mini" data-action="dismiss-update" data-label="update.dismiss_banner">${icon("x")}</button>
+      </div>
+    </div>
     <div id="context-notice" class="context-notice" data-text="app.context_trimmed" hidden></div>
     <p id="panel-status" role="status" aria-atomic="true" class="panel-status"></p>
     <div id="panel-alert" role="alert" aria-atomic="true" class="panel-alert" hidden>
@@ -149,9 +163,19 @@ let settings: Settings = {
   language: "en", profiles: [], selected_profile: "",
   search_key_states: { brave: "missing", serper: "missing", exa: "missing", tavily: "missing" },
   shortcut: "Ctrl+Alt+Space", disabled_skills: [],
+  updates: { auto_check: true, skipped_version: null, last_checked_at: null },
 };
 let skills: Skill[] = [];
 let shortcut: Shortcut = { requested: "Ctrl+Alt+Space", effective: null, detail: { key: "shortcut.binding" } };
+let updateSnapshot: UpdateSnapshot = {
+  current_version: "0.1.1",
+  install_kind: "other",
+  capability: "notify_only",
+  capability_reason: null,
+  last_checked_at: null,
+  state: { status: "idle" },
+};
+let dismissedUpdateKey: string | null = null;
 let panel: SettingsPanel | undefined;
 let bootstrapped = false;
 let chosenSkill: Skill | undefined;
@@ -174,8 +198,77 @@ function currentProfile() {
 
 function updateDynamicHints() {
   required("#new-chat-button").title = t("app.new_chat_hint", { shortcut: primaryShortcut("N") });
-  required("#settings-button").title = t("app.settings_hint", { shortcut: primaryShortcut(",") });
   required("#stop").title = t("app.stop_hint", { shortcut: primaryShortcut(".") });
+  renderUpdateChrome();
+}
+
+function renderUpdateChrome() {
+  const settingsBtn = required("#settings-button");
+  const banner = required("#update-banner");
+  const bannerText = required("#update-banner-text");
+  const cta = required<HTMLButtonElement>("#update-banner-cta");
+  const st = updateSnapshot.state;
+
+  const readyUpdate = st.status === "ready_to_restart" ? st.update : null;
+  const availableUpdate = st.status === "available" && !st.update.skipped ? st.update : null;
+  const hasIndicator = Boolean(readyUpdate || availableUpdate);
+
+  settingsBtn.classList.toggle("has-update", hasIndicator);
+  const baseHint = t("app.settings_hint", { shortcut: primaryShortcut(",") });
+  if (hasIndicator) {
+    settingsBtn.setAttribute("aria-label", t("update.settings_badge"));
+    settingsBtn.title = `${baseHint} · ${t("update.settings_badge")}`;
+  } else {
+    settingsBtn.setAttribute("aria-label", t("app.settings"));
+    settingsBtn.title = baseHint;
+  }
+
+  if (readyUpdate) {
+    const key = `ready:${readyUpdate.version}`;
+    banner.hidden = dismissedUpdateKey === key;
+    bannerText.textContent = t("update.ready_short", { version: readyUpdate.version });
+    cta.textContent = t("update.restart");
+    cta.dataset.action = "update-restart";
+    cta.dataset.id = readyUpdate.version;
+  } else if (availableUpdate) {
+    const key = `available:${availableUpdate.version}`;
+    banner.hidden = dismissedUpdateKey === key;
+    bannerText.textContent = t("update.available_short", { version: availableUpdate.version });
+    cta.textContent = t("update.view");
+    cta.dataset.action = "update-view";
+    cta.dataset.id = availableUpdate.version;
+  } else {
+    banner.hidden = true;
+  }
+}
+
+function applyUpdateState(snapshot: UpdateSnapshot) {
+  updateSnapshot = snapshot;
+  renderUpdateChrome();
+  panel?.updateReleaseState(snapshot);
+}
+
+async function confirmRestartForUpdate(version: string) {
+  const isStreaming = Boolean(session.active_id);
+  const hasSessionKeys = settings.profiles.some((p) => p.key_state === "session")
+    || Object.values(settings.search_key_states).some((s) => s === "session");
+  const hasWork = isStreaming
+    || session.turns.length > 0
+    || session.draft.trim().length > 0
+    || question.value.trim().length > 0
+    || session.attachments.length > 0
+    || hasSessionKeys;
+
+  if (hasWork) {
+    const title = isStreaming
+      ? t("update.restart_stream_title")
+      : t("update.restart_title", { version });
+    const detail = hasSessionKeys
+      ? t("update.restart_keys_detail")
+      : t("update.restart_session_detail");
+    if (!await confirmAction(title, detail, t("update.restart"))) return;
+  }
+  await invoke("restart_for_update");
 }
 
 function setStatus(message = "", error = false) {
@@ -837,6 +930,19 @@ async function newChat(confirmed = false) {
 async function click(action: string, element: HTMLElement) {
   const id = element.dataset.id;
   if (action === "settings") showSettings();
+  if (action === "update-view") {
+    showPopup(null);
+    panel?.showUpdates();
+  }
+  if (action === "update-restart" && id) {
+    await confirmRestartForUpdate(id);
+  }
+  if (action === "dismiss-update") {
+    const st = updateSnapshot.state;
+    if (st.status === "ready_to_restart") dismissedUpdateKey = `ready:${st.update.version}`;
+    else if (st.status === "available") dismissedUpdateKey = `available:${st.update.version}`;
+    renderUpdateChrome();
+  }
   if (action === "manage-skills" || action === "recover-skills") showSettings("skills");
   if (action === "recover-connection") showSettings("connections", session.profile_id ?? settings.selected_profile);
   if (action === "recover-tools") showSettings("tools");
@@ -1124,6 +1230,18 @@ async function initialize() {
     return;
   }
   await listen<Event>("assistant-event", ({ payload }) => onEvent(payload));
+  await listen<UpdateSnapshot>("update-state", ({ payload }) => applyUpdateState(payload));
+  await listen("open-settings-updates", () => {
+    showPopup(null);
+    panel?.showUpdates();
+  });
+  await listen("request-update-restart", () => {
+    if (updateSnapshot.state.status === "ready_to_restart") {
+      void task(() => confirmRestartForUpdate(updateSnapshot.state.status === "ready_to_restart"
+        ? updateSnapshot.state.update.version
+        : ""));
+    }
+  });
   await listen<Shortcut>("shortcut-status", ({ payload }) => {
     shortcut = payload;
     renderShortcut();
@@ -1161,7 +1279,21 @@ async function initialize() {
   updateDynamicHints();
   skills = data.skills;
   shortcut = data.shortcut;
-  panel = new SettingsPanel(settingsDialog, settings, skills, shortcut, setSettings, setSkills, useSkill);
+  updateSnapshot = data.update;
+  panel = new SettingsPanel(
+    settingsDialog,
+    settings,
+    skills,
+    shortcut,
+    updateSnapshot,
+    setSettings,
+    setSkills,
+    useSkill,
+    applyUpdateState,
+    renderSanitizedNotes,
+    confirmRestartForUpdate,
+  );
+  renderUpdateChrome();
   question.value = session.draft;
   bootstrapped = true;
   panelRoot.classList.remove("initializing");

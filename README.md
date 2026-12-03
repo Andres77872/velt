@@ -16,6 +16,27 @@ Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick c
 
 ## Install
 
+### Quick install
+
+Install or upgrade to the latest GitHub release:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/Andres77872/velt/master/scripts/install.sh | bash
+```
+
+This downloads the latest release archive from GitHub Releases, verifies its SHA-256 checksum, and installs:
+
+- **Linux (`amd64`):** `~/.local/bin/velt` along with the desktop entry and icons under `~/.local/share/`.
+- **macOS (`arm64` & `amd64`):** `Velt.app` in `/Applications` (or `~/Applications` if `/Applications` is not writable) and a CLI symlink at `~/.local/bin/velt`.
+
+Re-run the same command at any time to check for updates—if GitHub has a newer version it upgrades automatically; if you are already up to date (or on a newer version), it does nothing.
+
+Verify:
+
+```sh
+velt --version
+```
+
 ### Download a prebuilt release
 
 Download the latest package for your platform from **GitHub Releases**:

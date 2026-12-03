@@ -1,4 +1,4 @@
-use crate::{Error, Result, locale::Language};
+use crate::{Error, Result, locale::Language, update::UpdateSettings};
 use reqwest::header::HeaderName;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -316,6 +316,8 @@ struct Settings {
     shortcut: String,
     #[serde(default)]
     disabled_skills: Vec<String>,
+    #[serde(default)]
+    updates: UpdateSettings,
 }
 
 fn default_shortcut() -> String {
@@ -333,6 +335,7 @@ impl Default for Settings {
             search_credentials: BTreeMap::new(),
             shortcut: default_shortcut(),
             disabled_skills: vec![],
+            updates: UpdateSettings::default(),
         }
     }
 }
@@ -352,6 +355,7 @@ pub struct SettingsView {
     pub search_key_states: BTreeMap<SearchProvider, &'static str>,
     pub shortcut: String,
     pub disabled_skills: Vec<String>,
+    pub updates: UpdateSettings,
 }
 
 struct Stored {
@@ -475,6 +479,7 @@ impl Config {
                 .collect(),
             shortcut: stored.settings.shortcut.clone(),
             disabled_skills: stored.settings.disabled_skills.clone(),
+            updates: stored.settings.updates.clone(),
         }
     }
 
@@ -724,6 +729,36 @@ impl Config {
             Ok(())
         })?;
         Ok(self.view())
+    }
+
+    pub fn update_settings(&self) -> UpdateSettings {
+        self.stored.lock().unwrap().settings.updates.clone()
+    }
+
+    pub fn set_auto_update_check(&self, enabled: bool) -> Result<SettingsView> {
+        self.update(|next| {
+            next.updates.auto_check = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn set_skipped_version(&self, version: Option<String>) -> Result<SettingsView> {
+        let normalized = version
+            .as_deref()
+            .and_then(crate::update::normalize_version);
+        self.update(|next| {
+            next.updates.skipped_version = normalized;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn record_update_check(&self, epoch_secs: u64) -> Result<()> {
+        self.update(|next| {
+            next.updates.last_checked_at = Some(epoch_secs);
+            Ok(())
+        })
     }
 
     pub fn skill_enabled(&self, id: &str) -> bool {

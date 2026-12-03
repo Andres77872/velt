@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package a portable .tar.gz release archive for Linux or macOS.
 # Usage:
-#   ./scripts/package-tar.sh [--version 1.0.0] [--arch amd64] [--out-dir target/release/bundle/tar]
+#   ./scripts/package-tar.sh [--version 0.1.1] [--arch amd64] [--out-dir target/release/bundle/tar]
 #   ./scripts/package-tar.sh --os linux --binary target/release/velt
 #   ./scripts/package-tar.sh --os darwin --app target/release/bundle/macos/Velt.app
 
@@ -28,7 +28,7 @@ while [ "$#" -gt 0 ]; do
       shift 2
       ;;
     --version)
-      [ "$#" -ge 2 ] || die "--version requires a value (e.g. 1.0.0)."
+      [ "$#" -ge 2 ] || die "--version requires a value (e.g. 0.1.1)."
       VERSION="${2#v}"
       shift 2
       ;;

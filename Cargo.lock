@@ -5265,7 +5265,7 @@ dependencies = [
 
 [[package]]
 name = "velt"
-version = "1.0.0"
+version = "0.1.1"
 dependencies = [
  "ashpd",
  "futures-util",
@@ -5288,7 +5288,7 @@ dependencies = [
 
 [[package]]
 name = "velt-core"
-version = "1.0.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "eventsource-stream",

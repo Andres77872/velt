@@ -56,6 +56,51 @@ export function searchRoute(profile: Profile, hasImage: boolean, keys: Settings[
   return { name, state: keys[provider] === "missing" ? "key" : "ready" } as const;
 }
 
+export interface UpdateSettings {
+  auto_check: boolean;
+  skipped_version?: string | null;
+  last_checked_at?: number | null;
+}
+
+export type InstallKind =
+  | "linux_app_image"
+  | "linux_deb"
+  | "linux_quick_install"
+  | "linux_portable"
+  | "mac_os_app"
+  | "development"
+  | "other";
+
+export type UpdateCapability = "self_update" | "notify_only" | "dev_disabled";
+
+export interface AvailableUpdate {
+  version: string;
+  pub_date?: string | null;
+  notes: string;
+  release_url: string;
+  skipped: boolean;
+  manual_command?: string | null;
+}
+
+export type UpdateStatus =
+  | { status: "idle" }
+  | { status: "checking" }
+  | { status: "up_to_date" }
+  | { status: "available"; update: AvailableUpdate }
+  | { status: "downloading"; update: AvailableUpdate; downloaded_bytes: number; total_bytes?: number | null }
+  | { status: "installing"; update: AvailableUpdate }
+  | { status: "ready_to_restart"; update: AvailableUpdate }
+  | { status: "error"; message: Message; retryable: boolean; fallback_update?: AvailableUpdate | null };
+
+export interface UpdateSnapshot {
+  current_version: string;
+  install_kind: InstallKind;
+  capability: UpdateCapability;
+  capability_reason?: Message | null;
+  last_checked_at?: number | null;
+  state: UpdateStatus;
+}
+
 export interface Settings {
   language: Language;
   profiles: Profile[];
@@ -63,6 +108,7 @@ export interface Settings {
   search_key_states: Record<SearchProvider, KeyState>;
   shortcut: string;
   disabled_skills: string[];
+  updates: UpdateSettings;
 }
 
 export interface Skill {
@@ -122,6 +168,7 @@ export interface Bootstrap {
   settings: Settings;
   skills: Skill[];
   shortcut: Shortcut;
+  update: UpdateSnapshot;
 }
 
 export type Event =

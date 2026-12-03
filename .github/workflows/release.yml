@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       release_as:
-        description: "Optional version override, e.g. v1.1.0"
+        description: "Optional version override, e.g. v0.2.0"
         required: false
         type: string
 
@@ -100,7 +100,7 @@ jobs:
             [[ "$tag" == v* ]] || tag="v${tag}"
 
             if ! [[ "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || [[ "$tag" == "v0.0.0" ]]; then
-              echo "ERROR: release_as must be semver vX.Y.Z (e.g. v1.1.0). Got: ${tag}" >&2
+              echo "ERROR: release_as must be semver vX.Y.Z (e.g. v0.2.0). Got: ${tag}" >&2
               exit 1
             fi
 
@@ -333,6 +333,28 @@ jobs:
           LC_ALL=C sha256sum velt_* > "velt_${VERSION}_checksums.txt"
           cat "velt_${VERSION}_checksums.txt"
 
+      - name: Generate release metadata (latest.json)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          notes="$(gh api "repos/${REPO}/releases/generate-notes" -f tag_name="${TAG}" --jq '.body' 2>/dev/null || true)"
+          NOTES="${notes}" node -e '
+            const payload = {
+              version: process.env.VERSION,
+              tag: process.env.TAG,
+              pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+              notes: (process.env.NOTES || "").trim(),
+              release_url: `https://github.com/${process.env.REPO}/releases/tag/${process.env.TAG}`,
+            };
+            process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
+          ' > release-assets/latest.json
+          cat release-assets/latest.json
+
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -341,11 +363,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" release-assets/* --repo "${REPO}" --clobber
-          else
-            gh release create "${TAG}" release-assets/* \
+          if ! gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
               --repo "${REPO}" \
               --title "${TAG}" \
+              --draft \
               --generate-notes
           fi
+          gh release upload "${TAG}" release-assets/velt_* --repo "${REPO}" --clobber
+          gh release upload "${TAG}" release-assets/latest.json --repo "${REPO}" --clobber
+          gh release edit "${TAG}" --repo "${REPO}" --draft=false --latest

@@ -1,12 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import {
-  captureShortcut, confirmAction, displayShortcut, errorText, escape, icon, isMac, required,
+  captureShortcut, confirmAction, displayShortcut, errorText, escape, formatBytes, icon, isMac, required,
 } from "./dom";
 import { messageText, t } from "./i18n";
 import type { Language, TextKey } from "./i18n";
 import { searchProviders, searchRoute, supportsHostedSearch } from "./types";
 import type {
-  Auth, CatalogModel, Dialect, KeyState, Profile, Provider, SearchProvider, Settings, Shortcut, Skill,
+  Auth, AvailableUpdate, CatalogModel, Dialect, InstallKind, KeyState, Profile, Provider,
+  SearchProvider, Settings, Shortcut, Skill, UpdateSnapshot,
 } from "./types";
 
 export type SettingsTab = "connections" | "skills" | "tools" | "general";
@@ -36,6 +37,15 @@ const keyNames: Record<KeyState, TextKey> = {
   saved: "connection.key_saved",
   session: "connection.key_session",
   missing: "connection.key_missing",
+};
+const installKindKeys: Record<InstallKind, TextKey> = {
+  linux_app_image: "update.install_appimage",
+  linux_deb: "update.install_deb",
+  linux_quick_install: "update.install_quick",
+  linux_portable: "update.install_portable",
+  mac_os_app: "update.install_macos",
+  development: "update.install_dev",
+  other: "update.install_other",
 };
 const MAX_VISIBLE_MODELS = 50;
 
@@ -151,6 +161,7 @@ export class SettingsPanel {
   private status = required<HTMLParagraphElement>("#settings-status");
   private content = required<HTMLDivElement>("#settings-content");
   private shortcut: Shortcut;
+  private updateSnapshot: UpdateSnapshot;
   private renderGeneration = 0;
   private taskToken = 0;
   private activeTasks = new Map<string, number>();
@@ -164,11 +175,16 @@ export class SettingsPanel {
     private settings: Settings,
     private skills: Skill[],
     shortcut: Shortcut,
+    updateSnapshot: UpdateSnapshot,
     private onSettings: (value: Settings) => void,
     private onSkills: (value: Skill[]) => void,
     private onSkill: (skill: Skill) => void,
+    private onUpdateState: (snapshot: UpdateSnapshot) => void,
+    private renderNotes: (markdown: string) => string,
+    private onRequestRestart: (version: string) => Promise<void>,
   ) {
     this.shortcut = shortcut;
+    this.updateSnapshot = updateSnapshot;
     dialog.addEventListener("click", (event) => {
       const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button[data-settings]");
       if (button) void this.onButton(button);
@@ -181,6 +197,10 @@ export class SettingsPanel {
     dialog.addEventListener("change", async (event) => {
       const input = event.target;
       if (input instanceof HTMLInputElement && input.name === "web_search") this.updateSearchRouteDetails();
+      if (input instanceof HTMLInputElement && input.id === "auto-update-check") {
+        void this.changeAutoUpdate(input);
+        return;
+      }
       if (!(input instanceof HTMLSelectElement)) return;
       if (input.name === "provider" || input.name === "auth") this.connectionFields();
       if (input.id === "tools-profile") {
@@ -416,6 +436,21 @@ export class SettingsPanel {
     }
   }
 
+  updateReleaseState(snapshot: UpdateSnapshot) {
+    this.updateSnapshot = snapshot;
+    if (this.dialog.open && this.tab === "general") {
+      this.renderUpdatesSection();
+    }
+  }
+
+  showUpdates() {
+    this.show("general");
+    const section = this.content.querySelector<HTMLElement>("#updates-section");
+    section?.scrollIntoView({ block: "nearest" });
+    const target = section?.querySelector<HTMLElement>("button:not(:disabled), input:not(:disabled)");
+    target?.focus();
+  }
+
   show(tab: SettingsTab = "connections", profileId?: string) {
     if (!this.dialog.open) {
       const trigger = document.activeElement;
@@ -553,6 +588,7 @@ export class SettingsPanel {
           <p id="current-shortcut" class="muted" role="status">${escape(this.shortcutText())}</p>
           <div class="form-actions"><button class="primary" type="submit">${escape(t("general.shortcut_save"))}</button></div>
         </form>
+        <section id="updates-section" class="stack compact general-section"></section>
         <section class="stack compact general-section general-danger">
           <h2>${escape(t("general.application"))}</h2>
           <p class="muted">${escape(t("general.quit_detail"))}</p>
@@ -561,6 +597,128 @@ export class SettingsPanel {
       </div>`;
     required<HTMLSelectElement>("#interface-language", this.content).value = this.settings.language;
     required<HTMLInputElement>('[name="shortcut"]', this.content).value = shortcut;
+    this.renderUpdatesSection();
+  }
+
+  private renderUpdatesSection() {
+    const section = this.content.querySelector<HTMLElement>("#updates-section");
+    if (!section) return;
+    const focusedAction = document.activeElement instanceof HTMLElement && section.contains(document.activeElement)
+      ? (document.activeElement.dataset.settings ?? document.activeElement.id)
+      : null;
+    const notesWasOpen = Boolean(section.querySelector<HTMLDetailsElement>(".release-notes")?.open);
+    const snap = this.updateSnapshot;
+    const installLabel = t(installKindKeys[snap.install_kind]);
+    const meta = t("update.version_meta", { version: snap.current_version, install: installLabel });
+    const reason = snap.capability_reason ? `<p class="muted">${escape(messageText(snap.capability_reason))}</p>` : "";
+    const autoCheckControl = snap.capability !== "dev_disabled"
+      ? `<label class="check"><input type="checkbox" id="auto-update-check" ${this.settings.updates.auto_check ? "checked" : ""}> ${escape(t("update.auto_check"))}</label>`
+      : "";
+
+    let statusHtml = "";
+    let progressHtml = "";
+    let notesUpdate: AvailableUpdate | null = null;
+    let actionsHtml = "";
+
+    const renderManualActions = (update: AvailableUpdate, primaryDownload: boolean) => {
+      const downloadClass = primaryDownload ? "primary" : "quiet";
+      const copyCmd = update.manual_command
+        ? `<button type="button" class="quiet" data-settings="update-copy-cmd">${icon("copy")}<span>${escape(t("update.copy_command"))}</span></button>`
+        : "";
+      return `<button type="button" class="${downloadClass}" data-settings="update-open-release">${icon("external-link")}<span>${escape(t("update.download_github", { version: update.version }))}</span></button>${copyCmd}`;
+    };
+
+    const st = snap.state;
+    if (st.status === "idle") {
+      actionsHtml = snap.capability === "dev_disabled"
+        ? ""
+        : `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
+    } else if (st.status === "checking") {
+      statusHtml = `<p class="muted" role="status">${escape(t("update.checking"))}</p>`;
+      actionsHtml = `<button type="button" class="secondary" data-settings="update-check" disabled aria-busy="true">${icon("refresh-cw")}<span>${escape(t("update.checking"))}</span></button>`;
+    } else if (st.status === "up_to_date") {
+      statusHtml = `<p class="muted" role="status">${escape(t("update.up_to_date"))}</p>`;
+      actionsHtml = `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
+    } else if (st.status === "available") {
+      notesUpdate = st.update;
+      const canSelf = snap.capability === "self_update";
+      statusHtml = `<p class="muted" role="status">${escape(t(canSelf ? "update.available_detail" : "update.available_notify", { version: st.update.version }))}</p>`;
+      const skipBtn = st.update.skipped
+        ? ""
+        : `<button type="button" class="quiet" data-settings="update-skip" data-id="${escape(st.update.version)}">${escape(t("update.skip", { version: st.update.version }))}</button>`;
+      if (canSelf) {
+        actionsHtml = `<button type="button" class="primary" data-settings="update-install">${icon("download")}<span>${escape(t("update.install"))}</span></button>${renderManualActions(st.update, false)}${skipBtn}`;
+      } else {
+        actionsHtml = `${renderManualActions(st.update, true)}${skipBtn}`;
+      }
+    } else if (st.status === "downloading") {
+      notesUpdate = st.update;
+      const total = st.total_bytes ?? null;
+      if (total && total > 0) {
+        const pct = Math.min(100, Math.round((st.downloaded_bytes / total) * 100));
+        statusHtml = `<p class="muted" role="status">${escape(t("update.downloading", { version: st.update.version, percent: pct }))} (${escape(formatBytes(st.downloaded_bytes))} / ${escape(formatBytes(total))})</p>`;
+        progressHtml = `<progress class="update-progress" max="100" value="${pct}"></progress>`;
+      } else {
+        statusHtml = `<p class="muted" role="status">${escape(t("update.downloading_bytes", { version: st.update.version, downloaded: formatBytes(st.downloaded_bytes) }))}</p>`;
+        progressHtml = `<progress class="update-progress"></progress>`;
+      }
+      actionsHtml = `<button type="button" class="quiet" data-settings="update-cancel">${escape(t("app.cancel"))}</button>`;
+    } else if (st.status === "installing") {
+      notesUpdate = st.update;
+      statusHtml = `<p class="muted" role="status">${escape(t("update.installing", { version: st.update.version }))}</p>`;
+      progressHtml = `<progress class="update-progress"></progress>`;
+    } else if (st.status === "ready_to_restart") {
+      notesUpdate = st.update;
+      statusHtml = `<p class="muted" role="status">${escape(t("update.ready_detail", { version: st.update.version }))}</p>`;
+      actionsHtml = `<button type="button" class="primary" data-settings="update-restart" data-id="${escape(st.update.version)}">${escape(t("update.restart"))}</button>
+        <button type="button" class="quiet" data-settings="close">${escape(t("update.later"))}</button>`;
+    } else if (st.status === "error") {
+      statusHtml = `<p class="muted error" role="alert">${escape(messageText(st.message))}</p>`;
+      const checkBtn = snap.capability === "dev_disabled"
+        ? ""
+        : `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
+      if (st.fallback_update) {
+        notesUpdate = st.fallback_update;
+        actionsHtml = `${checkBtn}${renderManualActions(st.fallback_update, false)}`;
+      } else {
+        actionsHtml = checkBtn;
+      }
+    }
+
+    const notesMarkup = notesUpdate && notesUpdate.notes.trim()
+      ? `<details class="release-notes"${notesWasOpen ? " open" : ""}>
+          <summary>${escape(t("update.release_notes", { version: notesUpdate.version }))}</summary>
+          <div class="release-notes-body answer">${this.renderNotes(notesUpdate.notes)}</div>
+        </details>`
+      : "";
+
+    section.innerHTML = `
+      <h2>${escape(t("update.section"))}</h2>
+      <p class="muted">${escape(meta)}</p>
+      ${autoCheckControl}
+      ${reason}
+      ${statusHtml}
+      ${progressHtml}
+      ${notesMarkup}
+      ${actionsHtml ? `<div class="form-actions">${actionsHtml}</div>` : ""}`;
+
+    if (focusedAction) {
+      const restore = section.querySelector<HTMLElement>(`[data-settings="${CSS.escape(focusedAction)}"]`)
+        ?? section.querySelector<HTMLElement>(`#${CSS.escape(focusedAction)}`);
+      if (restore && !(restore instanceof HTMLButtonElement && restore.disabled)) {
+        restore.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  private async changeAutoUpdate(input: HTMLInputElement) {
+    const enabled = input.checked;
+    await this.runScoped("auto-update", null, async (isCurrent) => {
+      const value = await invoke<Settings>("set_auto_update_check", { enabled });
+      this.replaceSettings(value);
+      if (isCurrent()) this.setStatus(t("update.auto_check_saved"));
+    });
+    if (input.isConnected) input.checked = this.settings.updates.auto_check;
   }
 
   private async changeLanguage(input: HTMLSelectElement) {
@@ -1175,6 +1333,64 @@ export class SettingsPanel {
         this.returnFocus = null;
         this.dialog.close();
         this.onSkill(skill);
+      }
+      return;
+    }
+    if (action === "update-check") {
+      await this.runScoped("update-check", button, async (isCurrent) => {
+        const snapshot = await invoke<UpdateSnapshot>("check_for_updates");
+        this.updateSnapshot = snapshot;
+        this.onUpdateState(snapshot);
+        if (isCurrent() && this.tab === "general") this.renderUpdatesSection();
+      }, true);
+      return;
+    }
+    if (action === "update-install") {
+      await this.runScoped("update-install", button, async (isCurrent) => {
+        const snapshot = await invoke<UpdateSnapshot>("install_update");
+        this.updateSnapshot = snapshot;
+        this.onUpdateState(snapshot);
+        if (isCurrent() && this.tab === "general") this.renderUpdatesSection();
+      });
+      return;
+    }
+    if (action === "update-cancel") {
+      const snapshot = await invoke<UpdateSnapshot>("cancel_update_download");
+      this.updateSnapshot = snapshot;
+      this.onUpdateState(snapshot);
+      if (this.tab === "general") this.renderUpdatesSection();
+      return;
+    }
+    if (action === "update-restart" && id) {
+      await this.onRequestRestart(id);
+      return;
+    }
+    if (action === "update-skip" && id) {
+      await this.runScoped("update-skip", button, async (isCurrent) => {
+        const value = await invoke<Settings>("skip_update_version", { version: id });
+        this.replaceSettings(value);
+        if (isCurrent()) this.setStatus(t("update.skipped", { version: id }));
+      });
+      return;
+    }
+    if (action === "update-open-release") {
+      await this.runScoped("update-open", button, async () => {
+        await invoke("open_release_page");
+      });
+      return;
+    }
+    if (action === "update-copy-cmd") {
+      const st = this.updateSnapshot.state;
+      const cmd = (st.status === "available" || st.status === "downloading" || st.status === "installing" || st.status === "ready_to_restart")
+        ? st.update.manual_command
+        : st.status === "error"
+          ? st.fallback_update?.manual_command
+          : null;
+      if (cmd) {
+        await this.runScoped("update-copy", button, async (isCurrent) => {
+          await invoke("copy_text", { value: cmd });
+          if (isCurrent()) this.setStatus(t("update.copied_command"));
+        });
       }
       return;
     }

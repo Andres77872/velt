@@ -1,15 +1,18 @@
 mod desktop;
+mod updater;
 mod vault;
 
 use desktop::{Desktop, ShortcutStatus};
+use updater::{TrayUpdateState, UpdaterService};
 use velt_core::{
     Error, Result,
     attachments::{self, MAX_ATTACHMENTS, MAX_IMPORT_BYTES},
     config::{Config, Profile, SearchProvider, Secret, SettingsView},
-    locale::Language,
+    locale::{Language, Message},
     provider::CatalogModel,
     session::{Ask, Assistant, Snapshot},
     skills::{self, SkillFile, SkillSummary, Skills},
+    update::UpdateSnapshot,
 };
 use serde::Serialize;
 use std::{
@@ -28,12 +31,14 @@ use tauri_plugin_opener::OpenerExt;
 use vault::NativeVault;
 
 type Managed = Arc<Assistant>;
+type ManagedUpdater = Arc<UpdaterService>;
 #[derive(Serialize)]
 struct Bootstrap {
     session: Snapshot,
     settings: SettingsView,
     skills: Vec<SkillSummary>,
     shortcut: ShortcutStatus,
+    update: UpdateSnapshot,
 }
 
 async fn worker<T: Send + 'static>(
@@ -45,8 +50,13 @@ async fn worker<T: Send + 'static>(
 }
 
 #[tauri::command]
-async fn bootstrap(handle: AppHandle, app: State<'_, Managed>) -> Result<Bootstrap> {
+async fn bootstrap(
+    handle: AppHandle,
+    app: State<'_, Managed>,
+    updater: State<'_, ManagedUpdater>,
+) -> Result<Bootstrap> {
     let app = app.inner().clone();
+    let updater = updater.inner().clone();
     worker(move || {
         let settings = app.config.view();
         Ok(Bootstrap {
@@ -54,6 +64,7 @@ async fn bootstrap(handle: AppHandle, app: State<'_, Managed>) -> Result<Bootstr
             skills: app.skills.list(&settings.disabled_skills),
             settings,
             shortcut: desktop::status(&handle),
+            update: updater.snapshot(),
         })
     })
     .await
@@ -156,12 +167,66 @@ async fn set_language(
 ) -> Result<SettingsView> {
     let app = app.inner().clone();
     let settings = worker(move || app.config.set_language(language)).await?;
-    if let Some(tray) = handle.tray_by_id("velt")
-        && let Ok(menu) = tray_menu(&handle, language)
-    {
-        let _ = tray.set_menu(Some(menu));
-    }
+    sync_tray_menu(&handle);
     Ok(settings)
+}
+
+#[tauri::command]
+fn get_update_state(updater: State<'_, ManagedUpdater>) -> UpdateSnapshot {
+    updater.snapshot()
+}
+
+#[tauri::command]
+async fn check_for_updates(
+    handle: AppHandle,
+    updater: State<'_, ManagedUpdater>,
+) -> Result<UpdateSnapshot> {
+    Ok(updater.inner().check(&handle, true).await)
+}
+
+#[tauri::command]
+async fn set_auto_update_check(
+    app: State<'_, Managed>,
+    enabled: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.set_auto_update_check(enabled)).await
+}
+
+#[tauri::command]
+async fn skip_update_version(
+    handle: AppHandle,
+    app: State<'_, Managed>,
+    updater: State<'_, ManagedUpdater>,
+    version: Option<String>,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    let settings = worker(move || app.config.set_skipped_version(version)).await?;
+    updater.sync_skipped(&handle);
+    Ok(settings)
+}
+
+#[tauri::command]
+async fn install_update(
+    handle: AppHandle,
+    updater: State<'_, ManagedUpdater>,
+) -> Result<UpdateSnapshot> {
+    updater.inner().install(&handle).await
+}
+
+#[tauri::command]
+fn cancel_update_download(updater: State<'_, ManagedUpdater>) -> UpdateSnapshot {
+    updater.cancel_download()
+}
+
+#[tauri::command]
+fn restart_for_update(handle: AppHandle, updater: State<'_, ManagedUpdater>) -> Result<()> {
+    updater.restart(&handle)
+}
+
+#[tauri::command]
+fn open_release_page(handle: AppHandle, updater: State<'_, ManagedUpdater>) -> Result<()> {
+    updater.open_release_page(&handle)
 }
 
 #[tauri::command]
@@ -489,7 +554,11 @@ async fn remove_skill_reference(
     .await
 }
 
-fn tray_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::Wry>> {
+fn tray_menu(
+    app: &AppHandle,
+    language: Language,
+    update_state: &TrayUpdateState,
+) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(
         app,
         "show",
@@ -504,16 +573,52 @@ fn tray_menu(app: &AppHandle, language: Language) -> tauri::Result<Menu<tauri::W
         true,
         None::<&str>,
     )?;
-    Menu::with_items(app, &[&open, &quit])
+    match update_state {
+        TrayUpdateState::None => Menu::with_items(app, &[&open, &quit]),
+        TrayUpdateState::Available(version) => {
+            let label = Message::new("native.update_available")
+                .with("version", version)
+                .render(language);
+            let update_item = MenuItem::with_id(app, "update-view", label, true, None::<&str>)?;
+            Menu::with_items(app, &[&open, &update_item, &quit])
+        }
+        TrayUpdateState::ReadyToRestart(version) => {
+            let label = Message::new("native.update_restart")
+                .with("version", version)
+                .render(language);
+            let update_item =
+                MenuItem::with_id(app, "update-restart", label, true, None::<&str>)?;
+            Menu::with_items(app, &[&open, &update_item, &quit])
+        }
+    }
+}
+
+pub(crate) fn sync_tray_menu(handle: &AppHandle) {
+    let Some(tray) = handle.tray_by_id("velt") else {
+        return;
+    };
+    let language = handle.state::<Managed>().config.language();
+    let update_state = handle.state::<ManagedUpdater>().tray_state();
+    if let Ok(menu) = tray_menu(handle, language, &update_state) {
+        let _ = tray.set_menu(Some(menu));
+    }
 }
 
 fn tray(app: &AppHandle, language: Language) -> tauri::Result<()> {
-    let menu = tray_menu(app, language)?;
+    let menu = tray_menu(app, language, &TrayUpdateState::None)?;
     let mut builder = TrayIconBuilder::with_id("velt")
         .menu(&menu)
         .tooltip("Velt")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => desktop::reveal(app, None),
+            "update-view" => {
+                desktop::reveal(app, None);
+                let _ = app.emit_to("main", "open-settings-updates", ());
+            }
+            "update-restart" => {
+                desktop::reveal(app, None);
+                let _ = app.emit_to("main", "request-update-restart", ());
+            }
             "quit" => app.exit(0),
             _ => {}
         });
@@ -532,6 +637,15 @@ fn activation_token(args: &[String]) -> Option<String> {
 }
 
 fn main() {
+    let context = tauri::generate_context!();
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V" | "version"))
+    {
+        println!("velt v{}", context.package_info().version);
+        return;
+    }
+
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             desktop::reveal(app, activation_token(&args));
@@ -549,15 +663,18 @@ fn main() {
             let language = config.language();
             let library: PathBuf = app.path().app_local_data_dir()?.join("skills");
             let events = handle.clone();
-            let assistant = Assistant::new(config, Skills::new(library), move |event| {
+            let assistant = Arc::new(Assistant::new(config, Skills::new(library), move |event| {
                 let _ = events.emit_to("main", "assistant-event", event);
-            })?;
-            app.manage(Arc::new(assistant));
+            })?);
+            let updater = UpdaterService::new(&handle, Arc::clone(&assistant));
+            app.manage(assistant);
+            app.manage(Arc::clone(&updater));
             app.manage(Desktop::new(shortcut.clone()));
             if desktop::init(&handle).is_ok() {
                 desktop::bind(&handle, shortcut);
             }
             let _ = tray(&handle, language);
+            updater.start_background(handle.clone());
             let args: Vec<String> = std::env::args().collect();
             if !args.iter().any(|arg| arg == "--background") {
                 desktop::reveal(
@@ -584,6 +701,14 @@ fn main() {
             list_models,
             set_shortcut,
             set_language,
+            get_update_state,
+            check_for_updates,
+            set_auto_update_check,
+            skip_update_version,
+            install_update,
+            cancel_update_download,
+            restart_for_update,
+            open_release_page,
             draft,
             get_session,
             ask,
@@ -610,7 +735,7 @@ fn main() {
             delete_skill,
             export_skill
         ])
-        .run(tauri::generate_context!());
+        .run(context);
     if let Err(error) = result {
         eprintln!("Velt could not start: {error}");
         std::process::exit(1);

@@ -7,6 +7,7 @@ pub mod provider;
 pub mod search;
 pub mod session;
 pub mod skills;
+pub mod update;
 
 use locale::Message;
 

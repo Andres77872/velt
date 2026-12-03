@@ -548,3 +548,47 @@ fn clipboard_image_uri_and_file_validation_reject_non_images_and_symlinks() {
         assert!(attachments::from_image_file(&link).is_err());
     }
 }
+
+#[test]
+fn update_settings_remain_compatible_with_v1_settings_files() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "language": "en",
+            "profiles": [],
+            "selected_profile": "",
+            "shortcut": "Ctrl+Alt+Space",
+            "disabled_skills": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let config = Config::open(path.clone(), Box::new(TestVault::default())).unwrap();
+    let initial = config.view();
+    assert!(initial.updates.auto_check);
+    assert_eq!(initial.updates.skipped_version, None);
+    assert_eq!(initial.updates.last_checked_at, None);
+
+    let after_toggle = config.set_auto_update_check(false).unwrap();
+    assert!(!after_toggle.updates.auto_check);
+
+    let after_skip = config
+        .set_skipped_version(Some("v0.1.2".to_owned()))
+        .unwrap();
+    assert_eq!(after_skip.updates.skipped_version.as_deref(), Some("0.1.2"));
+
+    config.record_update_check(1_700_000_000).unwrap();
+
+    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["version"], json!(1));
+
+    let reloaded = Config::open(path, Box::new(TestVault::default())).unwrap();
+    let view = reloaded.view();
+    assert!(!view.updates.auto_check);
+    assert_eq!(view.updates.skipped_version.as_deref(), Some("0.1.2"));
+    assert_eq!(view.updates.last_checked_at, Some(1_700_000_000));
+}
