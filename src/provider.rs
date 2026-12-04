@@ -209,18 +209,47 @@ pub fn client() -> Result<Client> {
         .map_err(|_| Error::message("error.network_start"))
 }
 
+pub fn instructions(voice_mode: bool, expressive_cues: bool) -> String {
+    if !voice_mode {
+        return RULES.to_owned();
+    }
+    let mut text = String::with_capacity(
+        RULES.len()
+            + crate::audio::VOICE_CALL_PROMPT.len()
+            + crate::audio::EXPRESSIVE_CUES_PROMPT.len(),
+    );
+    text.push_str(RULES);
+    text.push_str(crate::audio::VOICE_CALL_PROMPT);
+    if expressive_cues {
+        text.push_str(crate::audio::EXPRESSIVE_CUES_PROMPT);
+    }
+    text
+}
+
 pub fn body(profile: &Profile, messages: &[Value], tools: &[Tool], choice: ToolChoice) -> Value {
+    body_with_voice(profile, messages, tools, choice, false, false)
+}
+
+pub fn body_with_voice(
+    profile: &Profile,
+    messages: &[Value],
+    tools: &[Tool],
+    choice: ToolChoice,
+    voice_mode: bool,
+    expressive_cues: bool,
+) -> Value {
+    let rules = instructions(voice_mode, expressive_cues);
     let mut body = json!({"model":profile.model,"stream":profile.stream});
     match profile.dialect {
         Dialect::Responses => {
             body["input"] = json!(messages);
             if profile.provider == Provider::OpenAi {
-                body["instructions"] = json!(RULES);
+                body["instructions"] = json!(rules);
                 body["store"] = json!(false);
                 body["include"] = json!(["reasoning.encrypted_content"]);
                 body["max_output_tokens"] = json!(4096);
             } else {
-                let mut input = vec![json!({"role":"system","content":RULES})];
+                let mut input = vec![json!({"role":"system","content":rules})];
                 input.extend_from_slice(messages);
                 body["input"] = json!(input);
             }
@@ -228,10 +257,10 @@ pub fn body(profile: &Profile, messages: &[Value], tools: &[Tool], choice: ToolC
         Dialect::Messages => {
             body["messages"] = json!(messages);
             body["max_tokens"] = json!(4096);
-            body["system"] = json!(RULES);
+            body["system"] = json!(rules);
         }
         Dialect::ChatCompletions => {
-            let mut input = vec![json!({"role":"system","content":RULES})];
+            let mut input = vec![json!({"role":"system","content":rules})];
             input.extend_from_slice(messages);
             body["messages"] = json!(input);
         }
@@ -347,11 +376,33 @@ pub async fn infer(
     messages: &[Value],
     tools: &[Tool],
     choice: ToolChoice,
+    signal: impl FnMut(Signal),
+) -> Result<Reply> {
+    infer_with_voice(client, profile, key, messages, tools, choice, false, false, signal).await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn infer_with_voice(
+    client: &Client,
+    profile: &Profile,
+    key: Option<&str>,
+    messages: &[Value],
+    tools: &[Tool],
+    choice: ToolChoice,
+    voice_mode: bool,
+    expressive_cues: bool,
     mut signal: impl FnMut(Signal),
 ) -> Result<Reply> {
     let request = client
         .post(profile.endpoint()?)
-        .json(&body(profile, messages, tools, choice));
+        .json(&body_with_voice(
+            profile,
+            messages,
+            tools,
+            choice,
+            voice_mode,
+            expressive_cues,
+        ));
     let request = provider_headers(request, profile, key)?;
     let response = send(request).await?;
     if !profile.stream {

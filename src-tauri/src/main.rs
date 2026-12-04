@@ -1,12 +1,19 @@
+mod audio;
+mod audio_io;
 mod desktop;
 mod updater;
 mod vault;
 
+use audio::AudioService;
 use desktop::{Desktop, ShortcutStatus};
 use updater::{TrayUpdateState, UpdaterService};
 use velt_core::{
     Error, Result,
     attachments::{self, MAX_ATTACHMENTS, MAX_IMPORT_BYTES},
+    audio::{
+        AudioDevices, AudioSettings, DictationResult, FishTtsModel, VoiceCatalogPage,
+        VoiceInputMode, VoiceSnapshot,
+    },
     config::{Config, Profile, SearchProvider, Secret, SettingsView},
     locale::{Language, Message},
     provider::CatalogModel,
@@ -21,7 +28,7 @@ use std::{
 };
 use tauri::{
     AppHandle, Emitter, Manager, State, WindowEvent,
-    ipc::{InvokeBody, Request, Response},
+    ipc::{Channel, InvokeBody, Request, Response},
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
 };
@@ -32,6 +39,7 @@ use vault::NativeVault;
 
 type Managed = Arc<Assistant>;
 type ManagedUpdater = Arc<UpdaterService>;
+type ManagedAudio = Arc<AudioService>;
 #[derive(Serialize)]
 struct Bootstrap {
     session: Snapshot,
@@ -39,6 +47,7 @@ struct Bootstrap {
     skills: Vec<SkillSummary>,
     shortcut: ShortcutStatus,
     update: UpdateSnapshot,
+    voice: VoiceSnapshot,
 }
 
 async fn worker<T: Send + 'static>(
@@ -54,9 +63,11 @@ async fn bootstrap(
     handle: AppHandle,
     app: State<'_, Managed>,
     updater: State<'_, ManagedUpdater>,
+    audio: State<'_, ManagedAudio>,
 ) -> Result<Bootstrap> {
     let app = app.inner().clone();
     let updater = updater.inner().clone();
+    let audio = audio.inner().clone();
     worker(move || {
         let settings = app.config.view();
         Ok(Bootstrap {
@@ -65,6 +76,7 @@ async fn bootstrap(
             settings,
             shortcut: desktop::status(&handle),
             update: updater.snapshot(),
+            voice: audio.snapshot(),
         })
     })
     .await
@@ -255,20 +267,198 @@ fn stop(app: State<'_, Managed>) -> Snapshot {
 }
 
 #[tauri::command]
-fn new_chat(app: State<'_, Managed>) -> Snapshot {
+fn new_chat(handle: AppHandle, app: State<'_, Managed>, audio: State<'_, ManagedAudio>) -> Snapshot {
+    audio.on_new_chat(&handle);
     app.new_chat()
 }
 
 #[tauri::command]
-fn hide_panel(window: tauri::WebviewWindow) -> Result<()> {
+fn hide_panel(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    window: tauri::WebviewWindow,
+) -> Result<()> {
+    audio.on_panel_hidden(&handle);
     window
         .hide()
         .map_err(|_| Error::message("error.panel_hide"))
 }
 
 #[tauri::command]
-fn quit(handle: AppHandle) {
+fn quit(handle: AppHandle, audio: State<'_, ManagedAudio>) {
+    audio.shutdown(&handle);
     handle.exit(0);
+}
+
+#[tauri::command]
+async fn save_audio_settings(
+    app: State<'_, Managed>,
+    settings: AudioSettings,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.save_audio_settings(settings)).await
+}
+
+#[tauri::command]
+async fn save_fish_audio_key(
+    app: State<'_, Managed>,
+    key: Option<String>,
+    session_only: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || {
+        app.config
+            .save_fish_audio_key(key.map(Secret::new), session_only)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn test_fish_audio_key(
+    audio: State<'_, ManagedAudio>,
+    key: Option<String>,
+    clear_key: bool,
+) -> Result<()> {
+    audio.inner().test_key(key, clear_key).await
+}
+
+#[tauri::command]
+async fn list_audio_devices(audio: State<'_, ManagedAudio>) -> Result<AudioDevices> {
+    let audio = audio.inner().clone();
+    worker(move || audio.list_devices()).await
+}
+
+#[tauri::command]
+async fn list_fish_voices(
+    audio: State<'_, ManagedAudio>,
+    query: String,
+    language: Option<String>,
+    self_only: bool,
+    licensed_only: bool,
+    page: u32,
+) -> Result<VoiceCatalogPage> {
+    audio
+        .inner()
+        .list_voices(query, language, self_only, licensed_only, page)
+        .await
+}
+
+#[tauri::command]
+async fn preview_voice(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    model: FishTtsModel,
+    voice_id: String,
+    speed: f32,
+) -> Result<()> {
+    audio
+        .inner()
+        .preview_voice(&handle, model, voice_id, speed)
+        .await
+}
+
+#[tauri::command]
+fn start_mic_test(
+    audio: State<'_, ManagedAudio>,
+    device: Option<String>,
+    on_level: Channel<Response>,
+) -> Result<()> {
+    audio.inner().start_mic_test(device, on_level)
+}
+
+#[tauri::command]
+fn stop_mic_test(audio: State<'_, ManagedAudio>) {
+    audio.inner().stop_mic_test();
+}
+
+#[tauri::command]
+async fn start_dictation(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    on_level: Channel<Response>,
+) -> Result<VoiceSnapshot> {
+    let audio = audio.inner().clone();
+    worker(move || audio.start_dictation(&handle, on_level)).await
+}
+
+#[tauri::command]
+async fn stop_dictation(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    cancel: bool,
+) -> Result<DictationResult> {
+    audio.inner().stop_dictation(&handle, cancel).await
+}
+
+#[tauri::command]
+async fn speak_turn(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    turn_id: String,
+    on_level: Channel<Response>,
+) -> Result<VoiceSnapshot> {
+    audio.inner().speak_turn(&handle, turn_id, on_level).await
+}
+
+#[tauri::command]
+fn toggle_speech_pause(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
+    audio.inner().toggle_speech_pause(&handle)
+}
+
+#[tauri::command]
+fn stop_speech(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
+    audio.inner().stop_speech(&handle)
+}
+
+#[tauri::command]
+async fn start_voice_call(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    profile_id: String,
+    on_level: Channel<Response>,
+) -> Result<VoiceSnapshot> {
+    audio
+        .inner()
+        .start_voice_call(&handle, profile_id, on_level)
+        .await
+}
+
+#[tauri::command]
+fn stop_voice_call(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
+    audio.inner().stop_voice_call(&handle)
+}
+
+#[tauri::command]
+fn set_voice_mute(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    muted: bool,
+) -> VoiceSnapshot {
+    audio.inner().set_voice_mute(&handle, muted)
+}
+
+#[tauri::command]
+fn set_call_input_mode(
+    handle: AppHandle,
+    audio: State<'_, ManagedAudio>,
+    mode: VoiceInputMode,
+) -> VoiceSnapshot {
+    audio.inner().set_call_input_mode(&handle, mode)
+}
+
+#[tauri::command]
+fn voice_ptt_press(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
+    audio.inner().voice_ptt_press(&handle)
+}
+
+#[tauri::command]
+fn voice_ptt_release(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
+    audio.inner().voice_ptt_release(&handle)
+}
+
+#[tauri::command]
+fn interrupt_voice(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
+    audio.inner().interrupt_voice(&handle)
 }
 
 #[tauri::command]
@@ -558,6 +748,7 @@ fn tray_menu(
     app: &AppHandle,
     language: Language,
     update_state: &TrayUpdateState,
+    mic_active: bool,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let open = MenuItem::with_id(
         app,
@@ -566,6 +757,32 @@ fn tray_menu(
         true,
         None::<&str>,
     )?;
+    let stop_mic = if mic_active {
+        Some(MenuItem::with_id(
+            app,
+            "stop-mic",
+            language.text("native.stop_mic"),
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
+    let update_item = match update_state {
+        TrayUpdateState::None => None,
+        TrayUpdateState::Available(version) => {
+            let label = Message::new("native.update_available")
+                .with("version", version)
+                .render(language);
+            Some(MenuItem::with_id(app, "update-view", label, true, None::<&str>)?)
+        }
+        TrayUpdateState::ReadyToRestart(version) => {
+            let label = Message::new("native.update_restart")
+                .with("version", version)
+                .render(language);
+            Some(MenuItem::with_id(app, "update-restart", label, true, None::<&str>)?)
+        }
+    };
     let quit = MenuItem::with_id(
         app,
         "quit",
@@ -573,24 +790,15 @@ fn tray_menu(
         true,
         None::<&str>,
     )?;
-    match update_state {
-        TrayUpdateState::None => Menu::with_items(app, &[&open, &quit]),
-        TrayUpdateState::Available(version) => {
-            let label = Message::new("native.update_available")
-                .with("version", version)
-                .render(language);
-            let update_item = MenuItem::with_id(app, "update-view", label, true, None::<&str>)?;
-            Menu::with_items(app, &[&open, &update_item, &quit])
-        }
-        TrayUpdateState::ReadyToRestart(version) => {
-            let label = Message::new("native.update_restart")
-                .with("version", version)
-                .render(language);
-            let update_item =
-                MenuItem::with_id(app, "update-restart", label, true, None::<&str>)?;
-            Menu::with_items(app, &[&open, &update_item, &quit])
-        }
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open];
+    if let Some(ref mic) = stop_mic {
+        items.push(mic);
     }
+    if let Some(ref upd) = update_item {
+        items.push(upd);
+    }
+    items.push(&quit);
+    Menu::with_items(app, &items)
 }
 
 pub(crate) fn sync_tray_menu(handle: &AppHandle) {
@@ -599,18 +807,29 @@ pub(crate) fn sync_tray_menu(handle: &AppHandle) {
     };
     let language = handle.state::<Managed>().config.language();
     let update_state = handle.state::<ManagedUpdater>().tray_state();
-    if let Ok(menu) = tray_menu(handle, language, &update_state) {
+    let mic_active = handle.state::<ManagedAudio>().is_mic_active();
+    if let Ok(menu) = tray_menu(handle, language, &update_state, mic_active) {
         let _ = tray.set_menu(Some(menu));
     }
+    let tooltip = if mic_active {
+        format!("Velt · {}", language.text("voice.state_listening"))
+    } else {
+        "Velt".to_owned()
+    };
+    let _ = tray.set_tooltip(Some(tooltip));
 }
 
 fn tray(app: &AppHandle, language: Language) -> tauri::Result<()> {
-    let menu = tray_menu(app, language, &TrayUpdateState::None)?;
+    let menu = tray_menu(app, language, &TrayUpdateState::None, false)?;
     let mut builder = TrayIconBuilder::with_id("velt")
         .menu(&menu)
         .tooltip("Velt")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => desktop::reveal(app, None),
+            "stop-mic" => {
+                app.state::<ManagedAudio>().shutdown(app);
+                sync_tray_menu(app);
+            }
             "update-view" => {
                 desktop::reveal(app, None);
                 let _ = app.emit_to("main", "open-settings-updates", ());
@@ -619,7 +838,10 @@ fn tray(app: &AppHandle, language: Language) -> tauri::Result<()> {
                 desktop::reveal(app, None);
                 let _ = app.emit_to("main", "request-update-restart", ());
             }
-            "quit" => app.exit(0),
+            "quit" => {
+                app.state::<ManagedAudio>().shutdown(app);
+                app.exit(0);
+            }
             _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
@@ -667,8 +889,10 @@ fn main() {
                 let _ = events.emit_to("main", "assistant-event", event);
             })?);
             let updater = UpdaterService::new(&handle, Arc::clone(&assistant));
+            let audio = Arc::new(AudioService::new(Arc::clone(&assistant))?);
             app.manage(assistant);
             app.manage(Arc::clone(&updater));
+            app.manage(audio);
             app.manage(Desktop::new(shortcut.clone()));
             if desktop::init(&handle).is_ok() {
                 desktop::bind(&handle, shortcut);
@@ -687,6 +911,8 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                let handle = window.app_handle();
+                handle.state::<ManagedAudio>().on_panel_hidden(handle);
                 let _ = window.hide();
             }
         })
@@ -717,6 +943,26 @@ fn main() {
             new_chat,
             hide_panel,
             quit,
+            save_audio_settings,
+            save_fish_audio_key,
+            test_fish_audio_key,
+            list_audio_devices,
+            list_fish_voices,
+            preview_voice,
+            start_mic_test,
+            stop_mic_test,
+            start_dictation,
+            stop_dictation,
+            speak_turn,
+            toggle_speech_pause,
+            stop_speech,
+            start_voice_call,
+            stop_voice_call,
+            set_voice_mute,
+            set_call_input_mode,
+            voice_ptt_press,
+            voice_ptt_release,
+            interrupt_voice,
             attach_file,
             attach_image,
             attach_paths,

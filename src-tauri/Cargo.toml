@@ -13,22 +13,31 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 velt-core = { path = ".." }
+earshot = "2.0"
+futures-util = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+ringbuf = "0.6"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sonora = "0.3"
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
-tokio = { version = "1", features = ["sync", "time"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tokio-util = "0.7"
 zeroize = "1"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 ashpd = { version = "0.14", features = ["global_shortcuts"] }
-futures-util = "0.3"
 gtk = "0.18"
+libloading = "0.9"
 secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+cpal = "0.18"
+rubato = "5.1"
 security-framework = "3"

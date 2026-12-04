@@ -38,6 +38,19 @@ pub struct Ask {
     pub skill: Option<String>,
     #[serde(default)]
     pub references: Vec<String>,
+    #[serde(default)]
+    pub voice_mode: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum TurnLifecycle {
+    Started { id: String, voice_mode: bool },
+    Delta { id: String, text: String },
+    ToolStarted { id: String },
+    AnswerReset { id: String },
+    Complete { id: String, answer: String },
+    Stopped { id: String },
+    Failed { id: String, status: Message },
 }
 
 #[derive(Clone, Serialize)]
@@ -91,6 +104,8 @@ struct Frozen {
     input: Input,
     tools: Vec<Tool>,
     search_provider: Option<SearchProvider>,
+    voice_mode: bool,
+    expressive_cues: bool,
 }
 
 impl Frozen {
@@ -159,6 +174,7 @@ pub struct Assistant {
     client: Client,
     state: Mutex<State>,
     notify: Box<dyn Fn(Event) + Send + Sync>,
+    lifecycle: tokio::sync::broadcast::Sender<TurnLifecycle>,
 }
 
 impl Assistant {
@@ -167,13 +183,30 @@ impl Assistant {
         skills: Skills,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self> {
+        let (lifecycle, _) = tokio::sync::broadcast::channel(256);
         Ok(Self {
             config,
             skills,
             client: provider::client()?,
             state: Mutex::default(),
             notify: Box::new(notify),
+            lifecycle,
         })
+    }
+
+    pub fn subscribe_lifecycle(&self) -> tokio::sync::broadcast::Receiver<TurnLifecycle> {
+        self.lifecycle.subscribe()
+    }
+
+    pub fn turn_answer(&self, id: &str) -> Result<String> {
+        let state = self.state.lock().unwrap();
+        state
+            .turns
+            .iter()
+            .find(|turn| turn.id == id)
+            .map(|turn| turn.answer.clone())
+            .filter(|answer| !answer.trim().is_empty())
+            .ok_or_else(|| Error::message("error.audio_empty_text"))
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -237,16 +270,24 @@ impl Assistant {
     }
 
     pub fn stop(&self) -> Snapshot {
-        let mut state = self.state.lock().unwrap();
-        if let Some((_, token)) = state.active.take() {
-            token.cancel();
-            if let Some(turn) = state.turns.last_mut() {
-                turn.state = "stopped";
-                turn.status = Some(Message::new("turn.stopped"));
+        let mut stopped_id = None;
+        let snapshot = {
+            let mut state = self.state.lock().unwrap();
+            if let Some((id, token)) = state.active.take() {
+                token.cancel();
+                stopped_id = Some(id);
+                if let Some(turn) = state.turns.last_mut() {
+                    turn.state = "stopped";
+                    turn.status = Some(Message::new("turn.stopped"));
+                }
+                state.sequence += 1;
             }
-            state.sequence += 1;
+            state.snapshot()
+        };
+        if let Some(id) = stopped_id {
+            let _ = self.lifecycle.send(TurnLifecycle::Stopped { id });
         }
-        state.snapshot()
+        snapshot
     }
 
     pub fn citation_url(&self, id: &str, source: &str) -> Result<String> {
@@ -400,13 +441,19 @@ impl Assistant {
             deferred_text: false,
             retained_excerpt: String::new(),
         };
-        let frozen = self.plan(profile, input, false)?;
+        let frozen = self.plan(profile, input, false, ask.voice_mode)?;
         state.draft.clear();
         state.attachments.clear();
         Ok(Self::start(&mut state, frozen, false))
     }
 
-    fn plan(&self, profile: Profile, mut input: Input, omit_search: bool) -> Result<Frozen> {
+    fn plan(
+        &self,
+        profile: Profile,
+        mut input: Input,
+        omit_search: bool,
+        voice_mode: bool,
+    ) -> Result<Frozen> {
         input.deferred_text = false;
         let vision = input
             .attachments
@@ -440,11 +487,14 @@ impl Assistant {
             input.deferred_text = true;
             tools.push(Tool::ReadAttachment);
         }
+        let expressive_cues = voice_mode && self.config.audio_settings().expressive_cues;
         Ok(Frozen {
             profile,
             input,
             tools,
             search_provider,
+            voice_mode,
+            expressive_cues,
         })
     }
 
@@ -477,7 +527,7 @@ impl Assistant {
             }
         }
         let omit_search = without_search || last.search_service().is_none();
-        let frozen = self.plan(profile, last.input, omit_search)?;
+        let frozen = self.plan(profile, last.input, omit_search, last.voice_mode)?;
         if !without_search
             && (frozen.tools != last.tools || frozen.search_provider != last.search_provider)
         {
@@ -529,6 +579,10 @@ impl Assistant {
 
     fn launch(self: &Arc<Self>, job: Job) -> Snapshot {
         let snapshot = self.snapshot();
+        let _ = self.lifecycle.send(TurnLifecycle::Started {
+            id: job.id.clone(),
+            voice_mode: job.frozen.voice_mode,
+        });
         let app = self.clone();
         tokio::spawn(async move {
             let work = tokio::time::timeout(ATTEMPT_TIME, app.work(&job));
@@ -747,16 +801,23 @@ impl Assistant {
     ) -> Result<Reply> {
         let profile = &job.frozen.profile;
         self.status(&job.id, Message::new("turn.waiting"));
-        let reply = provider::infer(
+        let reply = provider::infer_with_voice(
             &self.client,
             profile,
             key,
             messages,
             tools,
             choice,
+            job.frozen.voice_mode,
+            job.frozen.expressive_cues,
             |signal| match signal {
                 Signal::Text(text) => self.delta(&job.id, text),
-                Signal::Searching => self.status(&job.id, Message::new("turn.search_web")),
+                Signal::Searching => {
+                    let _ = self.lifecycle.send(TurnLifecycle::ToolStarted {
+                        id: job.id.clone(),
+                    });
+                    self.status(&job.id, Message::new("turn.search_web"));
+                }
             },
         )
         .await?;
@@ -770,13 +831,15 @@ impl Assistant {
             self.status(&job.id, Message::new("turn.retry_empty"));
             let mut fallback = profile.clone();
             fallback.stream = false;
-            return provider::infer(
+            return provider::infer_with_voice(
                 &self.client,
                 &fallback,
                 key,
                 messages,
                 tools,
                 choice,
+                job.frozen.voice_mode,
+                job.frozen.expressive_cues,
                 |_| {},
             )
             .await;
@@ -807,6 +870,10 @@ impl Assistant {
             }
         };
         (self.notify)(event);
+        let _ = self.lifecycle.send(TurnLifecycle::Delta {
+            id: id.to_owned(),
+            text,
+        });
     }
 
     fn status(&self, id: &str, message: Message) {
@@ -816,6 +883,7 @@ impl Assistant {
     }
 
     fn reset_answer(&self, id: &str) {
+        let _ = self.lifecycle.send(TurnLifecycle::AnswerReset { id: id.to_owned() });
         self.update(id, |state| state.turns.last_mut().unwrap().answer.clear());
     }
 
@@ -833,6 +901,16 @@ impl Assistant {
     }
 
     fn finish(&self, id: &str, result: Result<(Reply, Replay)>) {
+        let lifecycle_event = match &result {
+            Ok((reply, _)) => TurnLifecycle::Complete {
+                id: id.to_owned(),
+                answer: prefix(&reply.text, MAX_ANSWER).to_owned(),
+            },
+            Err(error) => TurnLifecycle::Failed {
+                id: id.to_owned(),
+                status: error.0.clone(),
+            },
+        };
         self.update(id, |state| {
             state.active = None;
             let turn = state.turns.last_mut().unwrap();
@@ -864,6 +942,7 @@ impl Assistant {
                 }
             }
         });
+        let _ = self.lifecycle.send(lifecycle_event);
     }
 }
 
@@ -1116,6 +1195,7 @@ mod tests {
             question: question.to_owned(),
             skill: None,
             references: vec![],
+            voice_mode: false,
         })
         .await
         .unwrap();
@@ -1154,7 +1234,7 @@ mod tests {
             retained_excerpt: String::new(),
         };
         let app = Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap();
-        let automatic = app.plan(profile.clone(), input.clone(), false).unwrap();
+        let automatic = app.plan(profile.clone(), input.clone(), false, false).unwrap();
         assert_eq!(automatic.tools, [Tool::HostedSearch]);
         assert!(automatic.search_provider.is_none());
 
@@ -1171,7 +1251,7 @@ mod tests {
             .save_profile(profile, None, false, false)
             .unwrap();
         let mut profile = app.config.profile(&view.selected_profile).unwrap();
-        let frozen = app.plan(profile.clone(), input, false).unwrap();
+        let frozen = app.plan(profile.clone(), input, false, false).unwrap();
         assert_eq!(frozen.tools, [Tool::SearchWeb]);
         assert_eq!(frozen.search_provider, Some(SearchProvider::Exa));
         Assistant::start(&mut app.state.lock().unwrap(), frozen, false);
@@ -1242,7 +1322,7 @@ mod tests {
             deferred_text: false,
             retained_excerpt: String::new(),
         };
-        let frozen = app.plan(saved_profile, input, true).unwrap();
+        let frozen = app.plan(saved_profile, input, true, false).unwrap();
         Assistant::start(&mut app.state.lock().unwrap(), frozen, false);
         app.stop();
         app.skills.delete("temp-skill").unwrap();

@@ -1,9 +1,10 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import type { Token, Tokens, TokensList } from "marked";
+import { AudioVisualizer } from "./audio_viz";
 import {
   confirmAction, displayShortcut, errorText, escape, formatBytes, icon, primaryShortcut, required,
 } from "./dom";
@@ -12,7 +13,8 @@ import { SettingsPanel } from "./settings";
 import type { SettingsTab } from "./settings";
 import { searchRoute } from "./types";
 import type {
-  Bootstrap, Citation, Event, Session, Settings, Shortcut, Skill, Turn, UpdateSnapshot,
+  Bootstrap, Citation, DictationResult, Event, Session, Settings, Shortcut, Skill, Turn,
+  UpdateSnapshot, VoiceEvent, VoiceInputMode, VoiceSnapshot,
 } from "./types";
 import "./style.css";
 
@@ -53,12 +55,17 @@ const CONNECTION_ERROR_KEYS = new Set([
 const TOOLS_ERROR_KEYS = new Set(["error.search_key", "error.provider_search_empty"]);
 const SKILL_ERROR_KEYS = new Set(["error.skill_disabled", "error.retry_skill", "error.retry_skill_deleted"]);
 const ROUTE_ERROR_KEYS = new Set(["error.connection_changed", "error.turn_route", "error.turn_count"]);
+const VOICE_ERROR_KEYS = new Set([
+  "error.fish_key_missing", "error.mic_permission", "error.mic_missing",
+  "error.audio_device", "error.audio_unavailable", "error.voice_id_invalid",
+]);
 
 const root = required<HTMLDivElement>("#app");
 root.innerHTML = `
 <main class="panel initializing" aria-label="Velt">
   <header class="bar" data-tauri-drag-region>
     <h1 class="wordmark" data-tauri-drag-region><span class="brand">${icon("terminal")}</span><span data-tauri-drag-region>Velt</span></h1>
+    <div id="voice-pill" class="voice-pill" hidden><span class="voice-dot" aria-hidden="true"></span><span id="voice-pill-text"></span></div>
     <div class="window-actions">
       <button type="button" class="icon-button" id="new-chat-button" data-action="new" data-label="app.new_chat">${icon("plus")}</button>
       <button type="button" class="icon-button" id="settings-button" data-action="settings" data-label="app.settings">${icon("settings-2")}</button>
@@ -88,13 +95,48 @@ root.innerHTML = `
     <p id="panel-status" role="status" aria-atomic="true" class="panel-status"></p>
     <div id="panel-alert" role="alert" aria-atomic="true" class="panel-alert" hidden>
       <span id="panel-alert-text"></span>
-      <button type="button" class="mini" data-action="dismiss-alert" data-label="app.dismiss_error">${icon("x")}</button>
+      <div class="panel-alert-actions">
+        <button type="button" class="quiet" id="panel-alert-action" data-action="open-voice-settings" data-text="voice.settings_open" hidden></button>
+        <button type="button" class="mini" data-action="dismiss-alert" data-label="app.dismiss_error">${icon("x")}</button>
+      </div>
     </div>
+    <div id="voice-caption" class="voice-caption" hidden></div>
+    <section id="voice-dock" class="voice-dock" aria-label="Voice call" hidden>
+      <div id="voice-dock-attachments" class="attachments" hidden></div>
+      <div class="voice-dock-top">
+        <canvas id="voice-call-canvas" class="voice-canvas" aria-hidden="true"></canvas>
+        <div class="voice-dock-meta">
+          <strong id="voice-dock-state"></strong>
+          <small id="voice-dock-hint" class="muted"></small>
+        </div>
+      </div>
+      <div class="voice-dock-controls">
+        <button type="button" class="chip-button" data-action="attach-file" data-label="app.attach" data-title="app.attach">${icon("paperclip")}<span data-text="app.attach"></span></button>
+        <button type="button" class="secondary" id="voice-mute-btn" data-action="voice-mute" aria-pressed="false">${icon("mic")}<span id="voice-mute-label" data-text="voice.mute"></span></button>
+        <div class="mode-toggle voice-mode-toggle" role="group" data-label="voice.behavior_section">
+          <button type="button" id="voice-mode-auto" data-action="voice-input-mode" data-id="hands_free" aria-pressed="true" data-text="voice.handsfree"></button>
+          <button type="button" id="voice-mode-ptt" data-action="voice-input-mode" data-id="push_to_talk" aria-pressed="false" data-text="voice.ptt"></button>
+        </div>
+        <button type="button" class="secondary" id="voice-interrupt-btn" data-action="voice-interrupt" hidden>${icon("square")}<span data-text="voice.interrupt"></span></button>
+        <button type="button" class="primary danger-solid voice-end-btn" id="voice-end-btn" data-action="voice-end">${icon("x")}<span data-text="voice.call_end"></span></button>
+      </div>
+    </section>
     <form id="composer" class="composer">
       <div id="attachments" class="attachments" hidden></div>
       <textarea id="question" data-label="app.question" aria-describedby="compose-hint" rows="1" maxlength="16000" spellcheck="true"></textarea>
       <span class="sr-only" id="compose-hint" data-text="app.send_hint"></span>
-      <div class="composer-actions">
+      <div id="dictation-bar" class="dictation-bar" hidden>
+        <div class="dictation-left">
+          <span class="voice-dot recording" aria-hidden="true"></span>
+          <span id="dictation-timer" class="dictation-timer">0:00</span>
+        </div>
+        <canvas id="dictation-canvas" class="voice-canvas dictation-canvas" aria-hidden="true"></canvas>
+        <div class="dictation-actions">
+          <button type="button" class="quiet" data-action="dictate-cancel" data-label="voice.dictate_cancel"><span data-text="app.cancel"></span></button>
+          <button type="button" class="primary" id="dictation-done" data-action="dictate-stop" data-label="voice.dictate_stop">${icon("check")}<span data-text="voice.dictate_stop"></span></button>
+        </div>
+      </div>
+      <div class="composer-actions" id="composer-actions">
         <div class="tools">
           <div class="popover-anchor">
             <button type="button" class="chip-button" data-action="attach-menu" id="attach-button" data-label="app.attach" data-title="app.attach" aria-controls="attach-menu" aria-expanded="false">${icon("paperclip")}<span data-text="app.attach"></span></button>
@@ -114,6 +156,8 @@ root.innerHTML = `
         </div>
         <div class="send-group">
           <div class="profile-picker" id="profile-picker" hidden><select data-label="app.model_connection" id="profile"></select>${icon("chevron-down")}</div>
+          <button type="button" class="icon-button mic-button" id="dictate-button" data-action="dictate-start" data-label="voice.dictate">${icon("mic")}</button>
+          <button type="button" class="send voice-call-button" id="voice-call-button" data-action="voice-start" data-label="voice.call_start" hidden>${icon("audio-lines")}</button>
           <button class="send" type="submit" id="send" data-label="app.send" data-title="app.send_hint"><span id="send-label" data-text="app.send_short"></span>${icon("arrow-up")}</button>
           <button class="send stop" type="button" data-action="stop" id="stop" data-label="app.stop" hidden><span data-text="app.stop_short"></span>${icon("square")}</button>
         </div>
@@ -134,7 +178,7 @@ root.innerHTML = `
   <div class="settings-shell">
     <div class="settings-head"><h1 id="settings-title" data-text="app.settings"></h1><button type="button" class="icon-button" data-settings="close" data-label="app.close_settings" data-title="app.close_settings">${icon("x")}</button></div>
     <div class="tabs" role="tablist" data-label="app.settings_sections">
-      ${(["connections", "skills", "tools", "general"] as const).map((tab) =>
+      ${(["connections", "skills", "tools", "voice", "general"] as const).map((tab) =>
         `<button type="button" role="tab" id="tab-${tab}" data-settings="tab" data-tab="${tab}" data-text="tab.${tab}" aria-controls="settings-content"></button>`).join("")}
     </div>
     <div id="settings-content" class="settings-content" role="tabpanel"></div>
@@ -164,7 +208,24 @@ let settings: Settings = {
   search_key_states: { brave: "missing", serper: "missing", exa: "missing", tavily: "missing" },
   shortcut: "Ctrl+Alt+Space", disabled_skills: [],
   updates: { auto_check: true, skipped_version: null, last_checked_at: null },
+  audio: {
+    tts_model: "s3-pro", tts_latency: "balanced", voice_id: "", voice_name: "",
+    tts_speed: 1.0, drama_temperature: 0.7, drama_top_p: 0.7, expressive_cues: false,
+    stt_language: null, auto_send_dictation: false, voice_input_mode: "hands_free",
+    echo_cancellation: true, barge_in: true, stop_mic_on_hide: true,
+    input_device: null, output_device: null,
+  },
+  fish_audio_key_state: "missing",
 };
+let voice: VoiceSnapshot = {
+  mode: "idle", phase: "idle", model: "s3-pro", input_mode: "hands_free",
+  turn_id: null, mic_active: false, muted: false, ptt_active: false, status: null, error: null,
+};
+let dictationVisualizer: AudioVisualizer | null = null;
+let callVisualizer: AudioVisualizer | null = null;
+let dictationStartMs = 0;
+let dictationTimer = 0;
+let spacePttHeld = false;
 let skills: Skill[] = [];
 let shortcut: Shortcut = { requested: "Ctrl+Alt+Space", effective: null, detail: { key: "shortcut.binding" } };
 let updateSnapshot: UpdateSnapshot = {
@@ -199,6 +260,8 @@ function currentProfile() {
 function updateDynamicHints() {
   required("#new-chat-button").title = t("app.new_chat_hint", { shortcut: primaryShortcut("N") });
   required("#stop").title = t("app.stop_hint", { shortcut: primaryShortcut(".") });
+  required("#dictate-button").title = t("voice.dictate_hint", { shortcut: primaryShortcut("Shift+V") });
+  required("#voice-call-button").title = t("voice.call_hint", { shortcut: primaryShortcut("Shift+L") });
   renderUpdateChrome();
 }
 
@@ -249,9 +312,10 @@ function applyUpdateState(snapshot: UpdateSnapshot) {
 }
 
 async function confirmRestartForUpdate(version: string) {
-  const isStreaming = Boolean(session.active_id);
+  const isStreaming = Boolean(session.active_id) || voice.mode !== "idle";
   const hasSessionKeys = settings.profiles.some((p) => p.key_state === "session")
-    || Object.values(settings.search_key_states).some((s) => s === "session");
+    || Object.values(settings.search_key_states).some((s) => s === "session")
+    || settings.fish_audio_key_state === "session";
   const hasWork = isStreaming
     || session.turns.length > 0
     || session.draft.trim().length > 0
@@ -271,23 +335,27 @@ async function confirmRestartForUpdate(version: string) {
   await invoke("restart_for_update");
 }
 
-function setStatus(message = "", error = false) {
+function setStatus(message = "", error = false, openVoiceSettings = false) {
   window.clearTimeout(statusTimer);
   const banner = required("#panel-status");
   const alertBox = required("#panel-alert");
   const alertText = required("#panel-alert-text");
+  const alertAction = required("#panel-alert-action");
   if (!message) {
     banner.textContent = "";
     alertText.textContent = "";
+    alertAction.hidden = true;
     alertBox.hidden = true;
     return;
   }
   if (error) {
     banner.textContent = "";
     alertText.textContent = message;
+    alertAction.hidden = !openVoiceSettings;
     alertBox.hidden = false;
   } else {
     alertText.textContent = "";
+    alertAction.hidden = true;
     alertBox.hidden = true;
     banner.textContent = message;
     statusTimer = window.setTimeout(() => {
@@ -361,9 +429,17 @@ function updateNewChatButton() {
 function renderComposer() {
   const active = Boolean(session.active_id);
   const profile = currentProfile();
+  const hasDraftOrFiles = Boolean(question.value.trim() || session.attachments.length);
+  const hasFishKey = settings.fish_audio_key_state !== "missing";
+  const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles && voice.mode === "idle";
   const sendButton = required<HTMLButtonElement>("#send");
+  const callButton = required<HTMLButtonElement>("#voice-call-button");
+  const dictateButton = required<HTMLButtonElement>("#dictate-button");
   const sendLabel = required("#send-label");
-  sendButton.hidden = active;
+  sendButton.hidden = active || showVoiceCall;
+  callButton.hidden = !showVoiceCall;
+  dictateButton.hidden = active;
+  dictateButton.disabled = pending || importingImage || voice.mode === "call" || voice.phase === "transcribing";
   required("#stop").hidden = !active;
   sendLabel.textContent = t(profile ? "app.send_short" : "app.connect_short");
   sendButton.setAttribute("aria-label", t(profile ? "app.send" : "app.connect"));
@@ -373,6 +449,7 @@ function renderComposer() {
   updateSend();
   updateNewChatButton();
   const files = required("#attachments");
+  const dockFiles = required("#voice-dock-attachments");
   const hasImage = session.attachments.some((file) => file.kind === "image");
   const chips = session.attachments.map((file) => file.preview ? `
     <div class="attachment">
@@ -391,9 +468,12 @@ function renderComposer() {
     <button class="mini" type="button" data-action="clear-skill" aria-label="${escape(t("app.skill_remove"))}">${icon("x")}</button></div>` : "");
   if (markup !== attachmentMarkup) {
     files.innerHTML = markup;
+    dockFiles.innerHTML = markup;
     attachmentMarkup = markup;
   }
-  files.hidden = !session.attachments.length && !chosenSkill;
+  const hasAttachments = Boolean(session.attachments.length || chosenSkill);
+  files.hidden = !hasAttachments;
+  dockFiles.hidden = !hasAttachments;
   const route = profile && searchRoute(profile, hasImage, settings.search_key_states);
   const available = route?.state === "hosted" || route?.state === "ready";
   const searchStatus = required("#search-availability");
@@ -412,11 +492,197 @@ function renderComposer() {
   modelSelect.title = profile ? `${profile.name} · ${profile.model}` : "";
   required("#context-notice").hidden = !session.context_trimmed;
   renderShortcut();
+  renderVoiceChrome();
 }
 
 function updateSend() {
-  required<HTMLButtonElement>("#send").disabled =
-    pending || importingImage || (!question.value.trim() && !session.attachments.length);
+  const active = Boolean(session.active_id);
+  const profile = currentProfile();
+  const hasDraftOrFiles = Boolean(question.value.trim() || session.attachments.length);
+  const hasFishKey = settings.fish_audio_key_state !== "missing";
+  const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles && voice.mode === "idle";
+  const sendButton = required<HTMLButtonElement>("#send");
+  const callButton = required<HTMLButtonElement>("#voice-call-button");
+  sendButton.hidden = active || showVoiceCall;
+  callButton.hidden = !showVoiceCall;
+  sendButton.disabled = pending || importingImage || !hasDraftOrFiles;
+}
+
+function formatElapsed(ms: number): string {
+  const secs = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function startDictationClock() {
+  window.clearInterval(dictationTimer);
+  dictationStartMs = Date.now();
+  const el = required("#dictation-timer");
+  el.textContent = "0:00";
+  el.classList.remove("warn-text");
+  dictationTimer = window.setInterval(() => {
+    const elapsed = Date.now() - dictationStartMs;
+    el.textContent = formatElapsed(elapsed);
+    el.classList.toggle("warn-text", elapsed >= 270_000);
+  }, 500);
+}
+
+function stopDictationClock() {
+  window.clearInterval(dictationTimer);
+  dictationTimer = 0;
+}
+
+function renderVoiceChrome() {
+  const pill = required("#voice-pill");
+  const pillText = required("#voice-pill-text");
+  const dock = required("#voice-dock");
+  const caption = required("#voice-caption");
+  const dictationBar = required("#dictation-bar");
+  const composerActions = required("#composer-actions");
+
+  const inCall = voice.mode === "call";
+  const inDictation = voice.mode === "dictation" && voice.phase === "recording";
+
+  composer.hidden = inCall;
+  dock.hidden = !inCall;
+  if (!inCall) {
+    caption.hidden = true;
+    caption.textContent = "";
+    callVisualizer?.stop();
+  }
+  dictationBar.hidden = !inDictation;
+  composerActions.hidden = inDictation;
+  if (!inDictation) {
+    stopDictationClock();
+    dictationVisualizer?.stop();
+  }
+
+  if (inCall) {
+    pill.hidden = false;
+    pill.dataset.phase = voice.phase;
+    pillText.textContent = voice.muted
+      ? t("voice.state_muted")
+      : t("voice.call_live", { model: voice.model });
+
+    const stateLabel = voice.status ? messageText(voice.status) : t("voice.state_listening");
+    required("#voice-dock-state").textContent = stateLabel;
+    required("#voice-dock-hint").textContent = voice.input_mode === "push_to_talk"
+      ? t("voice.ptt_hint")
+      : t("voice.handsfree_hint");
+
+    const muteBtn = required<HTMLButtonElement>("#voice-mute-btn");
+    muteBtn.setAttribute("aria-pressed", String(voice.muted));
+    muteBtn.innerHTML = `${icon(voice.muted ? "mic-off" : "mic")}<span id="voice-mute-label">${escape(t(voice.muted ? "voice.unmute" : "voice.mute"))}</span>`;
+
+    required("#voice-mode-auto").setAttribute("aria-pressed", String(voice.input_mode === "hands_free"));
+    required("#voice-mode-ptt").setAttribute("aria-pressed", String(voice.input_mode === "push_to_talk"));
+    required("#voice-interrupt-btn").hidden = !["speaking", "thinking", "tool_running"].includes(voice.phase);
+    dock.dataset.phase = voice.phase;
+    dock.classList.toggle("ptt-held", voice.ptt_active);
+  } else if (inDictation) {
+    pill.hidden = false;
+    pill.dataset.phase = "recording";
+    pillText.textContent = t("voice.state_recording");
+  } else if (voice.mode === "dictation" && voice.phase === "transcribing") {
+    pill.hidden = false;
+    pill.dataset.phase = "transcribing";
+    pillText.textContent = t("voice.state_transcribing");
+  } else {
+    pill.hidden = true;
+    delete pill.dataset.phase;
+  }
+
+  syncReadAloudButtons();
+}
+
+function syncReadAloudButtons() {
+  for (const row of feed.querySelectorAll<HTMLElement>(".turn")) {
+    const turnId = row.id.replace(/^turn-/, "");
+    const listenBtn = row.querySelector<HTMLButtonElement>('[data-action="listen"]');
+    const pauseBtn = row.querySelector<HTMLButtonElement>('[data-action="listen-pause"]');
+    if (!listenBtn) continue;
+    const isActive = voice.mode === "read_aloud" && voice.turn_id === turnId;
+    if (!isActive) {
+      listenBtn.setAttribute("aria-pressed", "false");
+      listenBtn.removeAttribute("aria-busy");
+      listenBtn.innerHTML = `${icon("volume-2")}<span>${escape(t("voice.listen"))}</span>`;
+      if (pauseBtn) pauseBtn.hidden = true;
+    } else if (voice.phase === "loading") {
+      listenBtn.setAttribute("aria-pressed", "true");
+      listenBtn.setAttribute("aria-busy", "true");
+      listenBtn.innerHTML = `${icon("loader-circle")}<span>${escape(t("voice.loading"))}</span>`;
+      if (pauseBtn) pauseBtn.hidden = true;
+    } else {
+      listenBtn.setAttribute("aria-pressed", "true");
+      listenBtn.removeAttribute("aria-busy");
+      listenBtn.innerHTML = `${icon("square")}<span>${escape(t("voice.stop_speaking"))}</span>`;
+      if (pauseBtn) {
+        const paused = voice.phase === "paused";
+        pauseBtn.hidden = false;
+        pauseBtn.setAttribute("aria-label", t(paused ? "voice.resume" : "voice.pause"));
+        pauseBtn.title = t(paused ? "voice.resume" : "voice.pause");
+        pauseBtn.innerHTML = icon(paused ? "play" : "pause");
+      }
+    }
+  }
+}
+
+function applyVoiceEvent(ev: VoiceEvent) {
+  if (ev.kind === "live_caption") {
+    const caption = required("#voice-caption");
+    if (voice.mode !== "call") {
+      caption.hidden = true;
+      return;
+    }
+    caption.textContent = ev.text;
+    caption.classList.toggle("final", ev.is_final);
+    caption.hidden = !ev.text.trim();
+    return;
+  }
+  if (ev.kind === "dictation_complete") {
+    insertDictationText(ev.text, ev.auto_send);
+    return;
+  }
+  const prev = voice;
+  voice = ev.snapshot;
+  if (voice.error) {
+    const isVoiceConfig = VOICE_ERROR_KEYS.has(voice.error.key);
+    setStatus(messageText(voice.error), true, isVoiceConfig);
+    announce(messageText(voice.error));
+  } else if (prev.mode !== voice.mode || prev.phase !== voice.phase) {
+    if (voice.mode === "idle" && prev.mode === "call") {
+      announce(t("voice.call_ended"));
+    } else if (voice.status) {
+      announce(messageText(voice.status));
+    }
+  }
+  renderComposer();
+}
+
+function insertDictationText(text: string, autoSend: boolean) {
+  const clean = text.trim();
+  if (!clean) return;
+  const start = question.selectionStart ?? question.value.length;
+  const end = question.selectionEnd ?? question.value.length;
+  const before = question.value.slice(0, start);
+  const after = question.value.slice(end);
+  const needLead = before.length > 0 && !/\s$/.test(before);
+  const needTrail = after.length > 0 && !/^\s/.test(after);
+  const inserted = `${needLead ? " " : ""}${clean}${needTrail ? " " : ""}`;
+  question.value = before + inserted + after;
+  const cursor = start + inserted.length;
+  question.setSelectionRange(cursor, cursor);
+  sizeQuestion();
+  updateSend();
+  updateNewChatButton();
+  saveDraftSoon();
+  announce(t("voice.dictate_done"));
+  if (autoSend && currentProfile() && !session.active_id) {
+    void submit();
+  } else {
+    question.focus();
+  }
 }
 
 function sizeQuestion() {
@@ -736,7 +1002,10 @@ function patchTurn(article: HTMLElement, turn: Turn, last: boolean, relabel: boo
   const showCopy = Boolean(turn.answer && turn.state !== "running");
   const existingCopy = actionsSlot.querySelector<HTMLButtonElement>('[data-action="copy"]');
   if (showCopy && (!existingCopy || relabel)) {
-    actionsSlot.innerHTML = `<button type="button" class="quiet" data-action="copy" data-id="${escape(turn.id)}">${icon("copy")}<span>${escape(t("app.copy"))}</span></button>`;
+    actionsSlot.innerHTML = `<button type="button" class="quiet" data-action="copy" data-id="${escape(turn.id)}">${icon("copy")}<span>${escape(t("app.copy"))}</span></button>
+      <button type="button" class="quiet" data-action="listen" data-id="${escape(turn.id)}" aria-pressed="false">${icon("volume-2")}<span>${escape(t("voice.listen"))}</span></button>
+      <button type="button" class="quiet listen-pause" data-action="listen-pause" data-id="${escape(turn.id)}" aria-label="${escape(t("voice.pause"))}" hidden>${icon("pause")}</button>`;
+    syncReadAloudButtons();
   } else if (!showCopy && existingCopy) {
     actionsSlot.replaceChildren();
   }
@@ -820,8 +1089,76 @@ async function task(action: () => Promise<void>) {
     setStatus();
     await action();
   } catch (error) {
-    setStatus(errorText(error), true);
+    const key = errorKey(error);
+    setStatus(errorText(error), true, VOICE_ERROR_KEYS.has(key));
   }
+}
+
+async function startDictationFlow() {
+  if (settings.fish_audio_key_state === "missing") {
+    showSettings("voice");
+    return;
+  }
+  const canvas = required<HTMLCanvasElement>("#dictation-canvas");
+  dictationVisualizer?.stop();
+  const viz = new AudioVisualizer(canvas, "bars");
+  dictationVisualizer = viz;
+  const channel = new Channel<ArrayBuffer>();
+  channel.onmessage = (frame) => viz.pushFrame(frame);
+  voice = await invoke<VoiceSnapshot>("start_dictation", { onLevel: channel });
+  startDictationClock();
+  viz.start();
+  renderComposer();
+  required("#dictation-done").focus();
+}
+
+async function finishDictationFlow(cancel: boolean) {
+  stopDictationClock();
+  dictationVisualizer?.stop();
+  const result = await invoke<DictationResult>("stop_dictation", { cancel });
+  if (!result.cancelled && result.text) {
+    insertDictationText(result.text, result.auto_send);
+  } else {
+    question.focus();
+  }
+}
+
+async function startVoiceCallFlow() {
+  const profile = currentProfile();
+  if (!profile) {
+    showSettings("connections");
+    return;
+  }
+  if (settings.fish_audio_key_state === "missing") {
+    showSettings("voice");
+    return;
+  }
+  showPopup(null);
+  const canvas = required<HTMLCanvasElement>("#voice-call-canvas");
+  callVisualizer?.stop();
+  const viz = new AudioVisualizer(canvas, "bars");
+  callVisualizer = viz;
+  const channel = new Channel<ArrayBuffer>();
+  channel.onmessage = (frame) => viz.pushFrame(frame);
+  voice = await invoke<VoiceSnapshot>("start_voice_call", { profileId: profile.id, onLevel: channel });
+  viz.start();
+  renderComposer();
+  required("#voice-mute-btn").focus();
+}
+
+async function toggleReadAloud(turnId: string) {
+  if (voice.mode === "read_aloud" && voice.turn_id === turnId) {
+    voice = await invoke<VoiceSnapshot>("stop_speech");
+    renderVoiceChrome();
+    return;
+  }
+  if (settings.fish_audio_key_state === "missing") {
+    setStatus(t("error.fish_key_missing"), true, true);
+    return;
+  }
+  const channel = new Channel<ArrayBuffer>();
+  voice = await invoke<VoiceSnapshot>("speak_turn", { turnId, onLevel: channel });
+  renderVoiceChrome();
 }
 
 function flashCopied(button: HTMLElement) {
@@ -946,6 +1283,33 @@ async function click(action: string, element: HTMLElement) {
   if (action === "manage-skills" || action === "recover-skills") showSettings("skills");
   if (action === "recover-connection") showSettings("connections", session.profile_id ?? settings.selected_profile);
   if (action === "recover-tools") showSettings("tools");
+  if (action === "open-voice-settings") { setStatus(); showSettings("voice"); }
+  if (action === "dictate-start") await startDictationFlow();
+  if (action === "dictate-stop") await finishDictationFlow(false);
+  if (action === "dictate-cancel") await finishDictationFlow(true);
+  if (action === "voice-start") await startVoiceCallFlow();
+  if (action === "voice-end") {
+    voice = await invoke<VoiceSnapshot>("stop_voice_call");
+    renderComposer();
+    question.focus();
+  }
+  if (action === "voice-mute") {
+    voice = await invoke<VoiceSnapshot>("set_voice_mute", { muted: !voice.muted });
+    renderVoiceChrome();
+  }
+  if (action === "voice-input-mode" && (id === "hands_free" || id === "push_to_talk")) {
+    voice = await invoke<VoiceSnapshot>("set_call_input_mode", { mode: id as VoiceInputMode });
+    renderVoiceChrome();
+  }
+  if (action === "voice-interrupt") {
+    voice = await invoke<VoiceSnapshot>("interrupt_voice");
+    renderVoiceChrome();
+  }
+  if (action === "listen" && id) await toggleReadAloud(id);
+  if (action === "listen-pause") {
+    voice = await invoke<VoiceSnapshot>("toggle_speech_pause");
+    renderVoiceChrome();
+  }
   if (action === "dismiss-alert") setStatus();
   if (action === "new") await newChat();
   if (action === "hide") await invoke("hide_panel");
@@ -1156,9 +1520,71 @@ document.addEventListener("keydown", (event) => {
       const trigger = required(popup === "attach" ? "#attach-button" : "#skill-button");
       showPopup(null);
       trigger.focus();
+    } else if (voice.mode === "dictation" && voice.phase === "recording") {
+      void task(() => finishDictationFlow(true));
+    } else if (voice.mode === "read_aloud") {
+      void task(async () => {
+        voice = await invoke<VoiceSnapshot>("stop_speech");
+        renderVoiceChrome();
+      });
+    } else if (voice.mode === "call") {
+      if (["speaking", "thinking", "tool_running"].includes(voice.phase)) {
+        void task(async () => {
+          voice = await invoke<VoiceSnapshot>("interrupt_voice");
+          renderVoiceChrome();
+        });
+      } else {
+        void task(async () => {
+          voice = await invoke<VoiceSnapshot>("stop_voice_call");
+          renderComposer();
+          question.focus();
+        });
+      }
     } else {
       void task(async () => { await invoke("hide_panel"); });
     }
+  }
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v") {
+    event.preventDefault();
+    if (voice.mode === "dictation" && voice.phase === "recording") {
+      void task(() => finishDictationFlow(false));
+    } else if (voice.mode === "idle" && !session.active_id) {
+      void task(() => startDictationFlow());
+    }
+    return;
+  }
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "l") {
+    event.preventDefault();
+    if (voice.mode === "call") {
+      void task(async () => {
+        voice = await invoke<VoiceSnapshot>("stop_voice_call");
+        renderComposer();
+        question.focus();
+      });
+    } else if (voice.mode === "idle" && !session.active_id) {
+      void task(() => startVoiceCallFlow());
+    }
+    return;
+  }
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m" && voice.mode === "call") {
+    event.preventDefault();
+    void task(async () => {
+      voice = await invoke<VoiceSnapshot>("set_voice_mute", { muted: !voice.muted });
+      renderVoiceChrome();
+    });
+    return;
+  }
+  if (
+    event.code === "Space" && !event.repeat && !event.ctrlKey && !event.metaKey && !event.altKey
+    && voice.mode === "call" && voice.input_mode === "push_to_talk"
+    && !(event.target instanceof HTMLElement && event.target.closest("input, textarea, select, [contenteditable]"))
+  ) {
+    event.preventDefault();
+    if (!spacePttHeld) {
+      spacePttHeld = true;
+      void invoke<VoiceSnapshot>("voice_ptt_press").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
+    }
+    return;
   }
   if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
     event.preventDefault();
@@ -1168,12 +1594,24 @@ document.addEventListener("keydown", (event) => {
     event.preventDefault();
     showSettings();
   }
-  if ((event.metaKey || event.ctrlKey) && event.key === "." && session.active_id) {
+  if ((event.metaKey || event.ctrlKey) && event.key === "." && (session.active_id || voice.mode === "read_aloud" || voice.mode === "call")) {
     event.preventDefault();
-    void task(async () => {
-      setSession(await invoke<Session>("stop"));
-      question.focus();
-    });
+    if (voice.mode === "read_aloud") {
+      void task(async () => {
+        voice = await invoke<VoiceSnapshot>("stop_speech");
+        renderVoiceChrome();
+      });
+    } else if (voice.mode === "call") {
+      void task(async () => {
+        voice = await invoke<VoiceSnapshot>("interrupt_voice");
+        renderVoiceChrome();
+      });
+    } else {
+      void task(async () => {
+        setSession(await invoke<Session>("stop"));
+        question.focus();
+      });
+    }
   }
   if (event.key === "Enter" && !event.shiftKey && event.target === question) {
     event.preventDefault();
@@ -1214,6 +1652,20 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+document.addEventListener("keyup", (event) => {
+  if (event.code === "Space" && spacePttHeld) {
+    spacePttHeld = false;
+    void invoke<VoiceSnapshot>("voice_ptt_release").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
+  }
+});
+
+window.addEventListener("blur", () => {
+  if (spacePttHeld) {
+    spacePttHeld = false;
+    void invoke<VoiceSnapshot>("voice_ptt_release").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
+  }
+});
+
 function setDropActive(active: boolean) {
   panelRoot.classList.toggle("drop-active", active);
   required("#drop-overlay").hidden = !active;
@@ -1230,6 +1682,7 @@ async function initialize() {
     return;
   }
   await listen<Event>("assistant-event", ({ payload }) => onEvent(payload));
+  await listen<VoiceEvent>("voice-event", ({ payload }) => applyVoiceEvent(payload));
   await listen<UpdateSnapshot>("update-state", ({ payload }) => applyUpdateState(payload));
   await listen("open-settings-updates", () => {
     showPopup(null);
@@ -1280,6 +1733,7 @@ async function initialize() {
   skills = data.skills;
   shortcut = data.shortcut;
   updateSnapshot = data.update;
+  voice = data.voice;
   panel = new SettingsPanel(
     settingsDialog,
     settings,

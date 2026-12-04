@@ -1,4 +1,4 @@
-use crate::{Error, Result, locale::Language, update::UpdateSettings};
+use crate::{Error, Result, audio::AudioSettings, locale::Language, update::UpdateSettings};
 use reqwest::header::HeaderName;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -318,7 +318,13 @@ struct Settings {
     disabled_skills: Vec<String>,
     #[serde(default)]
     updates: UpdateSettings,
+    #[serde(default)]
+    audio: AudioSettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fish_audio_credential: Option<String>,
 }
+
+const FISH_AUDIO_SLOT: &str = "fish-audio";
 
 fn default_shortcut() -> String {
     DEFAULT_SHORTCUT.to_owned()
@@ -336,6 +342,8 @@ impl Default for Settings {
             shortcut: default_shortcut(),
             disabled_skills: vec![],
             updates: UpdateSettings::default(),
+            audio: AudioSettings::default(),
+            fish_audio_credential: None,
         }
     }
 }
@@ -356,6 +364,8 @@ pub struct SettingsView {
     pub shortcut: String,
     pub disabled_skills: Vec<String>,
     pub updates: UpdateSettings,
+    pub audio: AudioSettings,
+    pub fish_audio_key_state: &'static str,
 }
 
 struct Stored {
@@ -420,6 +430,14 @@ impl Config {
                         .entry(SearchProvider::Brave)
                         .or_insert(legacy);
                 }
+                if settings
+                    .fish_audio_credential
+                    .as_ref()
+                    .is_some_and(|id| !bound_reference(id, FISH_AUDIO_SLOT))
+                {
+                    settings.fish_audio_credential = None;
+                }
+                let _ = settings.audio.normalize();
                 settings
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
@@ -480,6 +498,11 @@ impl Config {
             shortcut: stored.settings.shortcut.clone(),
             disabled_skills: stored.settings.disabled_skills.clone(),
             updates: stored.settings.updates.clone(),
+            audio: stored.settings.audio.clone(),
+            fish_audio_key_state: key_state(
+                FISH_AUDIO_SLOT,
+                stored.settings.fish_audio_credential.is_some(),
+            ),
         }
     }
 
@@ -759,6 +782,71 @@ impl Config {
             next.updates.last_checked_at = Some(epoch_secs);
             Ok(())
         })
+    }
+
+    pub fn audio_settings(&self) -> AudioSettings {
+        self.stored.lock().unwrap().settings.audio.clone()
+    }
+
+    pub fn save_audio_settings(&self, mut audio: AudioSettings) -> Result<SettingsView> {
+        audio.normalize()?;
+        self.update(|next| {
+            next.audio = audio;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn save_fish_audio_key(
+        &self,
+        key: Option<Secret>,
+        session_only: bool,
+    ) -> Result<SettingsView> {
+        let mut stored = self.stored.lock().unwrap();
+        let staged =
+            self.stage_key(key.as_deref().map(String::as_str), session_only, FISH_AUDIO_SLOT)?;
+        let mut next = stored.settings.clone();
+        let old = match &staged {
+            Some(reference) => next.fish_audio_credential.replace(reference.clone()),
+            None => next.fish_audio_credential.take(),
+        };
+        self.commit(&mut stored, next, staged.as_deref())?;
+        stored.session_keys.remove(FISH_AUDIO_SLOT);
+        if let Some(key) = key.filter(|_| session_only) {
+            stored.session_keys.insert(FISH_AUDIO_SLOT.to_owned(), key);
+        }
+        if let Some(old) = old {
+            self.vault.remove(&old);
+        }
+        drop(stored);
+        Ok(self.view())
+    }
+
+    pub fn has_fish_audio_key(&self) -> bool {
+        let stored = self.stored.lock().unwrap();
+        stored.session_keys.contains_key(FISH_AUDIO_SLOT)
+            || stored.settings.fish_audio_credential.is_some()
+    }
+
+    pub fn fish_audio_key(&self) -> Result<Secret> {
+        let stored = self.stored.lock().unwrap();
+        self.key(
+            &stored,
+            FISH_AUDIO_SLOT,
+            stored.settings.fish_audio_credential.as_deref(),
+        )
+        .map_err(|_| Error::message("error.fish_key_missing"))
+    }
+
+    pub fn resolve_fish_audio_key(&self, draft_key: Option<Secret>, clear_key: bool) -> Result<Secret> {
+        if clear_key {
+            return Err(Error::message("error.fish_key_missing"));
+        }
+        if let Some(key) = draft_key {
+            validate_key(&key)?;
+            return Ok(key);
+        }
+        self.fish_audio_key()
     }
 
     pub fn skill_enabled(&self, id: &str) -> bool {

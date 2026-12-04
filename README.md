@@ -9,6 +9,7 @@ Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick c
 - **Screenshots & attachments:** Paste screenshots from the clipboard, drag and drop files onto the panel, or attach images and text files directly.
 - **Cited web search:** Use hosted OpenAI/Anthropic web search or connect **Brave Search**, **Serper.dev**, **Exa**, or **Tavily** for tool-driven web answers with clickable citations.
 - **Reusable skills:** Create, edit, and import `SKILL.md` prompts with optional Markdown reference files and activate them per turn.
+- **Voice Mode (Fish Audio):** Opt-in dictation (`transcribe-2-pro`), per-reply Read-Aloud, and low-latency hands-free or push-to-talk Voice Calls (`transcribe-stream-2` + `s3-pro`, `drama-3`, or `s3-pro-free`) with local WebRTC echo cancellation (`sonora`), neural VAD (`earshot`), and automatic same-language replies.
 - **Secure local credentials:** API keys are stored in your OS credential store (Secret Service on Linux, Keychain on macOS) or kept in memory for the current session only.
 - **Bilingual UI:** Switch between **English** and **Español** directly from Settings.
 
@@ -119,7 +120,12 @@ Built packages are placed under `target/release/bundle/`.
 | Open or focus Velt | `Ctrl+Alt+Space` (configurable in **Settings → General**, or run `velt --show`) |
 | Start hidden in tray | `velt --background` |
 | Send message / New line | `Enter` / `Shift+Enter` |
-| Dismiss menu or hide panel | `Escape` (keeps current conversation) |
+| Dismiss menu, stop voice, or hide panel | `Escape` (closes menus/dialogs → stops dictation/speech/call → hides panel) |
+| Start / finish dictation | `Ctrl+Shift+L` (Linux) / `Cmd+Shift+L` (macOS) |
+| Start / end Voice Call | `Ctrl+Shift+V` (Linux) / `Cmd+Shift+V` (macOS) |
+| Mute / unmute mic (in call) | `Ctrl+Shift+M` (Linux) / `Cmd+Shift+M` (macOS) |
+| Interrupt assistant speech (in call) | `Ctrl+.` (Linux) / `Cmd+.` (macOS), or speak to barge in |
+| Push-to-Talk (when PTT enabled) | Hold `Space` while in Voice Call |
 | Open Settings | `Ctrl+,` (Linux) / `Cmd+,` (macOS) |
 | Zoom in / out / reset | `Ctrl`/`Cmd` + `+` / `-` / `0` |
 
@@ -143,7 +149,20 @@ Built packages are placed under `target/release/bundle/`.
 - Open **Settings → Skills** to create, edit, import, or delete `SKILL.md` files and attach Markdown references.
 - Pick a skill from the composer before sending a message and optionally include its reference files for that turn.
 
-### 6. Language, session & local data
+### 6. Voice Mode (Fish Audio)
+
+1. Open **Settings → Voice** and save your **Fish Audio** API key (stored securely in your OS credential store or session memory).
+2. Choose your TTS model:
+   - **`s3-pro`** *(default)* — ultra-low-latency conversational call voice.
+   - **`drama-3`** — rich, expressive voice with optional temperature/top-p tuning and expressive cues (`[warmly]`, `[laughs]`, etc.).
+   - **`s3-pro-free`** — free tier for testing.
+3. Optionally browse the **Fish Voice Catalog** (*Licensed*, *Community*, or *My voices*), preview voices, pick audio input/output devices, and test your microphone locally.
+4. Use voice without leaving chat:
+   - **Dictate:** Click the microphone icon in the composer (or press `Ctrl`/`Cmd+Shift+L`) to transcribe speech directly into the composer.
+   - **Read Aloud:** Click **Listen** under any completed assistant reply to stream speech with pause/resume and stop controls.
+   - **Voice Call:** When the composer is empty, click the waveform button (or press `Ctrl`/`Cmd+Shift+V`) to open the compact Voice Call dock above the conversation. Velt keeps the transcript, screenshots, and web search visible while prompting your LLM to give concise spoken answers in whatever language you speak.
+
+### 7. Language, session & local data
 
 - Switch between **English** and **Español** in **Settings → General → Interface language**.
 - Conversations live in memory for the current session; use **Stop**, **Retry**, **Copy**, or **New chat** inside the panel, and **Quit** to end the session.

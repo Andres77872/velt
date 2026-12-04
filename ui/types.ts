@@ -101,6 +101,95 @@ export interface UpdateSnapshot {
   state: UpdateStatus;
 }
 
+export type FishTtsModel = "s3-pro" | "drama-3" | "s3-pro-free";
+export type FishLatency = "balanced" | "low" | "normal";
+export type VoiceInputMode = "hands_free" | "push_to_talk";
+
+export interface AudioSettings {
+  tts_model: FishTtsModel;
+  tts_latency: FishLatency;
+  voice_id: string;
+  voice_name: string;
+  tts_speed: number;
+  drama_temperature: number;
+  drama_top_p: number;
+  expressive_cues: boolean;
+  stt_language?: string | null;
+  auto_send_dictation: boolean;
+  voice_input_mode: VoiceInputMode;
+  echo_cancellation: boolean;
+  barge_in: boolean;
+  stop_mic_on_hide: boolean;
+  input_device?: string | null;
+  output_device?: string | null;
+}
+
+export interface FishVoiceSummary {
+  id: string;
+  title: string;
+  description: string;
+  languages: string[];
+  licensed: boolean;
+}
+
+export interface VoiceCatalogPage {
+  items: FishVoiceSummary[];
+  total: number;
+  page: number;
+  has_more: boolean;
+}
+
+export interface AudioDeviceInfo {
+  id: string;
+  name: string;
+  is_default: boolean;
+}
+
+export interface AudioDevices {
+  inputs: AudioDeviceInfo[];
+  outputs: AudioDeviceInfo[];
+  permission_denied: boolean;
+}
+
+export type VoiceMode = "idle" | "dictation" | "read_aloud" | "call";
+export type VoicePhase =
+  | "idle"
+  | "connecting"
+  | "recording"
+  | "listening"
+  | "transcribing"
+  | "thinking"
+  | "tool_running"
+  | "loading"
+  | "speaking"
+  | "paused"
+  | "muted"
+  | "error";
+
+export interface VoiceSnapshot {
+  mode: VoiceMode;
+  phase: VoicePhase;
+  model: FishTtsModel;
+  input_mode: VoiceInputMode;
+  turn_id: string | null;
+  mic_active: boolean;
+  muted: boolean;
+  ptt_active: boolean;
+  status: Message | null;
+  error: Message | null;
+}
+
+export type VoiceEvent =
+  | { kind: "state"; snapshot: VoiceSnapshot }
+  | { kind: "live_caption"; text: string; is_final: boolean }
+  | { kind: "dictation_complete"; text: string; auto_send: boolean };
+
+export interface DictationResult {
+  text: string;
+  auto_send: boolean;
+  cancelled: boolean;
+}
+
 export interface Settings {
   language: Language;
   profiles: Profile[];
@@ -109,6 +198,8 @@ export interface Settings {
   shortcut: string;
   disabled_skills: string[];
   updates: UpdateSettings;
+  audio: AudioSettings;
+  fish_audio_key_state: KeyState;
 }
 
 export interface Skill {
@@ -169,6 +260,7 @@ export interface Bootstrap {
   skills: Skill[];
   shortcut: Shortcut;
   update: UpdateSnapshot;
+  voice: VoiceSnapshot;
 }
 
 export type Event =

@@ -292,6 +292,10 @@ jobs:
           app_dir="target/${TARGET}/release/bundle/macos/Velt.app"
           [ -n "${dmg_file}" ] || { echo "ERROR: .dmg bundle not found" >&2; exit 1; }
           [ -d "${app_dir}" ] || { echo "ERROR: Velt.app bundle not found" >&2; exit 1; }
+          plutil -extract NSMicrophoneUsageDescription raw "${app_dir}/Contents/Info.plist" >/dev/null || {
+            echo "ERROR: NSMicrophoneUsageDescription missing from Velt.app Info.plist" >&2
+            exit 1
+          }
 
           cp "${dmg_file}" "release-assets/velt_${VERSION}_darwin_${ARCH}.dmg"
 

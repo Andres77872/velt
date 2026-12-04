@@ -1,6 +1,7 @@
 //! Provider and session logic shared by the desktop host and headless checks.
 
 pub mod attachments;
+pub mod audio;
 pub mod config;
 pub mod locale;
 pub mod provider;

@@ -1,19 +1,22 @@
 import {
-  ArrowDown, ArrowUp, BookOpen, Check, ChevronDown, CircleAlert, Clipboard,
-  Copy, Download, ExternalLink, FileText, Globe, Image, Keyboard, Maximize2, Paperclip,
-  Plus, RefreshCw, RotateCcw, Settings2, Square, Terminal, Trash2, TriangleAlert, X,
+  ArrowDown, ArrowUp, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, Clipboard,
+  Copy, Download, ExternalLink, FileText, Globe, Image, Keyboard, LoaderCircle, Maximize2,
+  Mic, MicOff, Paperclip, Pause, Play, Plus, RefreshCw, RotateCcw, Settings2, Square,
+  Terminal, Trash2, TriangleAlert, Volume2, VolumeX, X,
   createElement,
 } from "lucide";
 import { messageText, t } from "./i18n";
 import type { Message } from "./i18n";
 
 const glyphs = {
-  "arrow-down": ArrowDown, "arrow-up": ArrowUp, "book-open": BookOpen, check: Check,
-  "chevron-down": ChevronDown, "circle-alert": CircleAlert, clipboard: Clipboard,
+  "arrow-down": ArrowDown, "arrow-up": ArrowUp, "audio-lines": AudioLines, "book-open": BookOpen,
+  check: Check, "chevron-down": ChevronDown, "circle-alert": CircleAlert, clipboard: Clipboard,
   copy: Copy, download: Download, "external-link": ExternalLink, "file-text": FileText, globe: Globe,
-  image: Image, keyboard: Keyboard, "maximize-2": Maximize2, paperclip: Paperclip,
+  image: Image, keyboard: Keyboard, "loader-circle": LoaderCircle, "maximize-2": Maximize2,
+  mic: Mic, "mic-off": MicOff, paperclip: Paperclip, pause: Pause, play: Play,
   plus: Plus, "refresh-cw": RefreshCw, "rotate-ccw": RotateCcw, "settings-2": Settings2, square: Square,
-  terminal: Terminal, "trash-2": Trash2, "triangle-alert": TriangleAlert, x: X,
+  terminal: Terminal, "trash-2": Trash2, "triangle-alert": TriangleAlert,
+  "volume-2": Volume2, "volume-x": VolumeX, x: X,
 };
 const iconMarkup = Object.fromEntries(Object.entries(glyphs).map(([name, glyph]) => {
   const svg = createElement(glyph);
