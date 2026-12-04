@@ -84,8 +84,11 @@ h1, h2, p { margin: 0; }
 
 .composer-wrap { position: relative; flex: 0 0 auto; padding: 6px 18px 12px; }
 .ready .composer-wrap { margin-block: auto; margin-inline: auto; width: 100%; max-width: 760px; padding-inline: clamp(12px, 4vw, 32px); }
-.composer { background: var(--layer); border: 1px solid var(--control); border-radius: 13px; }
+.composer { background: var(--layer); border: 1px solid var(--control); border-radius: 13px; transition: border-color .14s; }
 .composer:focus-within { border-color: var(--accent); }
+.composer.dictating { border-color: var(--bad); box-shadow: 0 0 0 1px color-mix(in srgb, var(--bad) 32%, transparent); }
+.composer.ptt-cancel-zone { border-color: var(--warn); box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 42%, transparent); }
+.composer.transcribing { border-color: var(--accent); }
 .composer:has(textarea:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
 .composer textarea { display: block; width: 100%; resize: none; font-size: 16px; line-height: 1.5; min-height: 52px; max-height: min(145px, 27vh); padding: 13px 15px 5px; background: transparent; border: 0; outline: none; scrollbar-width: thin; }
 .ready .composer textarea { min-height: 70px; padding-top: 17px; font-size: 18px; }
@@ -123,6 +126,7 @@ h1, h2, p { margin: 0; }
 .voice-pill > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .voice-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.15s infinite alternate; }
 .voice-dot.recording, .voice-pill[data-phase="recording"] .voice-dot { background: var(--bad); }
+.voice-dot.cancel { background: var(--warn); animation: none; }
 .voice-pill[data-phase="muted"] { border-color: var(--warn); color: var(--warn); background: var(--layer); }
 .voice-pill[data-phase="muted"] .voice-dot { background: var(--warn); animation: none; }
 .voice-pill[data-phase="speaking"] { border-color: var(--accent); color: var(--accent); }
@@ -141,19 +145,44 @@ h1, h2, p { margin: 0; }
 .voice-dock-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .voice-dock-controls .secondary { min-height: 34px; font-size: 13px; }
 .voice-dock-controls .secondary[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); background: var(--bar); }
+.voice-dock-controls .voice-ptt-hold-btn { touch-action: none; user-select: none; }
+.voice-dock-controls .voice-ptt-hold-btn[aria-pressed="true"],
+.voice-dock-controls .voice-ptt-hold-btn.ptt-active { border-color: var(--accent); color: var(--accent); background: var(--selected); }
 .voice-end-btn { margin-inline-start: auto; min-height: 34px; padding: 6px 11px; }
 .voice-canvas { display: block; width: 120px; height: 32px; flex: 0 0 auto; color: var(--accent); border-color: var(--border); }
 .voice-dock[data-phase="muted"] .voice-canvas { color: var(--warn); }
 
 .dictation-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 47px; padding: 6px 10px; border-top: 1px solid var(--border); }
+.dictation-bar.transcribing { justify-content: flex-start; }
+.dictation-bar.transcribing .dictation-actions { margin-inline-start: auto; }
 .dictation-left { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }
+.dictation-spinner { display: inline-grid; place-items: center; color: var(--accent); }
+.dictation-spinner svg { width: 15px; height: 15px; animation: spin .9s linear infinite; }
 .dictation-timer { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text); min-width: 36px; }
 .dictation-canvas { flex: 1 1 80px; width: auto; min-width: 56px; max-width: 240px; height: 28px; color: var(--bad); }
+.dictation-hint { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.dictation-hint.cancel-text { color: var(--warn); font-weight: 600; }
 .dictation-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 .dictation-actions .primary { min-height: 34px; padding: 5px 10px; }
 
-.mic-button { color: var(--muted); }
+.ptt-inline { display: flex; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; padding-inline: 4px 6px; }
+.ptt-inline .dictation-canvas { max-width: 140px; flex: 0 1 110px; }
+
+.mic-button { color: var(--muted); touch-action: none; user-select: none; }
 .mic-button:hover:not(:disabled) { color: var(--text); }
+.mic-button[data-dictation-mode="push_to_talk"]:hover:not(:disabled),
+.mic-button[data-dictation-mode="hybrid"]:hover:not(:disabled) { color: var(--accent); }
+.mic-button.ptt-active { background: var(--error-surface); border-color: var(--bad); color: var(--bad); box-shadow: 0 0 0 2px color-mix(in srgb, var(--bad) 28%, transparent); }
+.mic-button.ptt-active:hover:not(:disabled) { background: var(--error-surface); color: var(--bad); }
+.mic-button.ptt-cancel { background: var(--bar); border-color: var(--warn); color: var(--warn); }
+.mic-button.ptt-cancel:hover:not(:disabled) { background: var(--bar); color: var(--warn); }
+
+.foot-mode-button { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bar); color: var(--muted); font-size: 11px; line-height: 1.3; }
+.foot-mode-button:hover:not(:disabled) { color: var(--text); border-color: var(--control); background: var(--raised-hover); }
+.foot-mode-button svg { width: 12px; height: 12px; }
+.dictation-mode-popover { width: min(304px, calc(100vw - 24px)); }
+.dictation-mode-popover .row { gap: 6px; }
+.dictation-mode-popover .row svg { width: 14px; height: 14px; color: var(--accent); }
 .voice-call-button { padding-inline: 9px; }
 .listen-pause { padding: 5px 7px; }
 .reply-actions button[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
@@ -261,8 +290,8 @@ dialog::backdrop { background: #060b15ba; }
 .settings-status.error { color: var(--bad); }
 .settings-shell h2 { font-size: 14px; font-weight: 650; }
 .settings-shell h3 { font-size: 13px; font-weight: 650; margin: 0; }
-.settings-shell label:not(.check) { display: grid; min-width: 0; gap: 4px; color: var(--text); font-size: 13px; }
-.settings-shell input:not([type="checkbox"]):not([type="range"]), .settings-shell select, .settings-shell textarea, #filter-skills { background: var(--surface); color: var(--text); border: 1px solid var(--control); border-radius: 7px; padding: 7px 8px; min-height: 36px; min-width: 0; width: 100%; }
+.settings-shell label:not(.check):not(.mode-card) { display: grid; min-width: 0; gap: 4px; color: var(--text); font-size: 13px; }
+.settings-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), .settings-shell select, .settings-shell textarea, #filter-skills { background: var(--surface); color: var(--text); border: 1px solid var(--control); border-radius: 7px; padding: 7px 8px; min-height: 36px; min-width: 0; width: 100%; }
 .settings-shell input[readonly] { background: var(--bar); color: var(--muted); cursor: default; }
 option { background-color: var(--layer); color: var(--text); }
 .settings-shell textarea { resize: vertical; line-height: 1.45; }
@@ -347,6 +376,22 @@ input[type="checkbox"] { margin: 0 2px; flex-shrink: 0; accent-color: var(--acce
 .mic-test-row { align-items: center; }
 .mic-test-canvas { display: block; flex: 1 1 140px; min-width: 100px; height: 14px; color: var(--accent); border-color: var(--border); }
 
+.mode-cards-group { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; }
+.mode-cards-group legend { padding: 0; color: var(--text); font-size: 13px; font-weight: 500; }
+.mode-cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.settings-shell label.mode-card { position: relative; display: flex; align-items: flex-start; gap: 8px; padding: 9px 10px; border: 1px solid var(--border); border-radius: 9px; background: var(--bar); cursor: pointer; transition: border-color .12s, background-color .12s; }
+.settings-shell label.mode-card.compact { padding: 7px 9px; }
+.settings-shell label.mode-card:hover { border-color: var(--control); background: var(--raised); }
+.settings-shell label.mode-card:has(input:checked) { border-color: var(--accent); background: var(--selected); box-shadow: inset 3px 0 var(--accent); }
+.settings-shell label.mode-card:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.settings-shell label.mode-card input[type="radio"] { margin: 2px 0 0; flex: 0 0 auto; accent-color: var(--accent); cursor: pointer; }
+.mode-card-body { display: grid; gap: 3px; min-width: 0; flex: 1 1 auto; }
+.mode-card-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.mode-card-title { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+.mode-card-title svg { width: 14px; height: 14px; color: var(--muted); }
+.settings-shell label.mode-card:has(input:checked) .mode-card-title,
+.settings-shell label.mode-card:has(input:checked) .mode-card-title svg { color: var(--accent); }
+
 @media (max-width: 530px) {
   .bar { height: 48px; flex-basis: 48px; padding-inline: 12px; }
   .feed { padding-inline: 16px; }
@@ -362,6 +407,8 @@ input[type="checkbox"] { margin: 0 2px; flex-shrink: 0; accent-color: var(--acce
   .voice-dock-controls .secondary span, .voice-end-btn span, .dictation-actions .primary span { display: none; }
   .voice-dock-controls .secondary, .voice-end-btn, .dictation-actions .primary { padding-inline: 8px; }
   .voice-pill { max-width: 38vw; padding-inline: 8px; }
+  .mode-cards { grid-template-columns: minmax(0, 1fr); }
+  .ptt-inline .dictation-hint:not(.cancel-text), .dictation-bar:not(.transcribing) .dictation-hint { display: none; }
 }
 @media (max-width: 400px) {
   .tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 4px; padding-inline: 6px; overflow: visible; }
@@ -406,10 +453,10 @@ input[type="checkbox"] { margin: 0 2px; flex-shrink: 0; accent-color: var(--acce
   .connection-fields { overflow: visible; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pulse, .voice-dot, .reply-actions button[aria-busy="true"] svg { animation: none; }
+  .pulse, .voice-dot, .reply-actions button[aria-busy="true"] svg, .dictation-spinner svg { animation: none; }
 }
 @media (forced-colors: active) {
-  button, .panel, .composer, .confirmation, .lightbox, .brand, .code-block, .drop-overlay, .drop-card, .citation, .skill-ref-chip, .mode-toggle, .update-banner, .release-notes, .voice-pill, .voice-dock, .voice-catalog, .dictation-bar { border-color: ButtonText; }
+  button, .panel, .composer, .confirmation, .lightbox, .brand, .code-block, .drop-overlay, .drop-card, .citation, .skill-ref-chip, .mode-toggle, .update-banner, .release-notes, .voice-pill, .voice-dock, .voice-catalog, .dictation-bar, .foot-mode-button, .settings-shell label.mode-card { border-color: ButtonText; }
   .tabs button[aria-selected="true"],
   .connection-choice[aria-pressed="true"],
   .add-connection[aria-pressed="true"],
@@ -420,7 +467,13 @@ input[type="checkbox"] { margin: 0 2px; flex-shrink: 0; accent-color: var(--acce
   .shortcut-field button[aria-pressed="true"],
   .reply-actions button[aria-pressed="true"],
   .voice-dock.ptt-held,
-  .voice-dock-controls .secondary[aria-pressed="true"] { border-color: Highlight; }
+  .voice-dock-controls .secondary[aria-pressed="true"],
+  .composer.dictating,
+  .composer.ptt-cancel-zone,
+  .composer.transcribing,
+  .mic-button.ptt-active,
+  .mic-button.ptt-cancel,
+  .settings-shell label.mode-card:has(input:checked) { border-color: Highlight; }
   .pulse, .voice-dot, .icon-button.has-update::after { background: Highlight; }
   .update-progress::-webkit-progress-value { background: Highlight; }
   .update-progress::-moz-progress-bar { background: Highlight; }

@@ -11,7 +11,7 @@ use sonora::{
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -25,10 +25,10 @@ use tokio_util::sync::CancellationToken;
 use velt_core::{
     Error, Result,
     audio::{
-        AudioDevices, AudioSettings, CAPTURE_SAMPLE_RATE, DictationResult, FishTtsModel,
-        MAX_DICTATION_SAMPLES, VOICE_IDLE_TIMEOUT, VOICE_MAX_SESSION,
-        VoiceCatalogPage, VoiceEvent, VoiceInputMode, VoiceMode, VoicePhase, VoiceSnapshot,
-        audio_http_client, filter, fish, wav,
+        AudioDevices, AudioSettings, CAPTURE_SAMPLE_RATE, DictationMode, DictationResult,
+        FishTtsModel, MAX_DICTATION_SAMPLES, MAX_POST_ROLL_MS, PLAYBACK_SAMPLE_RATE,
+        VOICE_IDLE_TIMEOUT, VOICE_MAX_SESSION, VoiceCatalogPage, VoiceEvent, VoiceInputMode,
+        VoiceMode, VoicePhase, VoiceSnapshot, audio_http_client, filter, fish, wav,
     },
     locale::Message,
     session::{Ask, Assistant, TurnLifecycle},
@@ -37,6 +37,139 @@ use velt_core::{
 const CAPTURE_FRAME: usize = earshot::FRAME_SIZE; // 256 samples = 16 ms @ 16 kHz
 const APM_FRAME: usize = 160; // 10 ms @ 16 kHz
 const PRE_ROLL_SAMPLES: usize = (CAPTURE_SAMPLE_RATE as usize * 300) / 1000; // 300 ms
+const CALL_PTT_POST_ROLL_FRAMES: u32 = 14; // 14 * 16 ms = 224 ms tail on call PTT release
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EarconKind {
+    Start,
+    Stop,
+    Cancel,
+}
+
+fn synthesize_earcon(kind: EarconKind) -> Vec<i16> {
+    let (duration_ms, f_start, f_end, amplitude) = match kind {
+        EarconKind::Start => (55usize, 520.0f32, 680.0f32, 0.09f32),
+        EarconKind::Stop => (55usize, 600.0f32, 440.0f32, 0.09f32),
+        EarconKind::Cancel => (45usize, 310.0f32, 230.0f32, 0.075f32),
+    };
+    let rate = PLAYBACK_SAMPLE_RATE as f32;
+    let total = (PLAYBACK_SAMPLE_RATE as usize * duration_ms) / 1000;
+    let mut out = Vec::with_capacity(total);
+    let mut phase = 0.0f32;
+    let two_pi = std::f32::consts::TAU;
+    for i in 0..total {
+        let t = i as f32 / (total.saturating_sub(1).max(1)) as f32;
+        // Raised-cosine envelope guarantees zero amplitude at both ends (zero clicks/pops)
+        let env = 0.5 * (1.0 - (two_pi * t).cos());
+        let freq = f_start + (f_end - f_start) * t;
+        phase += two_pi * freq / rate;
+        let sample = (phase.sin() * env * amplitude * 32767.0)
+            .round()
+            .clamp(-32768.0, 32767.0) as i16;
+        out.push(sample);
+    }
+    out
+}
+
+fn play_earcon_async(output_device: Option<String>, enabled: bool, kind: EarconKind) {
+    if !enabled {
+        return;
+    }
+    let _ = std::thread::Builder::new()
+        .name("velt-earcon".into())
+        .spawn(move || {
+            let Ok(mut stream) = PlaybackStream::open(output_device.as_deref()) else {
+                return;
+            };
+            let pcm = synthesize_earcon(kind);
+            if stream.write(&pcm).is_ok() {
+                stream.drain();
+            }
+        });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AutoStopAction {
+    Continue,
+    FinishingWarning,
+    ResumeSpeaking,
+    Finalize,
+    CancelNoSpeech,
+}
+
+struct AutoStopTracker {
+    earcon_grace_frames: usize,
+    speech_start_needed: usize,
+    silence_target_frames: usize,
+    warning_lead_frames: usize,
+    no_speech_timeout_frames: usize,
+    total_frames: usize,
+    consecutive_voice: usize,
+    speech_started: bool,
+    silence_frames: usize,
+    warned_finishing: bool,
+}
+
+impl AutoStopTracker {
+    fn new(silence_ms: u32, sounds_enabled: bool) -> Self {
+        let silence_target_frames = (silence_ms as usize).div_ceil(16).max(50);
+        Self {
+            earcon_grace_frames: if sounds_enabled { 10 } else { 2 },
+            speech_start_needed: 5, // ~80 ms sustained voice
+            silence_target_frames,
+            warning_lead_frames: 35.min(silence_target_frames / 2), // ~560 ms cue
+            no_speech_timeout_frames: 500, // ~8.0 s silence guard if user never speaks
+            total_frames: 0,
+            consecutive_voice: 0,
+            speech_started: false,
+            silence_frames: 0,
+            warned_finishing: false,
+        }
+    }
+
+    fn step(&mut self, is_voice: bool) -> AutoStopAction {
+        self.total_frames = self.total_frames.saturating_add(1);
+        if !self.speech_started {
+            if self.total_frames > self.earcon_grace_frames && is_voice {
+                self.consecutive_voice = self.consecutive_voice.saturating_add(1);
+                if self.consecutive_voice >= self.speech_start_needed {
+                    self.speech_started = true;
+                    self.silence_frames = 0;
+                }
+            } else {
+                self.consecutive_voice = 0;
+            }
+            if !self.speech_started && self.total_frames >= self.no_speech_timeout_frames {
+                return AutoStopAction::CancelNoSpeech;
+            }
+            return AutoStopAction::Continue;
+        }
+
+        if is_voice {
+            self.silence_frames = 0;
+            if self.warned_finishing {
+                self.warned_finishing = false;
+                return AutoStopAction::ResumeSpeaking;
+            }
+            return AutoStopAction::Continue;
+        }
+
+        self.silence_frames = self.silence_frames.saturating_add(1);
+        if self.silence_frames >= self.silence_target_frames {
+            return AutoStopAction::Finalize;
+        }
+        if !self.warned_finishing
+            && self.silence_frames
+                >= self
+                    .silence_target_frames
+                    .saturating_sub(self.warning_lead_frames)
+        {
+            self.warned_finishing = true;
+            return AutoStopAction::FinishingWarning;
+        }
+        AutoStopAction::Continue
+    }
+}
 
 enum SpeakerCmd {
     Chunk(u64, Vec<i16>),
@@ -220,7 +353,10 @@ impl SpeakerHandle {
 }
 
 struct ActiveDictation {
-    stop_flag: Arc<AtomicBool>,
+    id: u64,
+    cancel: CancellationToken,
+    /// `u32::MAX` = keep recording; `0` = stop immediately; `N` = capture N post-roll frames then stop.
+    stop_after_frames: Arc<AtomicU32>,
     samples: Arc<Mutex<Vec<i16>>>,
     join: Option<std::thread::JoinHandle<()>>,
 }
@@ -242,13 +378,13 @@ struct ActiveCall {
     input_mode: Arc<AtomicU8>, // 0 = HandsFree, 1 = PushToTalk
     speaker: Arc<SpeakerHandle>,
     interrupt_tx: mpsc::Sender<()>,
-    ptt_release_tx: mpsc::Sender<()>,
 }
 
 struct AudioState {
     snapshot: VoiceSnapshot,
     mic_test: Option<ActiveMicTest>,
     dictation: Option<ActiveDictation>,
+    dictation_transcribe: Option<(u64, CancellationToken)>,
     read_aloud: Option<ActiveReadAloud>,
     call: Option<ActiveCall>,
 }
@@ -256,28 +392,40 @@ struct AudioState {
 pub struct AudioService {
     assistant: Arc<Assistant>,
     client: reqwest::Client,
+    next_dictation_id: AtomicU64,
     state: Mutex<AudioState>,
 }
 
 impl AudioService {
     pub fn new(assistant: Arc<Assistant>) -> Result<Self> {
-        let model = assistant.config.audio_settings().tts_model;
-        let input_mode = assistant.config.audio_settings().voice_input_mode;
+        let audio_cfg = assistant.config.audio_settings();
         Ok(Self {
             assistant,
             client: audio_http_client()?,
+            next_dictation_id: AtomicU64::new(1),
             state: Mutex::new(AudioState {
                 snapshot: VoiceSnapshot {
-                    model,
-                    input_mode,
+                    model: audio_cfg.tts_model,
+                    input_mode: audio_cfg.voice_input_mode,
+                    dictation_mode: audio_cfg.dictation_mode,
                     ..VoiceSnapshot::default()
                 },
                 mic_test: None,
                 dictation: None,
+                dictation_transcribe: None,
                 read_aloud: None,
                 call: None,
             }),
         })
+    }
+
+    pub fn sync_settings(&self, settings: &AudioSettings) {
+        let mut st = self.state.lock().unwrap();
+        if st.snapshot.mode == VoiceMode::Idle {
+            st.snapshot.model = settings.tts_model;
+            st.snapshot.input_mode = settings.voice_input_mode;
+            st.snapshot.dictation_mode = settings.dictation_mode;
+        }
     }
 
     pub fn snapshot(&self) -> VoiceSnapshot {
@@ -411,7 +559,9 @@ impl AudioService {
     ) -> Result<VoiceSnapshot> {
         // Stop any existing read-aloud cleanly
         self.stop_speech(handle);
-        if self.state.lock().unwrap().call.is_some() || self.state.lock().unwrap().dictation.is_some()
+        if self.state.lock().unwrap().call.is_some()
+            || self.state.lock().unwrap().dictation.is_some()
+            || self.state.lock().unwrap().dictation_transcribe.is_some()
         {
             return Err(Error::message("error.voice_busy"));
         }
@@ -461,6 +611,7 @@ impl AudioService {
                 phase: VoicePhase::Loading,
                 model: settings.tts_model,
                 input_mode: settings.voice_input_mode,
+                dictation_mode: settings.dictation_mode,
                 turn_id: turn_id.clone(),
                 mic_active: false,
                 muted: false,
@@ -529,6 +680,7 @@ impl AudioService {
                         },
                         model: settings.tts_model,
                         input_mode: settings.voice_input_mode,
+                        dictation_mode: settings.dictation_mode,
                         turn_id: None,
                         mic_active: false,
                         muted: false,
@@ -600,47 +752,183 @@ impl AudioService {
         self: &Arc<Self>,
         handle: &AppHandle,
         on_level: Channel<Response>,
+        mode_override: Option<DictationMode>,
     ) -> Result<VoiceSnapshot> {
         self.stop_mic_test();
         self.stop_speech(handle);
-        if self.state.lock().unwrap().call.is_some() || self.state.lock().unwrap().dictation.is_some()
         {
-            return Err(Error::message("error.voice_busy"));
+            let st = self.state.lock().unwrap();
+            if st.call.is_some() || st.dictation.is_some() || st.dictation_transcribe.is_some() {
+                return Err(Error::message("error.voice_busy"));
+            }
         }
         // Fail fast if Fish Audio API key is missing!
         let _ = self.assistant.config.fish_audio_key()?;
         let settings = self.assistant.config.audio_settings();
+        let active_mode = mode_override.unwrap_or(settings.dictation_mode);
         let mut capture = CaptureStream::open(settings.input_device.as_deref())?;
 
-        let stop_flag = Arc::new(AtomicBool::new(false));
+        let session_id = self.next_dictation_id.fetch_add(1, Ordering::Relaxed);
+        let cancel = CancellationToken::new();
+        let stop_after_frames = Arc::new(AtomicU32::new(u32::MAX));
         let samples = Arc::new(Mutex::new(Vec::<i16>::with_capacity(
             CAPTURE_SAMPLE_RATE as usize * 15,
         )));
 
-        let t_stop = stop_flag.clone();
+        let t_cancel = cancel.clone();
+        let t_stop_after = stop_after_frames.clone();
         let t_samples = samples.clone();
+        let t_service = self.clone();
+        let t_handle = handle.clone();
+        let enable_dsp = settings.echo_cancellation;
+        let auto_stop_enabled = active_mode == DictationMode::AutoStop;
+        let silence_ms = settings.dictation_silence_ms;
+        let sounds_enabled = settings.dictation_sounds;
+
         let join = std::thread::Builder::new()
             .name("velt-dictation".into())
             .spawn(move || {
+                let mut apm = if enable_dsp {
+                    let cfg = ApmConfig {
+                        echo_canceller: None,
+                        noise_suppression: Some(NoiseSuppression::default()),
+                        gain_controller2: Some(GainController2::default()),
+                        high_pass_filter: Some(HighPassFilter::default()),
+                        ..Default::default()
+                    };
+                    Some(
+                        AudioProcessing::builder()
+                            .config(cfg)
+                            .capture_config(ApmStreamConfig::new(CAPTURE_SAMPLE_RATE, 1))
+                            .render_config(ApmStreamConfig::new(CAPTURE_SAMPLE_RATE, 1))
+                            .build(),
+                    )
+                } else {
+                    None
+                };
+
                 let mut vad = earshot::Detector::default_boxed();
-                let mut frame = [0i16; CAPTURE_FRAME];
+                let mut auto_tracker = auto_stop_enabled
+                    .then(|| AutoStopTracker::new(silence_ms, sounds_enabled));
+                let mut raw_frame = [0i16; CAPTURE_FRAME];
+                let mut apm_in = Vec::<i16>::with_capacity(512);
+                let mut apm_out = Vec::<i16>::with_capacity(512);
+                let mut cap_out = [0i16; APM_FRAME];
+                let mut proc_frame = [0i16; CAPTURE_FRAME];
                 let mut last_meter = Instant::now();
-                while !t_stop.load(Ordering::Relaxed) {
-                    if capture.read(&mut frame).is_err() {
+                let mut post_roll_remaining: Option<u32> = None;
+                let mut auto_finalize = false;
+                let mut auto_cancel_no_speech = false;
+
+                while !t_cancel.is_cancelled() {
+                    if capture.read(&mut raw_frame).is_err() {
                         break;
                     }
-                    let voice = vad.predict(frame).is_voice();
-                    {
-                        let mut buf = t_samples.lock().unwrap();
-                        if buf.len() + frame.len() > MAX_DICTATION_SAMPLES {
+                    if let Some(ref mut proc) = apm {
+                        apm_in.extend_from_slice(&raw_frame);
+                        while apm_in.len() >= APM_FRAME {
+                            let src: Vec<i16> = apm_in.drain(..APM_FRAME).collect();
+                            if proc.process_capture_i16(&src, &mut cap_out).is_ok() {
+                                apm_out.extend_from_slice(&cap_out);
+                            } else {
+                                apm_out.extend_from_slice(&src);
+                            }
+                        }
+                    } else {
+                        apm_out.extend_from_slice(&raw_frame);
+                    }
+
+                    let mut reached_cap = false;
+                    while apm_out.len() >= CAPTURE_FRAME {
+                        for (dst, val) in proc_frame.iter_mut().zip(apm_out.drain(..CAPTURE_FRAME)) {
+                            *dst = val;
+                        }
+                        let voice = vad.predict(proc_frame).is_voice();
+                        {
+                            let mut buf = t_samples.lock().unwrap();
+                            if buf.len() + proc_frame.len() > MAX_DICTATION_SAMPLES {
+                                reached_cap = true;
+                                break;
+                            }
+                            buf.extend_from_slice(&proc_frame);
+                        }
+                        if last_meter.elapsed() >= Duration::from_millis(33) {
+                            last_meter = Instant::now();
+                            let meter = compute_meter_frame(1, voice, &proc_frame);
+                            let _ = on_level.send(Response::new(meter.to_vec()));
+                        }
+
+                        if post_roll_remaining.is_none()
+                            && let Some(ref mut tracker) = auto_tracker
+                        {
+                            match tracker.step(voice) {
+                                AutoStopAction::Continue => {}
+                                AutoStopAction::FinishingWarning => {
+                                    t_service.update_state(&t_handle, |snap| {
+                                        if snap.mode == VoiceMode::Dictation
+                                            && snap.phase == VoicePhase::Recording
+                                        {
+                                            snap.status = Some(Message::new("voice.auto_stopping"));
+                                        }
+                                    });
+                                }
+                                AutoStopAction::ResumeSpeaking => {
+                                    t_service.update_state(&t_handle, |snap| {
+                                        if snap.mode == VoiceMode::Dictation
+                                            && snap.phase == VoicePhase::Recording
+                                        {
+                                            snap.status =
+                                                Some(Message::new("voice.state_recording"));
+                                        }
+                                    });
+                                }
+                                AutoStopAction::Finalize => {
+                                    auto_finalize = true;
+                                    break;
+                                }
+                                AutoStopAction::CancelNoSpeech => {
+                                    auto_cancel_no_speech = true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if reached_cap {
+                        auto_finalize = true;
+                        break;
+                    }
+                    if auto_finalize || auto_cancel_no_speech {
+                        break;
+                    }
+
+                    // Check external stop request (with optional post-roll tail for PTT)
+                    let target = t_stop_after.load(Ordering::Acquire);
+                    if target != u32::MAX {
+                        let rem = post_roll_remaining.get_or_insert(target);
+                        if *rem == 0 {
                             break;
                         }
-                        buf.extend_from_slice(&frame);
+                        *rem -= 1;
                     }
-                    if last_meter.elapsed() >= Duration::from_millis(33) {
-                        last_meter = Instant::now();
-                        let meter = compute_meter_frame(1, voice, &frame);
-                        let _ = on_level.send(Response::new(meter.to_vec()));
+                }
+                drop(capture);
+
+                if !t_cancel.is_cancelled() && (auto_finalize || auto_cancel_no_speech) {
+                    let svc = t_service.clone();
+                    let h = t_handle.clone();
+                    if auto_cancel_no_speech {
+                        tauri::async_runtime::spawn(async move {
+                            svc.cancel_auto_dictation(
+                                h,
+                                session_id,
+                                Some(Message::new("voice.auto_stop_no_speech")),
+                            );
+                        });
+                    } else {
+                        tauri::async_runtime::spawn(async move {
+                            svc.finalize_auto_dictation(h, session_id).await;
+                        });
                     }
                 }
             })
@@ -649,7 +937,9 @@ impl AudioService {
         {
             let mut st = self.state.lock().unwrap();
             st.dictation = Some(ActiveDictation {
-                stop_flag,
+                id: session_id,
+                cancel,
+                stop_after_frames,
                 samples,
                 join: Some(join),
             });
@@ -658,14 +948,24 @@ impl AudioService {
                 phase: VoicePhase::Recording,
                 model: settings.tts_model,
                 input_mode: settings.voice_input_mode,
+                dictation_mode: active_mode,
                 turn_id: None,
                 mic_active: true,
                 muted: false,
-                ptt_active: false,
-                status: Some(Message::new("voice.state_recording")),
+                ptt_active: active_mode == DictationMode::PushToTalk,
+                status: Some(Message::new(if active_mode == DictationMode::AutoStop {
+                    "voice.state_listening_auto"
+                } else {
+                    "voice.state_recording"
+                })),
                 error: None,
             };
         }
+        play_earcon_async(
+            settings.output_device.clone(),
+            settings.dictation_sounds,
+            EarconKind::Start,
+        );
         self.emit_state(handle);
         crate::sync_tray_menu(handle);
         Ok(self.snapshot())
@@ -675,20 +975,59 @@ impl AudioService {
         self: &Arc<Self>,
         handle: &AppHandle,
         cancel: bool,
+        post_roll_ms: Option<u32>,
+        silent: Option<bool>,
     ) -> Result<DictationResult> {
-        let active = {
-            let mut st = self.state.lock().unwrap();
-            let active = st.dictation.take();
-            if active.is_some() {
-                st.snapshot.mic_active = false;
-                if cancel {
+        let settings = self.assistant.config.audio_settings();
+        let play_sound = settings.dictation_sounds && !silent.unwrap_or(false);
+
+        if cancel {
+            let (active, transcribe_tok) = {
+                let mut st = self.state.lock().unwrap();
+                let active = st.dictation.take();
+                let transcribe_tok = st.dictation_transcribe.take().map(|(_, tok)| tok);
+                if active.is_some() || transcribe_tok.is_some() {
+                    st.snapshot.mic_active = false;
+                    st.snapshot.ptt_active = false;
                     st.snapshot.mode = VoiceMode::Idle;
                     st.snapshot.phase = VoicePhase::Idle;
                     st.snapshot.status = None;
-                } else {
-                    st.snapshot.phase = VoicePhase::Transcribing;
-                    st.snapshot.status = Some(Message::new("voice.state_transcribing"));
+                    st.snapshot.error = None;
                 }
+                (active, transcribe_tok)
+            };
+            if let Some(tok) = transcribe_tok {
+                tok.cancel();
+            }
+            if let Some(mut active) = active {
+                active.cancel.cancel();
+                active.stop_after_frames.store(0, Ordering::Release);
+                if let Some(join) = active.join.take() {
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let _ = join.join();
+                    })
+                    .await;
+                }
+            }
+            play_earcon_async(settings.output_device.clone(), play_sound, EarconKind::Cancel);
+            self.emit_state(handle);
+            crate::sync_tray_menu(handle);
+            return Ok(DictationResult {
+                text: String::new(),
+                auto_send: false,
+                cancelled: true,
+            });
+        }
+
+        let active = {
+            let mut st = self.state.lock().unwrap();
+            let active = st.dictation.take();
+            if let Some(ref act) = active {
+                st.dictation_transcribe = Some((act.id, act.cancel.clone()));
+                st.snapshot.mic_active = false;
+                st.snapshot.ptt_active = false;
+                st.snapshot.phase = VoicePhase::Transcribing;
+                st.snapshot.status = Some(Message::new("voice.state_transcribing"));
             }
             active
         };
@@ -703,7 +1042,18 @@ impl AudioService {
             });
         };
 
-        active.stop_flag.store(true, Ordering::Relaxed);
+        play_earcon_async(settings.output_device.clone(), play_sound, EarconKind::Stop);
+
+        let clamped_ms = post_roll_ms.unwrap_or(0).min(MAX_POST_ROLL_MS);
+        let post_frames = if clamped_ms == 0 {
+            0
+        } else {
+            (clamped_ms as usize).div_ceil(16) as u32
+        };
+        active
+            .stop_after_frames
+            .store(post_frames, Ordering::Release);
+
         if let Some(join) = active.join.take() {
             let _ = tokio::task::spawn_blocking(move || {
                 let _ = join.join();
@@ -711,7 +1061,30 @@ impl AudioService {
             .await;
         }
 
-        if cancel {
+        self.transcribe_dictation_session(handle, active.id, active.cancel, active.samples)
+            .await
+    }
+
+    async fn transcribe_dictation_session(
+        self: &Arc<Self>,
+        handle: &AppHandle,
+        session_id: u64,
+        cancel: CancellationToken,
+        samples: Arc<Mutex<Vec<i16>>>,
+    ) -> Result<DictationResult> {
+        let clear_transcribe = |svc: &AudioService| {
+            let mut st = svc.state.lock().unwrap();
+            if st
+                .dictation_transcribe
+                .as_ref()
+                .is_some_and(|(id, _)| *id == session_id)
+            {
+                st.dictation_transcribe = None;
+            }
+        };
+
+        if cancel.is_cancelled() {
+            clear_transcribe(self);
             return Ok(DictationResult {
                 text: String::new(),
                 auto_send: false,
@@ -720,23 +1093,54 @@ impl AudioService {
         }
 
         let pcm = {
-            let mut guard = active.samples.lock().unwrap();
+            let mut guard = samples.lock().unwrap();
             std::mem::take(&mut *guard)
         };
-        let settings = self.assistant.config.audio_settings();
-        let key = self.load_fish_key().await?;
-
-        let transcribe_res = async {
-            let wav_bytes = wav::encode_pcm16_wav(&pcm, CAPTURE_SAMPLE_RATE)?;
-            fish::transcribe_wav(
-                &self.client,
-                key.as_str(),
-                wav_bytes,
-                settings.stt_language.as_deref(),
-            )
-            .await
+        if pcm.is_empty() || pcm.iter().all(|&s| s == 0) {
+            clear_transcribe(self);
+            self.reset_idle(handle, Some(Message::new("error.audio_empty")));
+            return Err(Error::message("error.audio_empty"));
         }
-        .await;
+
+        let settings = self.assistant.config.audio_settings();
+        let key = match self.load_fish_key().await {
+            Ok(key) => key,
+            Err(err) => {
+                clear_transcribe(self);
+                self.reset_idle(handle, Some(err.0.clone()));
+                return Err(err);
+            }
+        };
+
+        let transcribe_res = tokio::select! {
+            _ = cancel.cancelled() => {
+                clear_transcribe(self);
+                return Ok(DictationResult {
+                    text: String::new(),
+                    auto_send: false,
+                    cancelled: true,
+                });
+            }
+            res = async {
+                let wav_bytes = wav::encode_pcm16_wav(&pcm, CAPTURE_SAMPLE_RATE)?;
+                fish::transcribe_wav(
+                    &self.client,
+                    key.as_str(),
+                    wav_bytes,
+                    settings.stt_language.as_deref(),
+                )
+                .await
+            } => res,
+        };
+
+        clear_transcribe(self);
+        if cancel.is_cancelled() {
+            return Ok(DictationResult {
+                text: String::new(),
+                auto_send: false,
+                cancelled: true,
+            });
+        }
 
         match transcribe_res {
             Ok(text) => {
@@ -757,6 +1161,82 @@ impl AudioService {
         }
     }
 
+    async fn finalize_auto_dictation(self: Arc<Self>, handle: AppHandle, session_id: u64) {
+        let active = {
+            let mut st = self.state.lock().unwrap();
+            let matches = st.dictation.as_ref().is_some_and(|d| d.id == session_id);
+            if !matches {
+                return;
+            }
+            let active = st.dictation.take();
+            if let Some(ref act) = active {
+                st.dictation_transcribe = Some((act.id, act.cancel.clone()));
+                st.snapshot.mic_active = false;
+                st.snapshot.ptt_active = false;
+                st.snapshot.phase = VoicePhase::Transcribing;
+                st.snapshot.status = Some(Message::new("voice.state_transcribing"));
+            }
+            active
+        };
+        let Some(active) = active else {
+            return;
+        };
+        let settings = self.assistant.config.audio_settings();
+        play_earcon_async(
+            settings.output_device.clone(),
+            settings.dictation_sounds,
+            EarconKind::Stop,
+        );
+        self.emit_state(&handle);
+        crate::sync_tray_menu(&handle);
+
+        match self
+            .transcribe_dictation_session(&handle, active.id, active.cancel, active.samples)
+            .await
+        {
+            Ok(result) if !result.cancelled && !result.text.is_empty() => {
+                let _ = handle.emit_to(
+                    "main",
+                    "voice-event",
+                    VoiceEvent::DictationComplete {
+                        text: result.text,
+                        auto_send: result.auto_send,
+                    },
+                );
+            }
+            Ok(_) | Err(_) => {}
+        }
+    }
+
+    fn cancel_auto_dictation(&self, handle: AppHandle, session_id: u64, reason: Option<Message>) {
+        let active = {
+            let mut st = self.state.lock().unwrap();
+            if st.dictation.as_ref().is_none_or(|d| d.id != session_id) {
+                return;
+            }
+            let active = st.dictation.take();
+            st.snapshot.mic_active = false;
+            st.snapshot.ptt_active = false;
+            st.snapshot.mode = VoiceMode::Idle;
+            st.snapshot.phase = VoicePhase::Idle;
+            st.snapshot.status = None;
+            st.snapshot.error = None;
+            active
+        };
+        if let Some(active) = active {
+            active.cancel.cancel();
+        }
+        let settings = self.assistant.config.audio_settings();
+        play_earcon_async(
+            settings.output_device.clone(),
+            settings.dictation_sounds,
+            EarconKind::Cancel,
+        );
+        self.emit_state(&handle);
+        crate::sync_tray_menu(&handle);
+        let _ = handle.emit_to("main", "voice-event", VoiceEvent::DictationCancelled { reason });
+    }
+
     pub async fn start_voice_call(
         self: &Arc<Self>,
         handle: &AppHandle,
@@ -765,7 +1245,9 @@ impl AudioService {
     ) -> Result<VoiceSnapshot> {
         self.stop_mic_test();
         self.stop_speech(handle);
-        if self.state.lock().unwrap().call.is_some() || self.state.lock().unwrap().dictation.is_some()
+        if self.state.lock().unwrap().call.is_some()
+            || self.state.lock().unwrap().dictation.is_some()
+            || self.state.lock().unwrap().dictation_transcribe.is_some()
         {
             return Err(Error::message("error.voice_busy"));
         }
@@ -782,6 +1264,7 @@ impl AudioService {
                 phase: VoicePhase::Connecting,
                 model: settings.tts_model,
                 input_mode: settings.voice_input_mode,
+                dictation_mode: settings.dictation_mode,
                 turn_id: None,
                 mic_active: false,
                 muted: false,
@@ -846,13 +1329,13 @@ impl AudioService {
                 input_mode: input_mode.clone(),
                 speaker: speaker.clone(),
                 interrupt_tx: interrupt_tx.clone(),
-                ptt_release_tx: ptt_release_tx.clone(),
             });
             st.snapshot = VoiceSnapshot {
                 mode: VoiceMode::Call,
                 phase: VoicePhase::Listening,
                 model: settings.tts_model,
                 input_mode: settings.voice_input_mode,
+                dictation_mode: settings.dictation_mode,
                 turn_id: None,
                 mic_active: true,
                 muted: false,
@@ -872,6 +1355,7 @@ impl AudioService {
         let dsp_mode = input_mode.clone();
         let dsp_speaker = speaker.clone();
         let dsp_interrupt = interrupt_tx.clone();
+        let dsp_ptt_release = ptt_release_tx.clone();
         let enable_aec = settings.echo_cancellation;
         let enable_barge_in = settings.barge_in;
 
@@ -887,6 +1371,7 @@ impl AudioService {
                     dsp_mode,
                     dsp_speaker,
                     dsp_interrupt,
+                    dsp_ptt_release,
                     pcm_tx,
                     on_level,
                     enable_aec,
@@ -1023,7 +1508,7 @@ impl AudioService {
             let released = if let Some(call) = &st.call
                 && call.ptt_active.swap(false, Ordering::AcqRel)
             {
-                let _ = call.ptt_release_tx.try_send(());
+                // DSP capture loop drains a ~224 ms post-roll tail before sending `finalize`
                 true
             } else {
                 false
@@ -1059,19 +1544,28 @@ impl AudioService {
         if !stop_mic {
             return;
         }
-        if self.state.lock().unwrap().dictation.is_some() {
-            let svc_cancel = {
-                let mut st = self.state.lock().unwrap();
-                let active = st.dictation.take();
+        let (active_dict, active_transcribe) = {
+            let mut st = self.state.lock().unwrap();
+            let active = st.dictation.take();
+            let transcribe = st.dictation_transcribe.take().map(|(_, tok)| tok);
+            if active.is_some() || transcribe.is_some() {
                 st.snapshot.mic_active = false;
+                st.snapshot.ptt_active = false;
                 st.snapshot.mode = VoiceMode::Idle;
                 st.snapshot.phase = VoicePhase::Idle;
                 st.snapshot.status = None;
-                active
-            };
-            if let Some(active) = svc_cancel {
-                active.stop_flag.store(true, Ordering::Relaxed);
             }
+            (active, transcribe)
+        };
+        let had_dictation = active_dict.is_some() || active_transcribe.is_some();
+        if let Some(tok) = active_transcribe {
+            tok.cancel();
+        }
+        if let Some(active) = active_dict {
+            active.cancel.cancel();
+            active.stop_after_frames.store(0, Ordering::Release);
+        }
+        if had_dictation {
             self.emit_state(handle);
             crate::sync_tray_menu(handle);
         }
@@ -1091,8 +1585,30 @@ impl AudioService {
         self.stop_mic_test();
         self.stop_speech(handle);
         self.stop_voice_call(handle);
-        if let Some(active) = self.state.lock().unwrap().dictation.take() {
-            active.stop_flag.store(true, Ordering::Relaxed);
+        let (active, transcribe) = {
+            let mut st = self.state.lock().unwrap();
+            let active = st.dictation.take();
+            let transcribe = st.dictation_transcribe.take().map(|(_, tok)| tok);
+            if active.is_some() || transcribe.is_some() {
+                st.snapshot.mic_active = false;
+                st.snapshot.ptt_active = false;
+                st.snapshot.mode = VoiceMode::Idle;
+                st.snapshot.phase = VoicePhase::Idle;
+                st.snapshot.status = None;
+                st.snapshot.error = None;
+            }
+            (active, transcribe)
+        };
+        let had_dictation = active.is_some() || transcribe.is_some();
+        if let Some(tok) = transcribe {
+            tok.cancel();
+        }
+        if let Some(active) = active {
+            active.cancel.cancel();
+            active.stop_after_frames.store(0, Ordering::Release);
+        }
+        if had_dictation {
+            self.emit_state(handle);
         }
     }
 
@@ -1424,6 +1940,7 @@ impl AudioService {
                     },
                     model: settings.tts_model,
                     input_mode: settings.voice_input_mode,
+                    dictation_mode: settings.dictation_mode,
                     turn_id: None,
                     mic_active: false,
                     muted: false,
@@ -1612,6 +2129,7 @@ fn run_call_capture_dsp(
     input_mode: Arc<AtomicU8>,
     speaker: Arc<SpeakerHandle>,
     interrupt_tx: mpsc::Sender<()>,
+    ptt_release_tx: mpsc::Sender<()>,
     pcm_tx: mpsc::Sender<Vec<u8>>,
     on_level: Channel<Response>,
     enable_aec: bool,
@@ -1649,6 +2167,8 @@ fn run_call_capture_dsp(
     let mut send_buf = Vec::<u8>::with_capacity(2048);
     let mut speech_hangover_frames: u32 = 0; // ~1.8s = 112 * 16ms frames
     let mut barge_in_frames: u32 = 0;
+    let mut ptt_was_active = false;
+    let mut ptt_post_roll_frames: u32 = 0;
     let mut last_meter = Instant::now();
 
     while !cancel.is_cancelled() {
@@ -1727,9 +2247,29 @@ fn run_call_capture_dsp(
             }
 
             // Decide whether to stream audio up to Fish `transcribe-stream-2`
+            let mut finalize_ptt_now = false;
             let should_send = if ptt_mode {
-                ptt_active.load(Ordering::Acquire)
+                let held = ptt_active.load(Ordering::Acquire);
+                if held {
+                    ptt_was_active = true;
+                    ptt_post_roll_frames = 0;
+                    true
+                } else if ptt_was_active {
+                    ptt_was_active = false;
+                    ptt_post_roll_frames = CALL_PTT_POST_ROLL_FRAMES;
+                    true
+                } else if ptt_post_roll_frames > 0 {
+                    ptt_post_roll_frames -= 1;
+                    if ptt_post_roll_frames == 0 {
+                        finalize_ptt_now = true;
+                    }
+                    true
+                } else {
+                    false
+                }
             } else {
+                ptt_was_active = false;
+                ptt_post_roll_frames = 0;
                 if is_voice {
                     if speech_hangover_frames == 0 && !pre_roll.is_empty() {
                         // Flush 300ms pre-roll so opening syllable isn't clipped!
@@ -1761,6 +2301,13 @@ fn run_call_capture_dsp(
                     if pcm_tx.try_send(chunk).is_err() {
                         break;
                     }
+                }
+                if finalize_ptt_now {
+                    if !send_buf.is_empty() {
+                        let tail = std::mem::take(&mut send_buf);
+                        let _ = pcm_tx.try_send(tail);
+                    }
+                    let _ = ptt_release_tx.try_send(());
                 }
             } else if !send_buf.is_empty() {
                 let tail = std::mem::take(&mut send_buf);
@@ -1901,6 +2448,71 @@ mod tests {
         let mut vad = earshot::Detector::default_boxed();
         let silence_score = vad.predict([0i16; CAPTURE_FRAME]);
         assert!(!silence_score.is_voice());
+    }
+
+    #[test]
+    fn earcon_synthesis_is_click_free_and_bounded() {
+        for kind in [EarconKind::Start, EarconKind::Stop, EarconKind::Cancel] {
+            let pcm = synthesize_earcon(kind);
+            assert!(pcm.len() >= 1000 && pcm.len() <= 2000);
+            // Raised-cosine envelope starts and ends at exact zero (zero pops/clicks)
+            assert_eq!(pcm[0], 0);
+            assert_eq!(*pcm.last().unwrap(), 0);
+            let peak = pcm.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            assert!(peak > 500 && peak < 4000, "unexpected peak {peak} for {kind:?}");
+        }
+    }
+
+    #[test]
+    fn auto_stop_tracker_handles_earcon_grace_warning_resume_and_finalize() {
+        let mut tracker = AutoStopTracker::new(1200, true);
+        // Voice frames during initial earcon grace (frames 1..=10) should not start speech
+        for _ in 0..10 {
+            assert_eq!(tracker.step(true), AutoStopAction::Continue);
+        }
+        assert!(!tracker.speech_started);
+        // Sustained speech starts speech_started
+        for _ in 0..5 {
+            assert_eq!(tracker.step(true), AutoStopAction::Continue);
+        }
+        assert!(tracker.speech_started);
+        // Silence triggers FinishingWarning before Finalize
+        let mut saw_warning = false;
+        for _ in 0..50 {
+            match tracker.step(false) {
+                AutoStopAction::FinishingWarning => {
+                    saw_warning = true;
+                    break;
+                }
+                AutoStopAction::Continue => {}
+                other => panic!("unexpected action before warning: {other:?}"),
+            }
+        }
+        assert!(saw_warning);
+        // Resuming speech cancels the warning cleanly
+        assert_eq!(tracker.step(true), AutoStopAction::ResumeSpeaking);
+        // Full silence pause eventually triggers Finalize
+        let mut finalized = false;
+        for _ in 0..100 {
+            if tracker.step(false) == AutoStopAction::Finalize {
+                finalized = true;
+                break;
+            }
+        }
+        assert!(finalized);
+    }
+
+    #[test]
+    fn auto_stop_tracker_cancels_when_user_never_speaks() {
+        let mut tracker = AutoStopTracker::new(1800, false);
+        let mut cancelled = false;
+        for _ in 0..600 {
+            if tracker.step(false) == AutoStopAction::CancelNoSpeech {
+                cancelled = true;
+                break;
+            }
+        }
+        assert!(cancelled);
     }
 
     #[test]

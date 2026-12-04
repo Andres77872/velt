@@ -6,15 +6,17 @@ import { Marked } from "marked";
 import type { Token, Tokens, TokensList } from "marked";
 import { AudioVisualizer } from "./audio_viz";
 import {
-  confirmAction, displayShortcut, errorText, escape, formatBytes, icon, primaryShortcut, required,
+  confirmAction, dictationModeIcon, dictationModeLabel, displayDictationShortcut,
+  displayShortcut, errorText, escape, formatBytes, icon, primaryShortcut, required,
 } from "./dom";
 import { localizeMarkup, messageText, setLanguage, t } from "./i18n";
+import type { TextKey } from "./i18n";
 import { SettingsPanel } from "./settings";
 import type { SettingsTab } from "./settings";
 import { searchRoute } from "./types";
 import type {
-  Bootstrap, Citation, DictationResult, Event, Session, Settings, Shortcut, Skill, Turn,
-  UpdateSnapshot, VoiceEvent, VoiceInputMode, VoiceSnapshot,
+  Bootstrap, Citation, DictationMode, DictationResult, DictationShortcut, Event, Session,
+  Settings, Shortcut, Skill, Turn, UpdateSnapshot, VoiceEvent, VoiceInputMode, VoiceSnapshot,
 } from "./types";
 import "./style.css";
 
@@ -117,6 +119,7 @@ root.innerHTML = `
           <button type="button" id="voice-mode-auto" data-action="voice-input-mode" data-id="hands_free" aria-pressed="true" data-text="voice.handsfree"></button>
           <button type="button" id="voice-mode-ptt" data-action="voice-input-mode" data-id="push_to_talk" aria-pressed="false" data-text="voice.ptt"></button>
         </div>
+        <button type="button" class="secondary voice-ptt-hold-btn" id="voice-ptt-hold-btn" hidden>${icon("hand")}<span id="voice-ptt-hold-label" data-text="voice.call_ptt_hold"></span></button>
         <button type="button" class="secondary" id="voice-interrupt-btn" data-action="voice-interrupt" hidden>${icon("square")}<span data-text="voice.interrupt"></span></button>
         <button type="button" class="primary danger-solid voice-end-btn" id="voice-end-btn" data-action="voice-end">${icon("x")}<span data-text="voice.call_end"></span></button>
       </div>
@@ -127,17 +130,19 @@ root.innerHTML = `
       <span class="sr-only" id="compose-hint" data-text="app.send_hint"></span>
       <div id="dictation-bar" class="dictation-bar" hidden>
         <div class="dictation-left">
-          <span class="voice-dot recording" aria-hidden="true"></span>
+          <span class="voice-dot recording" id="dictation-dot" aria-hidden="true"></span>
+          <span id="dictation-spinner" class="dictation-spinner" hidden>${icon("loader-circle")}</span>
           <span id="dictation-timer" class="dictation-timer">0:00</span>
         </div>
         <canvas id="dictation-canvas" class="voice-canvas dictation-canvas" aria-hidden="true"></canvas>
+        <span id="dictation-hint" class="dictation-hint muted" hidden></span>
         <div class="dictation-actions">
-          <button type="button" class="quiet" data-action="dictate-cancel" data-label="voice.dictate_cancel"><span data-text="app.cancel"></span></button>
+          <button type="button" class="quiet" id="dictation-cancel" data-action="dictate-cancel" data-label="voice.dictate_cancel"><span data-text="app.cancel"></span></button>
           <button type="button" class="primary" id="dictation-done" data-action="dictate-stop" data-label="voice.dictate_stop">${icon("check")}<span data-text="voice.dictate_stop"></span></button>
         </div>
       </div>
       <div class="composer-actions" id="composer-actions">
-        <div class="tools">
+        <div class="tools" id="composer-tools">
           <div class="popover-anchor">
             <button type="button" class="chip-button" data-action="attach-menu" id="attach-button" data-label="app.attach" data-title="app.attach" aria-controls="attach-menu" aria-expanded="false">${icon("paperclip")}<span data-text="app.attach"></span></button>
             <div id="attach-menu" class="popover" role="menu" data-label="app.attach" hidden>
@@ -154,6 +159,12 @@ root.innerHTML = `
             </div>
           </div>
         </div>
+        <div class="ptt-inline" id="ptt-inline" hidden>
+          <span class="voice-dot recording" id="ptt-dot" aria-hidden="true"></span>
+          <span id="ptt-timer" class="dictation-timer">0:00</span>
+          <canvas id="ptt-canvas" class="voice-canvas dictation-canvas" aria-hidden="true"></canvas>
+          <span id="ptt-hint" class="dictation-hint muted"></span>
+        </div>
         <div class="send-group">
           <div class="profile-picker" id="profile-picker" hidden><select data-label="app.model_connection" id="profile"></select>${icon("chevron-down")}</div>
           <button type="button" class="icon-button mic-button" id="dictate-button" data-action="dictate-start" data-label="voice.dictate">${icon("mic")}</button>
@@ -166,6 +177,14 @@ root.innerHTML = `
     <footer class="foot">
       <div class="session-info"><span data-text="app.temporary"></span>
         <span id="search-availability" class="tool-availability" hidden>${icon("globe")}<span id="search-availability-label"></span></span>
+        <div class="popover-anchor" id="dictation-mode-wrap" hidden>
+          <button type="button" class="foot-mode-button" id="dictation-mode-button" data-action="dictation-mode-menu" data-label="voice.dictation_mode_switch" aria-controls="dictation-mode-menu" aria-expanded="false">
+            <span id="dictation-mode-icon" aria-hidden="true"></span>
+            <span id="dictation-mode-label"></span>
+            ${icon("chevron-down")}
+          </button>
+          <div id="dictation-mode-menu" class="popover dictation-mode-popover" role="menu" data-label="voice.dictation_mode" hidden></div>
+        </div>
       </div>
       <span id="shortcut"></span>
     </footer>
@@ -211,14 +230,16 @@ let settings: Settings = {
   audio: {
     tts_model: "s3-pro", tts_latency: "balanced", voice_id: "", voice_name: "",
     tts_speed: 1.0, drama_temperature: 0.7, drama_top_p: 0.7, expressive_cues: false,
-    stt_language: null, auto_send_dictation: false, voice_input_mode: "hands_free",
+    stt_language: null, dictation_mode: "toggle", dictation_shortcut: "primary_shift_v",
+    dictation_silence_ms: 1800, dictation_sounds: true,
+    auto_send_dictation: false, voice_input_mode: "hands_free",
     echo_cancellation: true, barge_in: true, stop_mic_on_hide: true,
     input_device: null, output_device: null,
   },
   fish_audio_key_state: "missing",
 };
 let voice: VoiceSnapshot = {
-  mode: "idle", phase: "idle", model: "s3-pro", input_mode: "hands_free",
+  mode: "idle", phase: "idle", model: "s3-pro", input_mode: "hands_free", dictation_mode: "toggle",
   turn_id: null, mic_active: false, muted: false, ptt_active: false, status: null, error: null,
 };
 let dictationVisualizer: AudioVisualizer | null = null;
@@ -226,6 +247,35 @@ let callVisualizer: AudioVisualizer | null = null;
 let dictationStartMs = 0;
 let dictationTimer = 0;
 let spacePttHeld = false;
+let callPointerPttId: number | null = null;
+
+const PTT_MIN_HOLD_MS = 220;
+const HYBRID_HOLD_THRESHOLD_MS = 300;
+const PTT_POST_ROLL_MS = 280;
+const PTT_CANCEL_DISTANCE_PX = 72;
+const PTT_CANCEL_HYSTERESIS_PX = 56;
+const MODIFIER_CODES = new Set([
+  "ControlLeft", "ControlRight", "AltLeft", "AltRight",
+  "ShiftLeft", "ShiftRight", "MetaLeft", "MetaRight",
+]);
+
+interface DictationSession {
+  id: number;
+  configuredMode: DictationMode;
+  trigger: "pointer" | "keyboard" | "click";
+  interaction: "pending" | "ptt" | "toggle" | "auto_stop";
+  phase: "starting" | "recording" | "stopping";
+  startedAt: number;
+  pointerId: number | null;
+  startX: number;
+  startY: number;
+  cancelZone: boolean;
+  hybridTimer: number;
+  pendingRelease: null | "finish" | "cancel" | "short_tap_cancel" | "silent_cancel" | "lock_toggle";
+}
+let dictationSeq = 0;
+let dictationSession: DictationSession | null = null;
+let suppressNextDictateClick = false;
 let skills: Skill[] = [];
 let shortcut: Shortcut = { requested: "Ctrl+Alt+Space", effective: null, detail: { key: "shortcut.binding" } };
 let updateSnapshot: UpdateSnapshot = {
@@ -243,7 +293,7 @@ let chosenSkill: Skill | undefined;
 let referenceNames: string[] = [];
 let pending = false;
 let importingImage = false;
-let popup: "attach" | "skills" | null = null;
+let popup: "attach" | "skills" | "dictation-mode" | null = null;
 let frame = 0;
 let lastStreamRender = 0;
 let streamTimer = 0;
@@ -257,10 +307,29 @@ function currentProfile() {
   return settings.profiles.find((profile) => profile.id === settings.selected_profile);
 }
 
+function dictationHintText(): string {
+  const combo = displayDictationShortcut(settings.audio.dictation_shortcut);
+  switch (settings.audio.dictation_mode) {
+    case "push_to_talk":
+      return t("voice.dictate_hint_ptt", { shortcut: combo });
+    case "hybrid":
+      return t("voice.dictate_hint_hybrid", { shortcut: combo });
+    case "auto_stop":
+      return t("voice.dictate_hint_auto", { shortcut: combo });
+    case "toggle":
+    default:
+      return t("voice.dictate_hint_toggle", { shortcut: combo });
+  }
+}
+
 function updateDynamicHints() {
   required("#new-chat-button").title = t("app.new_chat_hint", { shortcut: primaryShortcut("N") });
   required("#stop").title = t("app.stop_hint", { shortcut: primaryShortcut(".") });
-  required("#dictate-button").title = t("voice.dictate_hint", { shortcut: primaryShortcut("Shift+V") });
+  const dictateBtn = required("#dictate-button");
+  const hint = dictationHintText();
+  dictateBtn.title = hint;
+  dictateBtn.setAttribute("aria-label", hint);
+  dictateBtn.dataset.dictationMode = settings.audio.dictation_mode;
   required("#voice-call-button").title = t("voice.call_hint", { shortcut: primaryShortcut("Shift+L") });
   renderUpdateChrome();
 }
@@ -392,12 +461,13 @@ function setSettings(value: Settings) {
   if (changedLanguage) {
     setLanguage(settings.language);
     localizeMarkup(root);
-    updateDynamicHints();
     setStatus();
     lastAnnouncement = "";
     required("#answer-updates").textContent = "";
   }
+  updateDynamicHints();
   renderComposer();
+  if (popup === "dictation-mode") renderDictationModeOptions();
   if (changedLanguage || !session.turns.length) renderFeed(isFollowing(), changedLanguage);
 }
 
@@ -431,15 +501,18 @@ function renderComposer() {
   const profile = currentProfile();
   const hasDraftOrFiles = Boolean(question.value.trim() || session.attachments.length);
   const hasFishKey = settings.fish_audio_key_state !== "missing";
-  const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles && voice.mode === "idle";
+  const isInlinePtt = Boolean(dictationSession && (dictationSession.interaction === "ptt" || dictationSession.interaction === "pending"));
+  const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles && (voice.mode === "idle" || isInlinePtt);
   const sendButton = required<HTMLButtonElement>("#send");
   const callButton = required<HTMLButtonElement>("#voice-call-button");
   const dictateButton = required<HTMLButtonElement>("#dictate-button");
   const sendLabel = required("#send-label");
   sendButton.hidden = active || showVoiceCall;
   callButton.hidden = !showVoiceCall;
+  callButton.disabled = pending || importingImage || isInlinePtt;
   dictateButton.hidden = active;
   dictateButton.disabled = pending || importingImage || voice.mode === "call" || voice.phase === "transcribing";
+  dictateButton.dataset.dictationMode = settings.audio.dictation_mode;
   required("#stop").hidden = !active;
   sendLabel.textContent = t(profile ? "app.send_short" : "app.connect_short");
   sendButton.setAttribute("aria-label", t(profile ? "app.send" : "app.connect"));
@@ -448,6 +521,16 @@ function renderComposer() {
   question.placeholder = t(session.turns.length ? "app.follow_up" : "app.ask");
   updateSend();
   updateNewChatButton();
+  const modeWrap = required("#dictation-mode-wrap");
+  modeWrap.hidden = !hasFishKey;
+  if (hasFishKey) {
+    const mode = settings.audio.dictation_mode;
+    const modeBtn = required<HTMLButtonElement>("#dictation-mode-button");
+    modeBtn.disabled = voice.mode !== "idle" || Boolean(dictationSession);
+    required("#dictation-mode-icon").innerHTML = icon(dictationModeIcon(mode));
+    required("#dictation-mode-label").textContent = dictationModeLabel(mode);
+    modeBtn.title = dictationHintText();
+  }
   const files = required("#attachments");
   const dockFiles = required("#voice-dock-attachments");
   const hasImage = session.attachments.some((file) => file.kind === "image");
@@ -500,12 +583,14 @@ function updateSend() {
   const profile = currentProfile();
   const hasDraftOrFiles = Boolean(question.value.trim() || session.attachments.length);
   const hasFishKey = settings.fish_audio_key_state !== "missing";
-  const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles && voice.mode === "idle";
+  const isInlinePtt = Boolean(dictationSession && (dictationSession.interaction === "ptt" || dictationSession.interaction === "pending"));
+  const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles && (voice.mode === "idle" || isInlinePtt);
   const sendButton = required<HTMLButtonElement>("#send");
   const callButton = required<HTMLButtonElement>("#voice-call-button");
   sendButton.hidden = active || showVoiceCall;
   callButton.hidden = !showVoiceCall;
-  sendButton.disabled = pending || importingImage || !hasDraftOrFiles;
+  callButton.disabled = pending || importingImage || isInlinePtt;
+  sendButton.disabled = pending || importingImage || !hasDraftOrFiles || isInlinePtt;
 }
 
 function formatElapsed(ms: number): string {
@@ -515,22 +600,36 @@ function formatElapsed(ms: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+function syncDictationTimers(elapsedMs: number) {
+  const text = formatElapsed(elapsedMs);
+  const warn = elapsedMs >= 270_000;
+  for (const id of ["#dictation-timer", "#ptt-timer"]) {
+    const el = required(id);
+    el.textContent = text;
+    el.classList.toggle("warn-text", warn);
+  }
+}
+
 function startDictationClock() {
   window.clearInterval(dictationTimer);
   dictationStartMs = Date.now();
-  const el = required("#dictation-timer");
-  el.textContent = "0:00";
-  el.classList.remove("warn-text");
+  syncDictationTimers(0);
   dictationTimer = window.setInterval(() => {
-    const elapsed = Date.now() - dictationStartMs;
-    el.textContent = formatElapsed(elapsed);
-    el.classList.toggle("warn-text", elapsed >= 270_000);
+    syncDictationTimers(Date.now() - dictationStartMs);
   }, 500);
 }
 
 function stopDictationClock() {
   window.clearInterval(dictationTimer);
   dictationTimer = 0;
+}
+
+function mountDictationVisualizer(canvasId: "#dictation-canvas" | "#ptt-canvas") {
+  const canvas = required<HTMLCanvasElement>(canvasId);
+  dictationVisualizer?.stop();
+  const viz = new AudioVisualizer(canvas, "bars");
+  dictationVisualizer = viz;
+  viz.start();
 }
 
 function renderVoiceChrome() {
@@ -540,20 +639,95 @@ function renderVoiceChrome() {
   const caption = required("#voice-caption");
   const dictationBar = required("#dictation-bar");
   const composerActions = required("#composer-actions");
+  const composerTools = required("#composer-tools");
+  const pttInline = required("#ptt-inline");
+  const dictateBtn = required<HTMLButtonElement>("#dictate-button");
+  const profilePicker = required("#profile-picker");
+  const sendBtn = required<HTMLButtonElement>("#send");
+  const callBtn = required<HTMLButtonElement>("#voice-call-button");
 
   const inCall = voice.mode === "call";
-  const inDictation = voice.mode === "dictation" && voice.phase === "recording";
+  const inTranscribing = voice.mode === "dictation" && voice.phase === "transcribing";
+  const inlinePtt = !inCall && !inTranscribing && Boolean(
+    dictationSession && (dictationSession.interaction === "ptt" || dictationSession.interaction === "pending"),
+  );
+  const inBarDictation = !inCall && !inlinePtt && (
+    (voice.mode === "dictation" && voice.phase === "recording")
+    || Boolean(dictationSession && (dictationSession.interaction === "toggle" || dictationSession.interaction === "auto_stop"))
+  );
+  const inAnyRecording = inlinePtt || inBarDictation;
+  const inCancelZone = Boolean(inlinePtt && dictationSession?.cancelZone);
 
   composer.hidden = inCall;
+  composer.classList.toggle("dictating", inAnyRecording && !inCancelZone);
+  composer.classList.toggle("ptt-cancel-zone", inCancelZone);
+  composer.classList.toggle("transcribing", inTranscribing);
+
   dock.hidden = !inCall;
   if (!inCall) {
     caption.hidden = true;
     caption.textContent = "";
     callVisualizer?.stop();
   }
-  dictationBar.hidden = !inDictation;
-  composerActions.hidden = inDictation;
-  if (!inDictation) {
+
+  // Inline PTT keeps #dictate-button anchored under the cursor (zero layout jump / unbroken pointer capture)
+  composerActions.hidden = inBarDictation || inTranscribing;
+  composerTools.hidden = inlinePtt;
+  pttInline.hidden = !inlinePtt;
+  dictateBtn.classList.toggle("ptt-active", inlinePtt && !inCancelZone);
+  dictateBtn.classList.toggle("ptt-cancel", inCancelZone);
+  dictateBtn.setAttribute("aria-pressed", String(inAnyRecording));
+  if (inlinePtt) {
+    // Hide profile picker to the LEFT of #dictate-button while keeping right sibling width fixed -> zero cursor shift!
+    profilePicker.hidden = true;
+    sendBtn.disabled = true;
+    callBtn.disabled = true;
+    const pttHint = required("#ptt-hint");
+    const pttDot = required("#ptt-dot");
+    pttDot.classList.toggle("cancel", inCancelZone);
+    if (inCancelZone) {
+      pttHint.textContent = t("voice.ptt_cancel_zone");
+      pttHint.classList.add("cancel-text");
+    } else {
+      pttHint.classList.remove("cancel-text");
+      if (dictationSession?.interaction === "pending") {
+        pttHint.textContent = t("voice.state_recording");
+      } else if (dictationSession?.trigger === "pointer") {
+        pttHint.textContent = t("voice.ptt_drag_hint");
+      } else {
+        pttHint.textContent = t("voice.ptt_key_hint", {
+          shortcut: displayDictationShortcut(settings.audio.dictation_shortcut),
+        });
+      }
+    }
+  }
+
+  dictationBar.hidden = !inBarDictation && !inTranscribing;
+  dictationBar.classList.toggle("transcribing", inTranscribing);
+  if (inBarDictation || inTranscribing) {
+    required("#dictation-dot").hidden = inTranscribing;
+    required("#dictation-spinner").hidden = !inTranscribing;
+    required("#dictation-timer").hidden = inTranscribing;
+    required("#dictation-canvas").hidden = inTranscribing;
+    required("#dictation-done").hidden = inTranscribing;
+    const barHint = required("#dictation-hint");
+    if (inTranscribing) {
+      barHint.hidden = false;
+      barHint.textContent = t("voice.state_transcribing");
+      barHint.classList.remove("warn-text");
+    } else if (voice.dictation_mode === "auto_stop" || dictationSession?.interaction === "auto_stop") {
+      barHint.hidden = false;
+      const isFinishing = voice.status?.key === "voice.auto_stopping";
+      barHint.textContent = voice.status ? messageText(voice.status) : t("voice.state_listening_auto");
+      barHint.classList.toggle("warn-text", isFinishing);
+    } else {
+      barHint.hidden = true;
+      barHint.textContent = "";
+      barHint.classList.remove("warn-text");
+    }
+  }
+
+  if (!inAnyRecording) {
     stopDictationClock();
     dictationVisualizer?.stop();
   }
@@ -577,14 +751,25 @@ function renderVoiceChrome() {
 
     required("#voice-mode-auto").setAttribute("aria-pressed", String(voice.input_mode === "hands_free"));
     required("#voice-mode-ptt").setAttribute("aria-pressed", String(voice.input_mode === "push_to_talk"));
+
+    const callPttBtn = required<HTMLButtonElement>("#voice-ptt-hold-btn");
+    callPttBtn.hidden = voice.input_mode !== "push_to_talk" || voice.muted;
+    callPttBtn.setAttribute("aria-pressed", String(voice.ptt_active));
+    callPttBtn.classList.toggle("ptt-active", voice.ptt_active);
+    required("#voice-ptt-hold-label").textContent = t(voice.ptt_active ? "voice.call_ptt_speaking" : "voice.call_ptt_hold");
+
     required("#voice-interrupt-btn").hidden = !["speaking", "thinking", "tool_running"].includes(voice.phase);
     dock.dataset.phase = voice.phase;
     dock.classList.toggle("ptt-held", voice.ptt_active);
-  } else if (inDictation) {
+  } else if (inAnyRecording) {
     pill.hidden = false;
-    pill.dataset.phase = "recording";
-    pillText.textContent = t("voice.state_recording");
-  } else if (voice.mode === "dictation" && voice.phase === "transcribing") {
+    pill.dataset.phase = inCancelZone ? "muted" : "recording";
+    pillText.textContent = inCancelZone
+      ? t("voice.ptt_cancel_zone")
+      : voice.status?.key === "voice.auto_stopping"
+        ? t("voice.auto_stopping")
+        : t("voice.state_recording");
+  } else if (inTranscribing) {
     pill.hidden = false;
     pill.dataset.phase = "transcribing";
     pillText.textContent = t("voice.state_transcribing");
@@ -641,11 +826,27 @@ function applyVoiceEvent(ev: VoiceEvent) {
     return;
   }
   if (ev.kind === "dictation_complete") {
+    clearDictationSession();
     insertDictationText(ev.text, ev.auto_send);
+    return;
+  }
+  if (ev.kind === "dictation_cancelled") {
+    clearDictationSession();
+    const msg = ev.reason ? messageText(ev.reason) : t("voice.dictate_cancelled");
+    setStatus(msg);
+    announce(msg);
+    renderComposer();
+    question.focus();
     return;
   }
   const prev = voice;
   voice = ev.snapshot;
+  if (voice.mode === "idle" && dictationSession && dictationSession.phase !== "starting") {
+    clearDictationSession();
+  }
+  if (voice.mode === "dictation" && voice.phase === "transcribing" && dictationSession) {
+    clearDictationSession();
+  }
   if (voice.error) {
     const isVoiceConfig = VOICE_ERROR_KEYS.has(voice.error.key);
     setStatus(messageText(voice.error), true, isVoiceConfig);
@@ -670,9 +871,19 @@ function insertDictationText(text: string, autoSend: boolean) {
   const needLead = before.length > 0 && !/\s$/.test(before);
   const needTrail = after.length > 0 && !/^\s/.test(after);
   const inserted = `${needLead ? " " : ""}${clean}${needTrail ? " " : ""}`;
-  question.value = before + inserted + after;
-  const cursor = start + inserted.length;
-  question.setSelectionRange(cursor, cursor);
+  question.focus();
+  question.setSelectionRange(start, end);
+  let applied = false;
+  try {
+    applied = document.execCommand("insertText", false, inserted);
+  } catch {
+    applied = false;
+  }
+  if (!applied) {
+    question.value = before + inserted + after;
+    const cursor = start + inserted.length;
+    question.setSelectionRange(cursor, cursor);
+  }
   sizeQuestion();
   updateSend();
   updateNewChatButton();
@@ -681,6 +892,7 @@ function insertDictationText(text: string, autoSend: boolean) {
   if (autoSend && currentProfile() && !session.active_id) {
     void submit();
   } else {
+    setStatus(t("voice.dictate_done"));
     question.focus();
   }
 }
@@ -699,16 +911,31 @@ function showPopup(which: typeof popup) {
   popup = which;
   required("#attach-menu").hidden = which !== "attach";
   required("#skills-menu").hidden = which !== "skills";
+  required("#dictation-mode-menu").hidden = which !== "dictation-mode";
   required("#attach-button").setAttribute("aria-expanded", String(which === "attach"));
   required("#skill-button").setAttribute("aria-expanded", String(which === "skills"));
+  required("#dictation-mode-button").setAttribute("aria-expanded", String(which === "dictation-mode"));
   if (which === "skills") renderSkillOptions();
+  else if (which === "dictation-mode") renderDictationModeOptions();
   else positionPopup();
 }
 
 function positionPopup() {
   if (!popup) return;
-  const trigger = required(popup === "attach" ? "#attach-button" : "#skill-button");
-  const menu = required(popup === "attach" ? "#attach-menu" : "#skills-menu");
+  const trigger = required(
+    popup === "attach"
+      ? "#attach-button"
+      : popup === "skills"
+        ? "#skill-button"
+        : "#dictation-mode-button",
+  );
+  const menu = required(
+    popup === "attach"
+      ? "#attach-menu"
+      : popup === "skills"
+        ? "#skills-menu"
+        : "#dictation-mode-menu",
+  );
   const anchor = trigger.getBoundingClientRect();
   const above = anchor.top - 14;
   const below = window.innerHeight - anchor.bottom - 14;
@@ -717,6 +944,24 @@ function positionPopup() {
   menu.style.maxHeight = `${Math.max(1, Math.min(300, down ? below : above))}px`;
   const left = Math.max(8, Math.min(anchor.left, window.innerWidth - menu.offsetWidth - 8));
   menu.style.left = `${left - anchor.left}px`;
+}
+
+function renderDictationModeOptions() {
+  const current = settings.audio.dictation_mode;
+  const items: Array<{ id: DictationMode; titleKey: TextKey; descKey: TextKey }> = [
+    { id: "toggle", titleKey: "voice.dictation_mode_toggle", descKey: "voice.dictation_mode_toggle_desc" },
+    { id: "push_to_talk", titleKey: "voice.dictation_mode_ptt", descKey: "voice.dictation_mode_ptt_desc" },
+    { id: "hybrid", titleKey: "voice.dictation_mode_hybrid", descKey: "voice.dictation_mode_hybrid_desc" },
+    { id: "auto_stop", titleKey: "voice.dictation_mode_auto", descKey: "voice.dictation_mode_auto_desc" },
+  ];
+  required("#dictation-mode-menu").innerHTML = items.map((item) => {
+    const selected = item.id === current;
+    return `<button type="button" role="menuitemradio" aria-checked="${selected}" data-action="choose-dictation-mode" data-id="${item.id}" class="skill-option" aria-pressed="${selected}">
+      <span class="skill-option-head"><span class="row">${icon(dictationModeIcon(item.id))}<strong>${escape(t(item.titleKey))}</strong></span>${selected ? icon("check") : ""}</span>
+      <small>${escape(t(item.descKey))}</small>
+    </button>`;
+  }).join("");
+  positionPopup();
 }
 
 function renderSkillOptions() {
@@ -1094,33 +1339,207 @@ async function task(action: () => Promise<void>) {
   }
 }
 
-async function startDictationFlow() {
+function clearDictationSession() {
+  if (!dictationSession) return;
+  window.clearTimeout(dictationSession.hybridTimer);
+  if (dictationSession.pointerId !== null) {
+    try {
+      const btn = required("#dictate-button");
+      if (btn.hasPointerCapture(dictationSession.pointerId)) {
+        btn.releasePointerCapture(dictationSession.pointerId);
+      }
+    } catch {
+      // Ignore synthetic or already-released captures
+    }
+  }
+  dictationSession = null;
+}
+
+function lockHybridToToggle() {
+  const cur = dictationSession;
+  if (!cur || cur.interaction !== "pending") return;
+  window.clearTimeout(cur.hybridTimer);
+  cur.hybridTimer = 0;
+  if (cur.pointerId !== null) {
+    try {
+      const btn = required("#dictate-button");
+      if (btn.hasPointerCapture(cur.pointerId)) btn.releasePointerCapture(cur.pointerId);
+    } catch {
+      // Ignore
+    }
+    cur.pointerId = null;
+  }
+  cur.interaction = "toggle";
+  cur.cancelZone = false;
+  if (cur.phase === "starting") {
+    cur.pendingRelease = "lock_toggle";
+  }
+  renderComposer();
+  mountDictationVisualizer("#dictation-canvas");
+  if (cur.phase === "recording") required("#dictation-done").focus();
+}
+
+async function beginDictationSession(
+  trigger: "pointer" | "keyboard" | "click",
+  configuredMode: DictationMode,
+  pointer: { pointerId: number; x: number; y: number } | null,
+) {
   if (settings.fish_audio_key_state === "missing") {
     showSettings("voice");
     return;
   }
-  const canvas = required<HTMLCanvasElement>("#dictation-canvas");
-  dictationVisualizer?.stop();
-  const viz = new AudioVisualizer(canvas, "bars");
-  dictationVisualizer = viz;
-  const channel = new Channel<ArrayBuffer>();
-  channel.onmessage = (frame) => viz.pushFrame(frame);
-  voice = await invoke<VoiceSnapshot>("start_dictation", { onLevel: channel });
+  if (dictationSession || voice.mode !== "idle" || session.active_id || pending || importingImage) return;
+  showPopup(null);
+
+  const interaction: DictationSession["interaction"] = configuredMode === "push_to_talk"
+    ? (trigger === "click" ? "toggle" : "ptt")
+    : configuredMode === "hybrid"
+      ? (trigger === "click" ? "toggle" : "pending")
+      : configuredMode === "auto_stop"
+        ? "auto_stop"
+        : "toggle";
+
+  const backendMode: DictationMode = interaction === "auto_stop"
+    ? "auto_stop"
+    : interaction === "ptt"
+      ? "push_to_talk"
+      : interaction === "pending"
+        ? "hybrid"
+        : "toggle";
+
+  const cur: DictationSession = {
+    id: ++dictationSeq,
+    configuredMode,
+    trigger,
+    interaction,
+    phase: "starting",
+    startedAt: performance.now(),
+    pointerId: pointer?.pointerId ?? null,
+    startX: pointer?.x ?? 0,
+    startY: pointer?.y ?? 0,
+    cancelZone: false,
+    hybridTimer: 0,
+    pendingRelease: null,
+  };
+  dictationSession = cur;
+
+  if (interaction === "pending") {
+    cur.hybridTimer = window.setTimeout(() => {
+      if (dictationSession?.id !== cur.id || cur.interaction !== "pending") return;
+      cur.interaction = "ptt";
+      renderComposer();
+    }, HYBRID_HOLD_THRESHOLD_MS);
+  }
+
   startDictationClock();
-  viz.start();
   renderComposer();
-  required("#dictation-done").focus();
+  mountDictationVisualizer(interaction === "ptt" || interaction === "pending" ? "#ptt-canvas" : "#dictation-canvas");
+
+  const channel = new Channel<ArrayBuffer>();
+  channel.onmessage = (frame) => dictationVisualizer?.pushFrame(frame);
+
+  try {
+    voice = await invoke<VoiceSnapshot>("start_dictation", { onLevel: channel, mode: backendMode });
+  } catch (error) {
+    if (dictationSession?.id === cur.id) clearDictationSession();
+    stopDictationClock();
+    dictationVisualizer?.stop();
+    renderComposer();
+    throw error;
+  }
+
+  if (dictationSession?.id !== cur.id) {
+    // Session was invalidated externally while starting — make sure mic never stays hot
+    void invoke("stop_dictation", { cancel: true, postRollMs: 0, silent: true }).catch(() => {});
+    return;
+  }
+
+  cur.phase = "recording";
+  const pendingAction = cur.pendingRelease;
+  cur.pendingRelease = null;
+  if (pendingAction === "finish" || pendingAction === "cancel" || pendingAction === "short_tap_cancel" || pendingAction === "silent_cancel") {
+    await releaseDictationSession(pendingAction);
+    return;
+  }
+  if (pendingAction === "lock_toggle") {
+    cur.interaction = "toggle";
+    renderComposer();
+    mountDictationVisualizer("#dictation-canvas");
+    required("#dictation-done").focus();
+    return;
+  }
+
+  renderComposer();
+  if (cur.interaction === "toggle" || cur.interaction === "auto_stop") {
+    required("#dictation-done").focus();
+  }
 }
 
-async function finishDictationFlow(cancel: boolean) {
+async function releaseDictationSession(
+  kind: "finish" | "cancel" | "short_tap_cancel" | "silent_cancel",
+) {
+  const cur = dictationSession;
+  if (!cur) {
+    if (voice.mode === "dictation") {
+      await finishDictationFlow(kind !== "finish", 0, kind === "silent_cancel" || kind === "short_tap_cancel");
+    }
+    return;
+  }
+  window.clearTimeout(cur.hybridTimer);
+  cur.hybridTimer = 0;
+
+  if (cur.phase === "starting") {
+    cur.pendingRelease = kind;
+    return;
+  }
+  if (cur.phase === "stopping") return;
+  cur.phase = "stopping";
+
+  const usePostRoll = kind === "finish" && cur.interaction === "ptt" ? PTT_POST_ROLL_MS : 0;
+  const isCancel = kind !== "finish";
+  const isSilent = kind === "silent_cancel" || kind === "short_tap_cancel";
+  clearDictationSession();
+
+  await finishDictationFlow(isCancel, usePostRoll, isSilent);
+  if (kind === "short_tap_cancel") {
+    const tip = t("voice.ptt_hold_tip", {
+      shortcut: displayDictationShortcut(settings.audio.dictation_shortcut),
+    });
+    setStatus(tip);
+    announce(tip);
+  } else if (kind === "cancel") {
+    setStatus(t("voice.dictate_cancelled"));
+    announce(t("voice.dictate_cancelled"));
+  }
+}
+
+async function finishDictationFlow(cancel: boolean, postRollMs = 0, silent = false) {
+  clearDictationSession();
   stopDictationClock();
   dictationVisualizer?.stop();
-  const result = await invoke<DictationResult>("stop_dictation", { cancel });
+  const result = await invoke<DictationResult>("stop_dictation", { cancel, postRollMs, silent });
   if (!result.cancelled && result.text) {
     insertDictationText(result.text, result.auto_send);
   } else {
+    renderComposer();
     question.focus();
   }
+}
+
+async function selectDictationModeQuick(mode: DictationMode) {
+  showPopup(null);
+  if (settings.audio.dictation_mode === mode) {
+    question.focus();
+    return;
+  }
+  const nextAudio = { ...settings.audio, dictation_mode: mode };
+  const updated = await invoke<Settings>("save_audio_settings", { settings: nextAudio });
+  setSettings(updated);
+  panel?.update(updated, skills, shortcut);
+  const msg = t("voice.dictation_mode_saved", { mode: dictationModeLabel(mode) });
+  setStatus(msg);
+  announce(msg);
+  question.focus();
 }
 
 async function startVoiceCallFlow() {
@@ -1284,9 +1703,31 @@ async function click(action: string, element: HTMLElement) {
   if (action === "recover-connection") showSettings("connections", session.profile_id ?? settings.selected_profile);
   if (action === "recover-tools") showSettings("tools");
   if (action === "open-voice-settings") { setStatus(); showSettings("voice"); }
-  if (action === "dictate-start") await startDictationFlow();
-  if (action === "dictate-stop") await finishDictationFlow(false);
-  if (action === "dictate-cancel") await finishDictationFlow(true);
+  if (action === "dictate-start") {
+    if (suppressNextDictateClick) {
+      suppressNextDictateClick = false;
+      return;
+    }
+    if (dictationSession?.interaction === "toggle" || dictationSession?.interaction === "auto_stop"
+      || (voice.mode === "dictation" && voice.phase === "recording")) {
+      await releaseDictationSession("finish");
+    } else {
+      await beginDictationSession("click", settings.audio.dictation_mode, null);
+    }
+  }
+  if (action === "dictate-stop") await releaseDictationSession("finish");
+  if (action === "dictate-cancel") await releaseDictationSession("cancel");
+  if (action === "dictation-mode-menu") {
+    showPopup(popup === "dictation-mode" ? null : "dictation-mode");
+    if (popup === "dictation-mode") {
+      const checked = document.querySelector<HTMLButtonElement>('#dictation-mode-menu [aria-checked="true"]')
+        ?? document.querySelector<HTMLButtonElement>("#dictation-mode-menu button");
+      checked?.focus();
+    }
+  }
+  if (action === "choose-dictation-mode" && (id === "toggle" || id === "push_to_talk" || id === "hybrid" || id === "auto_stop")) {
+    await selectDictationModeQuick(id as DictationMode);
+  }
   if (action === "voice-start") await startVoiceCallFlow();
   if (action === "voice-end") {
     voice = await invoke<VoiceSnapshot>("stop_voice_call");
@@ -1409,9 +1850,134 @@ question.addEventListener("input", () => {
 window.addEventListener("resize", () => { sizeQuestion(); positionPopup(); });
 document.addEventListener("focusin", (event) => {
   if (!popup || !(event.target instanceof Element)) return;
-  const trigger = required(popup === "attach" ? "#attach-button" : "#skill-button");
+  const trigger = required(
+    popup === "attach"
+      ? "#attach-button"
+      : popup === "skills"
+        ? "#skill-button"
+        : "#dictation-mode-button",
+  );
   if (!trigger.parentElement?.contains(event.target)) showPopup(null);
 });
+
+const dictateBtnEl = required<HTMLButtonElement>("#dictate-button");
+dictateBtnEl.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || dictateBtnEl.disabled) return;
+  const mode = settings.audio.dictation_mode;
+  if (mode !== "push_to_talk" && mode !== "hybrid") return;
+  event.preventDefault();
+  suppressNextDictateClick = true;
+  if (settings.fish_audio_key_state === "missing") {
+    window.setTimeout(() => { suppressNextDictateClick = false; }, 0);
+    showSettings("voice");
+    return;
+  }
+  if (dictationSession?.interaction === "toggle" || dictationSession?.interaction === "auto_stop") {
+    window.setTimeout(() => { suppressNextDictateClick = false; }, 0);
+    void task(() => releaseDictationSession("finish"));
+    return;
+  }
+  try { dictateBtnEl.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  void task(() => beginDictationSession("pointer", mode, {
+    pointerId: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+  }));
+});
+
+window.addEventListener("pointermove", (event) => {
+  const cur = dictationSession;
+  if (!cur || cur.trigger !== "pointer" || cur.pointerId !== event.pointerId) return;
+  const dist = Math.hypot(event.clientX - cur.startX, event.clientY - cur.startY);
+  if (cur.interaction === "pending" && dist >= PTT_CANCEL_DISTANCE_PX) {
+    window.clearTimeout(cur.hybridTimer);
+    cur.hybridTimer = 0;
+    cur.interaction = "ptt";
+    cur.cancelZone = true;
+    renderVoiceChrome();
+    return;
+  }
+  if (cur.interaction !== "ptt") return;
+  if (!cur.cancelZone && dist >= PTT_CANCEL_DISTANCE_PX) {
+    cur.cancelZone = true;
+    renderVoiceChrome();
+  } else if (cur.cancelZone && dist <= PTT_CANCEL_HYSTERESIS_PX) {
+    cur.cancelZone = false;
+    renderVoiceChrome();
+  }
+});
+
+window.addEventListener("pointerup", (event) => {
+  if (callPointerPttId === event.pointerId) {
+    callPointerPttId = null;
+    void invoke<VoiceSnapshot>("voice_ptt_release").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
+  }
+  const cur = dictationSession;
+  if (!cur || cur.trigger !== "pointer" || cur.pointerId !== event.pointerId) return;
+  const heldMs = performance.now() - cur.startedAt;
+  if (cur.interaction === "pending") {
+    lockHybridToToggle();
+  } else if (cur.interaction === "ptt") {
+    if (cur.cancelZone) void task(() => releaseDictationSession("cancel"));
+    else if (heldMs < PTT_MIN_HOLD_MS) void task(() => releaseDictationSession("short_tap_cancel"));
+    else void task(() => releaseDictationSession("finish"));
+  }
+  window.setTimeout(() => { suppressNextDictateClick = false; }, 0);
+});
+
+window.addEventListener("pointercancel", (event) => {
+  if (callPointerPttId === event.pointerId) {
+    callPointerPttId = null;
+    void invoke<VoiceSnapshot>("voice_ptt_release").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
+  }
+  const cur = dictationSession;
+  if (!cur || cur.trigger !== "pointer" || cur.pointerId !== event.pointerId) return;
+  void task(() => releaseDictationSession("cancel"));
+  window.setTimeout(() => { suppressNextDictateClick = false; }, 0);
+});
+
+const callPttHoldBtn = required<HTMLButtonElement>("#voice-ptt-hold-btn");
+callPttHoldBtn.addEventListener("pointerdown", (event) => {
+  if (event.button !== 0 || voice.mode !== "call" || voice.input_mode !== "push_to_talk" || voice.muted) return;
+  event.preventDefault();
+  callPointerPttId = event.pointerId;
+  try { callPttHoldBtn.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+  void invoke<VoiceSnapshot>("voice_ptt_press").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
+});
+
+function matchesDictationKeyDown(event: KeyboardEvent, activeShortcut: DictationShortcut): boolean {
+  switch (activeShortcut) {
+    case "primary_shift_v":
+      return (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey
+        && (event.code === "KeyV" || event.key.toLowerCase() === "v");
+    case "ctrl_space":
+      return event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey && event.code === "Space";
+    case "alt_space":
+      return event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.code === "Space";
+    case "right_ctrl":
+      return event.code === "ControlRight" && !event.altKey && !event.metaKey && !event.shiftKey;
+    case "f8":
+      return event.code === "F8" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey;
+  }
+}
+
+function matchesDictationKeyUp(event: KeyboardEvent, activeShortcut: DictationShortcut): boolean {
+  switch (activeShortcut) {
+    case "primary_shift_v":
+      return event.code === "KeyV" || event.key.toLowerCase() === "v"
+        || event.code === "ControlLeft" || event.code === "ControlRight"
+        || event.code === "MetaLeft" || event.code === "MetaRight"
+        || event.code === "ShiftLeft" || event.code === "ShiftRight";
+    case "ctrl_space":
+      return event.code === "Space" || event.code === "ControlLeft" || event.code === "ControlRight";
+    case "alt_space":
+      return event.code === "Space" || event.code === "AltLeft" || event.code === "AltRight";
+    case "right_ctrl":
+      return event.code === "ControlRight";
+    case "f8":
+      return event.code === "F8";
+  }
+}
 
 function isOtherEditable(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -1513,15 +2079,32 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
+  if (
+    dictationSession
+    && dictationSession.trigger === "keyboard"
+    && settings.audio.dictation_shortcut === "right_ctrl"
+    && (dictationSession.interaction === "ptt" || dictationSession.interaction === "pending")
+    && !MODIFIER_CODES.has(event.code)
+    && event.key !== "Escape"
+  ) {
+    // User pressed Right Ctrl + another key (e.g. Right Ctrl+C) — abort PTT silently and allow the shortcut
+    void releaseDictationSession("silent_cancel");
+  }
   if (event.key === "Escape") {
     event.preventDefault();
     if (event.repeat) return;
     if (popup) {
-      const trigger = required(popup === "attach" ? "#attach-button" : "#skill-button");
+      const trigger = required(
+        popup === "attach"
+          ? "#attach-button"
+          : popup === "skills"
+            ? "#skill-button"
+            : "#dictation-mode-button",
+      );
       showPopup(null);
       trigger.focus();
-    } else if (voice.mode === "dictation" && voice.phase === "recording") {
-      void task(() => finishDictationFlow(true));
+    } else if (dictationSession || voice.mode === "dictation") {
+      void task(() => releaseDictationSession("cancel"));
     } else if (voice.mode === "read_aloud") {
       void task(async () => {
         voice = await invoke<VoiceSnapshot>("stop_speech");
@@ -1544,12 +2127,20 @@ document.addEventListener("keydown", (event) => {
       void task(async () => { await invoke("hide_panel"); });
     }
   }
-  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "v") {
+  if (
+    matchesDictationKeyDown(event, settings.audio.dictation_shortcut)
+    && !isOtherEditable(event.target)
+  ) {
     event.preventDefault();
-    if (voice.mode === "dictation" && voice.phase === "recording") {
-      void task(() => finishDictationFlow(false));
-    } else if (voice.mode === "idle" && !session.active_id) {
-      void task(() => startDictationFlow());
+    if (event.repeat) return;
+    if (
+      dictationSession?.interaction === "toggle"
+      || dictationSession?.interaction === "auto_stop"
+      || (voice.mode === "dictation" && voice.phase === "recording" && !dictationSession)
+    ) {
+      void task(() => releaseDictationSession("finish"));
+    } else if (voice.mode === "idle" && !dictationSession && !session.active_id) {
+      void task(() => beginDictationSession("keyboard", settings.audio.dictation_mode, null));
     }
     return;
   }
@@ -1615,11 +2206,23 @@ document.addEventListener("keydown", (event) => {
   }
   if (event.key === "Enter" && !event.shiftKey && event.target === question) {
     event.preventDefault();
+    if (dictationSession || voice.mode === "dictation") {
+      if (voice.phase === "recording" || dictationSession) {
+        void task(() => releaseDictationSession("finish"));
+      }
+      return;
+    }
     if (session.active_id) setStatus(t("error.turn_active"));
     else void submit();
   }
   if (popup && (event.key === "ArrowDown" || event.key === "ArrowUp" || event.key === "Home" || event.key === "End" || event.key === "Enter")) {
-    const box = required(popup === "attach" ? "#attach-menu" : "#skills-menu");
+    const box = required(
+      popup === "attach"
+        ? "#attach-menu"
+        : popup === "skills"
+          ? "#skills-menu"
+          : "#dictation-mode-menu",
+    );
     if (!(event.target instanceof HTMLElement) || !box.contains(event.target)) return;
     if (event.key === "Enter" && popup === "skills" && event.target instanceof HTMLInputElement && event.target.type === "checkbox") {
       event.preventDefault();
@@ -1628,7 +2231,11 @@ document.addEventListener("keydown", (event) => {
       return;
     }
     if (event.key === "Enter") return;
-    const selector = popup === "attach" ? '[role="menuitem"]' : 'button, input[data-reference]';
+    const selector = popup === "attach"
+      ? '[role="menuitem"]'
+      : popup === "dictation-mode"
+        ? '[role="menuitemradio"]'
+        : 'button, input[data-reference]';
     const items = [...box.querySelectorAll<HTMLElement>(selector)];
     if (!items.length) return;
     if (event.key === "Home" || event.key === "End") {
@@ -1640,7 +2247,7 @@ document.addEventListener("keydown", (event) => {
     const current = items.findIndex((item) => item === event.target);
     if (current < 0 && event.target.id !== "filter-skills") return;
     event.preventDefault();
-    if (popup === "attach") {
+    if (popup === "attach" || popup === "dictation-mode") {
       const next = event.key === "ArrowDown"
         ? (current + 1) % items.length
         : (current - 1 + items.length) % items.length;
@@ -1657,12 +2264,32 @@ document.addEventListener("keyup", (event) => {
     spacePttHeld = false;
     void invoke<VoiceSnapshot>("voice_ptt_release").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
   }
+  const cur = dictationSession;
+  if (cur && cur.trigger === "keyboard" && matchesDictationKeyUp(event, settings.audio.dictation_shortcut)) {
+    const heldMs = performance.now() - cur.startedAt;
+    if (cur.interaction === "pending") {
+      lockHybridToToggle();
+    } else if (cur.interaction === "ptt") {
+      if (heldMs < PTT_MIN_HOLD_MS) void task(() => releaseDictationSession("short_tap_cancel"));
+      else void task(() => releaseDictationSession("finish"));
+    }
+  }
 });
 
 window.addEventListener("blur", () => {
-  if (spacePttHeld) {
+  if (spacePttHeld || callPointerPttId !== null) {
     spacePttHeld = false;
+    callPointerPttId = null;
     void invoke<VoiceSnapshot>("voice_ptt_release").then((snap) => { voice = snap; renderVoiceChrome(); }).catch(() => {});
+  }
+  const cur = dictationSession;
+  if (cur && (cur.interaction === "ptt" || cur.interaction === "pending")) {
+    const heldMs = performance.now() - cur.startedAt;
+    if (cur.cancelZone || heldMs < 450) {
+      void task(() => releaseDictationSession("cancel"));
+    } else {
+      void task(() => releaseDictationSession("finish"));
+    }
   }
 });
 

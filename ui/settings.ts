@@ -1,15 +1,17 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { AudioVisualizer } from "./audio_viz";
 import {
-  captureShortcut, confirmAction, displayShortcut, errorText, escape, formatBytes, icon, isMac, required,
+  captureShortcut, confirmAction, dictationModeIcon, displayDictationShortcut, displayShortcut,
+  errorText, escape, formatBytes, icon, isMac, required,
 } from "./dom";
 import { messageText, t } from "./i18n";
 import type { Language, TextKey } from "./i18n";
 import { searchProviders, searchRoute, supportsHostedSearch } from "./types";
 import type {
-  AudioDevices, AudioSettings, Auth, AvailableUpdate, CatalogModel, Dialect, FishLatency,
-  FishTtsModel, FishVoiceSummary, InstallKind, KeyState, Profile, Provider, SearchProvider,
-  Settings, Shortcut, Skill, UpdateSnapshot, VoiceCatalogPage,
+  AudioDevices, AudioSettings, Auth, AvailableUpdate, CatalogModel, Dialect, DictationMode,
+  DictationShortcut, FishLatency, FishTtsModel, FishVoiceSummary, InstallKind, KeyState, Profile,
+  Provider, SearchProvider, Settings, Shortcut, Skill, UpdateSnapshot, VoiceCatalogPage,
+  VoiceInputMode,
 } from "./types";
 
 export type SettingsTab = "connections" | "skills" | "tools" | "voice" | "general";
@@ -60,7 +62,9 @@ function hasEdits(root: ParentNode) {
       const initial = [...field.options].find((option) => option.defaultSelected) ?? field.options[0];
       return field.value !== initial?.value;
     }
-    if (field instanceof HTMLInputElement && field.type === "checkbox") return field.checked !== field.defaultChecked;
+    if (field instanceof HTMLInputElement && (field.type === "checkbox" || field.type === "radio")) {
+      return field.checked !== field.defaultChecked;
+    }
     return field.value !== field.defaultValue;
   });
 }
@@ -209,6 +213,7 @@ export class SettingsPanel {
     dialog.addEventListener("change", async (event) => {
       const input = event.target;
       if (input instanceof HTMLInputElement && input.name === "web_search") this.updateSearchRouteDetails();
+      if (input instanceof HTMLInputElement && input.name === "dictation_mode") this.syncVoiceModelFields();
       if (input instanceof HTMLInputElement && input.id === "auto-update-check") {
         void this.changeAutoUpdate(input);
         return;
@@ -616,6 +621,43 @@ export class SettingsPanel {
       ? `<p class="muted error" role="alert">${escape(t("error.mic_permission"))}</p>`
       : "";
 
+    const dictationModes: Array<{
+      id: DictationMode;
+      titleKey: TextKey;
+      descKey: TextKey;
+      badgeKey?: TextKey;
+    }> = [
+      { id: "toggle", titleKey: "voice.dictation_mode_toggle", descKey: "voice.dictation_mode_toggle_desc" },
+      { id: "push_to_talk", titleKey: "voice.dictation_mode_ptt", descKey: "voice.dictation_mode_ptt_desc" },
+      { id: "hybrid", titleKey: "voice.dictation_mode_hybrid", descKey: "voice.dictation_mode_hybrid_desc", badgeKey: "voice.hybrid_badge" },
+      { id: "auto_stop", titleKey: "voice.dictation_mode_auto", descKey: "voice.dictation_mode_auto_desc" },
+    ];
+    const modeCardsHtml = dictationModes.map((mode) => `
+      <label class="mode-card">
+        <input type="radio" name="dictation_mode" value="${mode.id}"${checked(a.dictation_mode === mode.id)}>
+        <span class="mode-card-body">
+          <span class="mode-card-head">
+            <span class="mode-card-title">${icon(dictationModeIcon(mode.id))}<strong>${escape(t(mode.titleKey))}</strong></span>
+            ${mode.badgeKey ? `<span class="badge">${escape(t(mode.badgeKey))}</span>` : ""}
+          </span>
+          <small class="muted">${escape(t(mode.descKey))}</small>
+        </span>
+      </label>`).join("");
+
+    const silencePresets = [
+      { ms: 1200, label: t("voice.dictation_silence_fast") },
+      { ms: 1800, label: t("voice.dictation_silence_balanced") },
+      { ms: 2600, label: t("voice.dictation_silence_relaxed") },
+    ];
+    const hasSilencePreset = silencePresets.some((p) => p.ms === a.dictation_silence_ms);
+    const silenceOptionsHtml = [
+      ...silencePresets.map((p) =>
+        `<option value="${p.ms}"${a.dictation_silence_ms === p.ms ? " selected" : ""}>${escape(p.label)}</option>`),
+      ...(!hasSilencePreset
+        ? [`<option value="${a.dictation_silence_ms}" selected>${(a.dictation_silence_ms / 1000).toFixed(1)} s</option>`]
+        : []),
+    ].join("");
+
     this.content.innerHTML = `
       <div class="stack voice-settings">
         <form data-form="fish-key" class="stack compact">
@@ -633,7 +675,69 @@ export class SettingsPanel {
         </form>
 
         <form data-form="voice" class="stack general-section">
-          <h2>${escape(t("voice.output_section"))}</h2>
+          <h2>${escape(t("voice.dictation_section"))}</h2>
+          <fieldset class="mode-cards-group">
+            <legend>${escape(t("voice.dictation_mode"))}</legend>
+            <div class="mode-cards">${modeCardsHtml}</div>
+          </fieldset>
+
+          <div class="field-pair">
+            <label>${escape(t("voice.dictation_shortcut"))}
+              <select name="dictation_shortcut">
+                <option value="primary_shift_v"${a.dictation_shortcut === "primary_shift_v" ? " selected" : ""}>${escape(t("voice.shortcut_primary_shift_v", { combo: displayDictationShortcut("primary_shift_v") }))}</option>
+                <option value="ctrl_space"${a.dictation_shortcut === "ctrl_space" ? " selected" : ""}>${escape(t("voice.shortcut_ctrl_space"))}</option>
+                <option value="right_ctrl"${a.dictation_shortcut === "right_ctrl" ? " selected" : ""}>${escape(t("voice.shortcut_right_ctrl"))}</option>
+                <option value="alt_space"${a.dictation_shortcut === "alt_space" ? " selected" : ""}>${escape(t("voice.shortcut_alt_space", { combo: displayDictationShortcut("alt_space") }))}</option>
+                <option value="f8"${a.dictation_shortcut === "f8" ? " selected" : ""}>${escape(t("voice.shortcut_f8"))}</option>
+              </select>
+            </label>
+            <label>${escape(t("voice.language"))}
+              <select name="stt_language">
+                <option value=""${!a.stt_language ? " selected" : ""}>${escape(t("voice.language_auto"))}</option>
+                <option value="en"${a.stt_language === "en" ? " selected" : ""}>${escape(t("language.english"))}</option>
+                <option value="es"${a.stt_language === "es" ? " selected" : ""}>${escape(t("language.spanish"))}</option>
+              </select>
+            </label>
+          </div>
+          <p class="muted">${escape(t("voice.dictation_shortcut_help"))}</p>
+
+          <label data-auto-stop-only>${escape(t("voice.dictation_silence"))}
+            <select name="dictation_silence_ms">${silenceOptionsHtml}</select>
+          </label>
+
+          <div class="stack compact">
+            <label class="check"><input type="checkbox" name="auto_send_dictation"${checked(a.auto_send_dictation)}> ${escape(t("voice.auto_send"))}</label>
+            <label class="check"><input type="checkbox" name="dictation_sounds"${checked(a.dictation_sounds)}> ${escape(t("voice.dictation_sounds"))}</label>
+          </div>
+
+          <h2 class="general-section">${escape(t("voice.behavior_section"))}</h2>
+          <fieldset class="mode-cards-group">
+            <legend>${escape(t("voice.voice_call_mode"))}</legend>
+            <div class="mode-cards compact">
+              <label class="mode-card compact">
+                <input type="radio" name="voice_input_mode" value="hands_free"${checked(a.voice_input_mode === "hands_free")}>
+                <span class="mode-card-body">
+                  <span class="mode-card-title">${icon("audio-lines")}<strong>${escape(t("voice.handsfree"))}</strong></span>
+                  <small class="muted">${escape(t("voice.handsfree_hint"))}</small>
+                </span>
+              </label>
+              <label class="mode-card compact">
+                <input type="radio" name="voice_input_mode" value="push_to_talk"${checked(a.voice_input_mode === "push_to_talk")}>
+                <span class="mode-card-body">
+                  <span class="mode-card-title">${icon("hand")}<strong>${escape(t("voice.ptt"))}</strong></span>
+                  <small class="muted">${escape(t("voice.ptt_hint"))}</small>
+                </span>
+              </label>
+            </div>
+          </fieldset>
+          <div class="stack compact">
+            <label class="check"><input type="checkbox" name="echo_cancellation"${checked(a.echo_cancellation)}> ${escape(t("voice.echo_cancel"))}</label>
+            <label class="check"><input type="checkbox" name="barge_in"${checked(a.barge_in)}> ${escape(t("voice.barge_in"))}</label>
+            <label class="check"><input type="checkbox" name="expressive_cues"${checked(a.expressive_cues)}> ${escape(t("voice.expressive_cues"))}</label>
+            <label class="check"><input type="checkbox" name="stop_mic_on_hide"${checked(a.stop_mic_on_hide)}> ${escape(t("voice.stop_on_hide"))}</label>
+          </div>
+
+          <h2 class="general-section">${escape(t("voice.output_section"))}</h2>
           <div class="field-pair">
             <label>${escape(t("voice.model"))}
               <select name="tts_model">
@@ -711,23 +815,6 @@ export class SettingsPanel {
             <canvas id="mic-test-canvas" class="mic-test-canvas" aria-hidden="true"></canvas>
           </div>
 
-          <h2 class="general-section">${escape(t("voice.behavior_section"))}</h2>
-          <label>${escape(t("voice.language"))}
-            <select name="stt_language">
-              <option value=""${!a.stt_language ? " selected" : ""}>${escape(t("voice.language_auto"))}</option>
-              <option value="en"${a.stt_language === "en" ? " selected" : ""}>${escape(t("language.english"))}</option>
-              <option value="es"${a.stt_language === "es" ? " selected" : ""}>${escape(t("language.spanish"))}</option>
-            </select>
-          </label>
-          <div class="stack compact">
-            <label class="check"><input type="checkbox" name="auto_send_dictation"${checked(a.auto_send_dictation)}> ${escape(t("voice.auto_send"))}</label>
-            <label class="check"><input type="checkbox" name="echo_cancellation"${checked(a.echo_cancellation)}> ${escape(t("voice.echo_cancel"))}</label>
-            <label class="check"><input type="checkbox" name="barge_in"${checked(a.barge_in)}> ${escape(t("voice.barge_in"))}</label>
-            <label class="check"><input type="checkbox" name="default_ptt"${checked(a.voice_input_mode === "push_to_talk")}> ${escape(t("voice.ptt_default"))}</label>
-            <label class="check"><input type="checkbox" name="stop_mic_on_hide"${checked(a.stop_mic_on_hide)}> ${escape(t("voice.stop_on_hide"))}</label>
-            <label class="check"><input type="checkbox" name="expressive_cues"${checked(a.expressive_cues)}> ${escape(t("voice.expressive_cues"))}</label>
-          </div>
-
           <div class="form-actions">
             <button class="primary" type="submit">${escape(t("voice.save"))}</button>
           </div>
@@ -789,6 +876,10 @@ export class SettingsPanel {
     if (latencySel && isFree && latencySel.value === "low") latencySel.value = "balanced";
     const dramaWrap = form.querySelector<HTMLElement>("[data-drama-only]");
     if (dramaWrap) dramaWrap.hidden = model !== "drama-3";
+
+    const selectedMode = form.querySelector<HTMLInputElement>('input[name="dictation_mode"]:checked')?.value as DictationMode | undefined;
+    const autoWrap = form.querySelector<HTMLElement>("[data-auto-stop-only]");
+    if (autoWrap) autoWrap.hidden = selectedMode !== "auto_stop";
   }
 
   private async loadVoiceCatalog(page: number, append: boolean) {
@@ -1879,8 +1970,12 @@ export class SettingsPanel {
           drama_top_p: Number(field("drama_top_p") || "0.7"),
           expressive_cues: data.has("expressive_cues"),
           stt_language: field("stt_language").trim() || null,
+          dictation_mode: (field("dictation_mode") || "toggle") as DictationMode,
+          dictation_shortcut: (field("dictation_shortcut") || "primary_shift_v") as DictationShortcut,
+          dictation_silence_ms: Number(field("dictation_silence_ms") || "1800"),
+          dictation_sounds: data.has("dictation_sounds"),
           auto_send_dictation: data.has("auto_send_dictation"),
-          voice_input_mode: data.has("default_ptt") ? "push_to_talk" : "hands_free",
+          voice_input_mode: (field("voice_input_mode") || "hands_free") as VoiceInputMode,
           echo_cancellation: data.has("echo_cancellation"),
           barge_in: data.has("barge_in"),
           stop_mic_on_hide: data.has("stop_mic_on_hide"),

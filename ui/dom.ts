@@ -1,21 +1,23 @@
 import {
-  ArrowDown, ArrowUp, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, Clipboard,
-  Copy, Download, ExternalLink, FileText, Globe, Image, Keyboard, LoaderCircle, Maximize2,
-  Mic, MicOff, Paperclip, Pause, Play, Plus, RefreshCw, RotateCcw, Settings2, Square,
-  Terminal, Trash2, TriangleAlert, Volume2, VolumeX, X,
+  ArrowDown, ArrowUp, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, CircleDot,
+  Clipboard, Copy, Download, ExternalLink, FileText, Globe, Hand, Image, Keyboard, LoaderCircle,
+  Maximize2, Mic, MicOff, Paperclip, Pause, Play, Plus, RefreshCw, RotateCcw, Settings2,
+  Sparkles, Square, Terminal, Timer, Trash2, TriangleAlert, Volume2, VolumeX, X,
   createElement,
 } from "lucide";
 import { messageText, t } from "./i18n";
 import type { Message } from "./i18n";
+import type { DictationMode, DictationShortcut } from "./types";
 
 const glyphs = {
   "arrow-down": ArrowDown, "arrow-up": ArrowUp, "audio-lines": AudioLines, "book-open": BookOpen,
-  check: Check, "chevron-down": ChevronDown, "circle-alert": CircleAlert, clipboard: Clipboard,
-  copy: Copy, download: Download, "external-link": ExternalLink, "file-text": FileText, globe: Globe,
-  image: Image, keyboard: Keyboard, "loader-circle": LoaderCircle, "maximize-2": Maximize2,
-  mic: Mic, "mic-off": MicOff, paperclip: Paperclip, pause: Pause, play: Play,
-  plus: Plus, "refresh-cw": RefreshCw, "rotate-ccw": RotateCcw, "settings-2": Settings2, square: Square,
-  terminal: Terminal, "trash-2": Trash2, "triangle-alert": TriangleAlert,
+  check: Check, "chevron-down": ChevronDown, "circle-alert": CircleAlert, "circle-dot": CircleDot,
+  clipboard: Clipboard, copy: Copy, download: Download, "external-link": ExternalLink,
+  "file-text": FileText, globe: Globe, hand: Hand, image: Image, keyboard: Keyboard,
+  "loader-circle": LoaderCircle, "maximize-2": Maximize2, mic: Mic, "mic-off": MicOff,
+  paperclip: Paperclip, pause: Pause, play: Play, plus: Plus, "refresh-cw": RefreshCw,
+  "rotate-ccw": RotateCcw, "settings-2": Settings2, sparkles: Sparkles, square: Square,
+  terminal: Terminal, timer: Timer, "trash-2": Trash2, "triangle-alert": TriangleAlert,
   "volume-2": Volume2, "volume-x": VolumeX, x: X,
 };
 const iconMarkup = Object.fromEntries(Object.entries(glyphs).map(([name, glyph]) => {
@@ -38,6 +40,48 @@ export function isMac(): boolean {
 
 export function primaryShortcut(key: string): string {
   return `${isMac() ? "Cmd" : "Ctrl"}+${key}`;
+}
+
+export function displayDictationShortcut(shortcut: DictationShortcut): string {
+  const mac = isMac();
+  switch (shortcut) {
+    case "primary_shift_v":
+      return `${mac ? "Cmd" : "Ctrl"}+${t("key.shift")}+V`;
+    case "ctrl_space":
+      return `Ctrl+${t("key.space")}`;
+    case "alt_space":
+      return `${mac ? "Option" : "Alt"}+${t("key.space")}`;
+    case "right_ctrl":
+      return t("voice.shortcut_right_ctrl_short");
+    case "f8":
+      return "F8";
+  }
+}
+
+export function dictationModeLabel(mode: DictationMode): string {
+  switch (mode) {
+    case "toggle":
+      return t("voice.dictation_mode_toggle");
+    case "push_to_talk":
+      return t("voice.dictation_mode_ptt");
+    case "hybrid":
+      return t("voice.dictation_mode_hybrid");
+    case "auto_stop":
+      return t("voice.dictation_mode_auto");
+  }
+}
+
+export function dictationModeIcon(mode: DictationMode): keyof typeof glyphs {
+  switch (mode) {
+    case "toggle":
+      return "circle-dot";
+    case "push_to_talk":
+      return "hand";
+    case "hybrid":
+      return "sparkles";
+    case "auto_stop":
+      return "timer";
+  }
 }
 
 export function formatBytes(bytes: number): string {

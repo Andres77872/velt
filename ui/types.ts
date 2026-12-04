@@ -104,6 +104,8 @@ export interface UpdateSnapshot {
 export type FishTtsModel = "s3-pro" | "drama-3" | "s3-pro-free";
 export type FishLatency = "balanced" | "low" | "normal";
 export type VoiceInputMode = "hands_free" | "push_to_talk";
+export type DictationMode = "toggle" | "push_to_talk" | "hybrid" | "auto_stop";
+export type DictationShortcut = "primary_shift_v" | "ctrl_space" | "alt_space" | "right_ctrl" | "f8";
 
 export interface AudioSettings {
   tts_model: FishTtsModel;
@@ -115,6 +117,10 @@ export interface AudioSettings {
   drama_top_p: number;
   expressive_cues: boolean;
   stt_language?: string | null;
+  dictation_mode: DictationMode;
+  dictation_shortcut: DictationShortcut;
+  dictation_silence_ms: number;
+  dictation_sounds: boolean;
   auto_send_dictation: boolean;
   voice_input_mode: VoiceInputMode;
   echo_cancellation: boolean;
@@ -171,6 +177,7 @@ export interface VoiceSnapshot {
   phase: VoicePhase;
   model: FishTtsModel;
   input_mode: VoiceInputMode;
+  dictation_mode: DictationMode;
   turn_id: string | null;
   mic_active: boolean;
   muted: boolean;
@@ -182,7 +189,8 @@ export interface VoiceSnapshot {
 export type VoiceEvent =
   | { kind: "state"; snapshot: VoiceSnapshot }
   | { kind: "live_caption"; text: string; is_final: boolean }
-  | { kind: "dictation_complete"; text: string; auto_send: boolean };
+  | { kind: "dictation_complete"; text: string; auto_send: boolean }
+  | { kind: "dictation_cancelled"; reason: Message | null };
 
 export interface DictationResult {
   text: string;

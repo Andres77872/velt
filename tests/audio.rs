@@ -3,8 +3,8 @@ use tokio_util::sync::CancellationToken;
 use velt_core::{
     Error, Result,
     audio::{
-        AudioSettings, CAPTURE_SAMPLE_RATE, FishLatency, FishTtsModel, VoiceInputMode,
-        audio_http_client, filter, fish, wav,
+        AudioSettings, CAPTURE_SAMPLE_RATE, DictationMode, DictationShortcut, FishLatency,
+        FishTtsModel, VoiceInputMode, audio_http_client, filter, fish, wav,
     },
     config::{Config, Profile, Secret, Vault},
     locale::Language,
@@ -74,10 +74,26 @@ fn audio_settings_and_fish_key_persist_without_exposing_secrets() {
     next_audio.voice_name = "Narrator".into();
     next_audio.tts_speed = 1.15;
     next_audio.expressive_cues = true;
+    next_audio.dictation_mode = DictationMode::PushToTalk;
+    next_audio.dictation_shortcut = DictationShortcut::RightCtrl;
+    next_audio.dictation_silence_ms = 1200;
+    next_audio.dictation_sounds = false;
     let updated = config.save_audio_settings(next_audio).unwrap();
     assert_eq!(updated.audio.tts_model, FishTtsModel::Drama3);
     assert_eq!(updated.audio.voice_id, "voice_123");
     assert!((updated.audio.tts_speed - 1.15).abs() < 1e-4);
+    assert_eq!(updated.audio.dictation_mode, DictationMode::PushToTalk);
+    assert_eq!(updated.audio.dictation_shortcut, DictationShortcut::RightCtrl);
+    assert_eq!(updated.audio.dictation_silence_ms, 1200);
+    assert!(!updated.audio.dictation_sounds);
+
+    // Reload from disk to confirm persistence
+    let reopened = Config::open(path.clone(), Box::new(MemoryVault::default())).unwrap();
+    let reloaded = reopened.view();
+    assert_eq!(reloaded.audio.dictation_mode, DictationMode::PushToTalk);
+    assert_eq!(reloaded.audio.dictation_shortcut, DictationShortcut::RightCtrl);
+    assert_eq!(reloaded.audio.dictation_silence_ms, 1200);
+    assert!(!reloaded.audio.dictation_sounds);
 
     // Clear key
     let cleared = config.save_fish_audio_key(None, false).unwrap();

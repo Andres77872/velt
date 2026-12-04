@@ -11,6 +11,11 @@ pub const CAPTURE_SAMPLE_RATE: u32 = 16_000;
 pub const PLAYBACK_SAMPLE_RATE: u32 = 24_000;
 pub const MAX_DICTATION_SECS: usize = 300;
 pub const MAX_DICTATION_SAMPLES: usize = CAPTURE_SAMPLE_RATE as usize * MAX_DICTATION_SECS;
+pub const DEFAULT_DICTATION_SILENCE_MS: u32 = 1800;
+pub const MIN_DICTATION_SILENCE_MS: u32 = 800;
+pub const MAX_DICTATION_SILENCE_MS: u32 = 5000;
+pub const PTT_POST_ROLL_MS: u32 = 280;
+pub const MAX_POST_ROLL_MS: u32 = 500;
 pub const MAX_TTS_INPUT_BYTES: usize = 32 * 1024;
 pub const VOICE_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
 pub const VOICE_MAX_SESSION: Duration = Duration::from_secs(1800);
@@ -77,6 +82,27 @@ pub enum VoiceInputMode {
     PushToTalk,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationMode {
+    #[default]
+    Toggle,
+    PushToTalk,
+    Hybrid,
+    AutoStop,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DictationShortcut {
+    #[default]
+    PrimaryShiftV,
+    CtrlSpace,
+    AltSpace,
+    RightCtrl,
+    F8,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct AudioSettings {
@@ -90,6 +116,10 @@ pub struct AudioSettings {
     pub expressive_cues: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stt_language: Option<String>,
+    pub dictation_mode: DictationMode,
+    pub dictation_shortcut: DictationShortcut,
+    pub dictation_silence_ms: u32,
+    pub dictation_sounds: bool,
     pub auto_send_dictation: bool,
     pub voice_input_mode: VoiceInputMode,
     pub echo_cancellation: bool,
@@ -113,6 +143,10 @@ impl Default for AudioSettings {
             drama_top_p: 0.7,
             expressive_cues: false,
             stt_language: None,
+            dictation_mode: DictationMode::Toggle,
+            dictation_shortcut: DictationShortcut::PrimaryShiftV,
+            dictation_silence_ms: DEFAULT_DICTATION_SILENCE_MS,
+            dictation_sounds: true,
             auto_send_dictation: false,
             voice_input_mode: VoiceInputMode::HandsFree,
             echo_cancellation: true,
@@ -154,6 +188,9 @@ impl AudioSettings {
         if !self.tts_model.supports_low_latency() && self.tts_latency == FishLatency::Low {
             self.tts_latency = FishLatency::Balanced;
         }
+        self.dictation_silence_ms = self
+            .dictation_silence_ms
+            .clamp(MIN_DICTATION_SILENCE_MS, MAX_DICTATION_SILENCE_MS);
         self.stt_language = self
             .stt_language
             .take()
@@ -268,6 +305,7 @@ pub struct VoiceSnapshot {
     pub phase: VoicePhase,
     pub model: FishTtsModel,
     pub input_mode: VoiceInputMode,
+    pub dictation_mode: DictationMode,
     pub turn_id: Option<String>,
     pub mic_active: bool,
     pub muted: bool,
@@ -289,6 +327,9 @@ pub enum VoiceEvent {
     DictationComplete {
         text: String,
         auto_send: bool,
+    },
+    DictationCancelled {
+        reason: Option<Message>,
     },
 }
 
@@ -314,6 +355,7 @@ mod tests {
             drama_temperature: -0.5,
             drama_top_p: 2.0,
             stt_language: Some(" ES ".into()),
+            dictation_silence_ms: 99_999,
             ..AudioSettings::default()
         };
         s.normalize().unwrap();
@@ -324,6 +366,55 @@ mod tests {
         assert_eq!(s.drama_temperature, 0.0);
         assert_eq!(s.drama_top_p, 1.0);
         assert_eq!(s.stt_language.as_deref(), Some("es"));
+        assert_eq!(s.dictation_silence_ms, MAX_DICTATION_SILENCE_MS);
+    }
+
+    #[test]
+    fn legacy_audio_settings_json_deserializes_with_dictation_defaults() {
+        let legacy = serde_json::json!({
+            "tts_model": "s3-pro",
+            "auto_send_dictation": true,
+            "voice_input_mode": "push_to_talk"
+        });
+        let mut parsed: AudioSettings = serde_json::from_value(legacy).unwrap();
+        parsed.normalize().unwrap();
+        assert_eq!(parsed.dictation_mode, DictationMode::Toggle);
+        assert_eq!(parsed.dictation_shortcut, DictationShortcut::PrimaryShiftV);
+        assert_eq!(parsed.dictation_silence_ms, DEFAULT_DICTATION_SILENCE_MS);
+        assert!(parsed.dictation_sounds);
+        assert!(parsed.auto_send_dictation);
+        assert_eq!(parsed.voice_input_mode, VoiceInputMode::PushToTalk);
+    }
+
+    #[test]
+    fn dictation_modes_and_shortcuts_round_trip_json() {
+        for mode in [
+            DictationMode::Toggle,
+            DictationMode::PushToTalk,
+            DictationMode::Hybrid,
+            DictationMode::AutoStop,
+        ] {
+            for shortcut in [
+                DictationShortcut::PrimaryShiftV,
+                DictationShortcut::CtrlSpace,
+                DictationShortcut::AltSpace,
+                DictationShortcut::RightCtrl,
+                DictationShortcut::F8,
+            ] {
+                let mut s = AudioSettings {
+                    dictation_mode: mode,
+                    dictation_shortcut: shortcut,
+                    dictation_silence_ms: 200,
+                    dictation_sounds: false,
+                    ..AudioSettings::default()
+                };
+                s.normalize().unwrap();
+                assert_eq!(s.dictation_silence_ms, MIN_DICTATION_SILENCE_MS);
+                let json = serde_json::to_string(&s).unwrap();
+                let back: AudioSettings = serde_json::from_str(&json).unwrap();
+                assert_eq!(back, s);
+            }
+        }
     }
 
     #[test]

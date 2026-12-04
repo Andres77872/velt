@@ -11,8 +11,8 @@ use velt_core::{
     Error, Result,
     attachments::{self, MAX_ATTACHMENTS, MAX_IMPORT_BYTES},
     audio::{
-        AudioDevices, AudioSettings, DictationResult, FishTtsModel, VoiceCatalogPage,
-        VoiceInputMode, VoiceSnapshot,
+        AudioDevices, AudioSettings, DictationMode, DictationResult, FishTtsModel,
+        VoiceCatalogPage, VoiceInputMode, VoiceSnapshot,
     },
     config::{Config, Profile, SearchProvider, Secret, SettingsView},
     locale::{Language, Message},
@@ -293,10 +293,17 @@ fn quit(handle: AppHandle, audio: State<'_, ManagedAudio>) {
 #[tauri::command]
 async fn save_audio_settings(
     app: State<'_, Managed>,
+    audio: State<'_, ManagedAudio>,
     settings: AudioSettings,
 ) -> Result<SettingsView> {
     let app = app.inner().clone();
-    worker(move || app.config.save_audio_settings(settings)).await
+    let audio = audio.inner().clone();
+    worker(move || {
+        let view = app.config.save_audio_settings(settings)?;
+        audio.sync_settings(&view.audio);
+        Ok(view)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -376,9 +383,10 @@ async fn start_dictation(
     handle: AppHandle,
     audio: State<'_, ManagedAudio>,
     on_level: Channel<Response>,
+    mode: Option<DictationMode>,
 ) -> Result<VoiceSnapshot> {
     let audio = audio.inner().clone();
-    worker(move || audio.start_dictation(&handle, on_level)).await
+    worker(move || audio.start_dictation(&handle, on_level, mode)).await
 }
 
 #[tauri::command]
@@ -386,8 +394,13 @@ async fn stop_dictation(
     handle: AppHandle,
     audio: State<'_, ManagedAudio>,
     cancel: bool,
+    post_roll_ms: Option<u32>,
+    silent: Option<bool>,
 ) -> Result<DictationResult> {
-    audio.inner().stop_dictation(&handle, cancel).await
+    audio
+        .inner()
+        .stop_dictation(&handle, cancel, post_roll_ms, silent)
+        .await
 }
 
 #[tauri::command]
