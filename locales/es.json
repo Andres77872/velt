@@ -274,6 +274,7 @@
   "error.vision_required": "Activa la entrada de imágenes en un modelo compatible o quita la imagen.",
   "error.voice_busy": "Detén la actividad de voz actual antes de iniciar otra.",
   "error.voice_id_invalid": "Introduce un ID de voz de Fish Audio válido sin espacios.",
+  "error.voice_not_found": "No se encontró ese ID de voz de Fish Audio. Elige otra voz en Configuración → Voz.",
   "error.worker": "Se interrumpió la operación local. Inténtalo de nuevo.",
   "error.workspace": "Introduce un ID válido del espacio de trabajo de Anthropic.",
   "general.application": "Aplicación",
@@ -458,7 +459,7 @@
   "voice.catalog_more": "Cargar más",
   "voice.catalog_select": "Usar voz",
   "voice.default_device": "Predeterminado del sistema",
-  "voice.default_voice": "Voz predeterminada de Fish Audio",
+  "voice.default_voice": "Sarah (voz predeterminada)",
   "voice.devices_section": "Dispositivos de audio",
   "voice.dictate": "Dictar",
   "voice.dictate_cancel": "Cancelar dictado",
@@ -563,7 +564,7 @@
   "voice.test_key": "Probar clave",
   "voice.unmute": "Activar micrófono",
   "voice.voice_call_mode": "Modo de entrada en llamadas",
-  "voice.voice_clear": "Usar predeterminada",
+  "voice.voice_clear": "Usar predeterminada (Sarah)",
   "voice.voice_id": "ID de voz (opcional)",
-  "voice.voice_id_hint": "Déjalo vacío para la voz predeterminada de Fish Audio"
+  "voice.voice_id_hint": "Déjalo vacío para usar Sarah (voz predeterminada)"
 }

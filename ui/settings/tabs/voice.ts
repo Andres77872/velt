@@ -380,12 +380,31 @@ export class VoiceTab {
     results.innerHTML = rows + more;
   }
 
+  private syncSelectedVoiceLabel(form: HTMLFormElement) {
+    const id = required<HTMLInputElement>('[name="voice_id"]', form).value.trim();
+    const name = required<HTMLInputElement>('[name="voice_name"]', form).value.trim();
+    const label = form.querySelector<HTMLElement>("#voice-selected-label");
+    if (!label) return;
+    if (id) {
+      label.innerHTML = `${escape(name || id)} · <button type="button" class="inline-link" data-settings="clear-voice-id">${escape(t("voice.voice_clear"))}</button>`;
+    } else {
+      label.textContent = t("voice.default_voice");
+    }
+  }
+
   onChange(target: EventTarget | null) {
     if (target instanceof HTMLInputElement && target.name === "dictation_mode") this.syncVoiceModelFields();
     if (target instanceof HTMLSelectElement && target.name === "tts_model") this.syncVoiceModelFields();
   }
 
   onInput(input: HTMLInputElement | HTMLTextAreaElement) {
+    if (input.name === "voice_id" && input.form) {
+      const id = input.value.trim();
+      const matched = id ? this.voiceCatalogItems.find((item) => item.id === id) : undefined;
+      required<HTMLInputElement>('[name="voice_name"]', input.form).value = matched?.title ?? "";
+      this.syncSelectedVoiceLabel(input.form);
+      if (this.voiceCatalogOpen) this.renderVoiceCatalogItems();
+    }
     if (input.name === "tts_speed") {
       const label = this.ctx.content.querySelector("#voice-speed-label");
       if (label) label.textContent = t("voice.speed", { value: Number(input.value).toFixed(2) });
@@ -455,10 +474,7 @@ export class VoiceTab {
         const name = button.dataset.name ?? id;
         required<HTMLInputElement>('[name="voice_id"]', form).value = id;
         required<HTMLInputElement>('[name="voice_name"]', form).value = name;
-        const label = form.querySelector<HTMLElement>("#voice-selected-label");
-        if (label) {
-          label.innerHTML = `${escape(name)} · <button type="button" class="inline-link" data-settings="clear-voice-id">${escape(t("voice.voice_clear"))}</button>`;
-        }
+        this.syncSelectedVoiceLabel(form);
         this.renderVoiceCatalogItems();
       }
       return true;
@@ -468,8 +484,7 @@ export class VoiceTab {
       if (form) {
         required<HTMLInputElement>('[name="voice_id"]', form).value = "";
         required<HTMLInputElement>('[name="voice_name"]', form).value = "";
-        const label = form.querySelector<HTMLElement>("#voice-selected-label");
-        if (label) label.textContent = t("voice.default_voice");
+        this.syncSelectedVoiceLabel(form);
         this.renderVoiceCatalogItems();
       }
       return true;

@@ -301,7 +301,7 @@ impl AudioService {
                     app_handle,
                     profile_id,
                     key_str,
-                    settings,
+                    enable_barge_in,
                     initial_mode,
                     asr_ws,
                     asr_input_rx,

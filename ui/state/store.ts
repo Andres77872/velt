@@ -16,6 +16,7 @@ export const ROUTE_ERROR_KEYS = new Set(["error.connection_changed", "error.turn
 export const VOICE_ERROR_KEYS = new Set([
   "error.fish_key_missing", "error.mic_permission", "error.mic_missing",
   "error.audio_device", "error.audio_unavailable", "error.voice_id_invalid",
+  "error.voice_not_found",
 ]);
 
 export type PopupKind = "attach" | "skills" | "dictation-mode" | null;

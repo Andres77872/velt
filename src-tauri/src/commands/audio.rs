@@ -14,6 +14,7 @@ use velt_core::{
 
 #[tauri::command]
 pub(crate) async fn save_audio_settings(
+    handle: AppHandle,
     app: State<'_, Managed>,
     audio: State<'_, ManagedAudio>,
     settings: AudioSettings,
@@ -22,7 +23,7 @@ pub(crate) async fn save_audio_settings(
     let audio = audio.inner().clone();
     worker(move || {
         let view = app.config.save_audio_settings(settings)?;
-        audio.sync_settings(&view.audio);
+        audio.sync_settings(&handle, &view.audio);
         Ok(view)
     })
     .await

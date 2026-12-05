@@ -37,9 +37,23 @@ pub const FISH_ASR_WS_URL: &str = "wss://api.fish.audio/v1/asr/realtime";
 
 pub const FISH_ASR_BATCH_MODEL: &str = "transcribe-2-pro";
 pub const FISH_ASR_REALTIME_MODEL: &str = "transcribe-stream-2";
+/// Official Fish Audio default voice ("Sarah") pinned whenever `AudioSettings.voice_id` is blank.
+/// Omitting `reference_id` leaves Fish Audio's autoregressive TTS models speaker-unconditioned,
+/// causing each new TTS session (every voice call turn, preview, or read-aloud) to sample a
+/// fresh random speaker.
+pub const FISH_DEFAULT_VOICE_ID: &str = "933563129e564b19a115bedd57b7406a";
 /// Hands-free (`turn_detection.mode = "auto"`) silence timeout. Fish measures it in *received*
 /// audio, so a client must keep streaming trailing audio this long for the fallback to fire.
 pub const FISH_ASR_AUTO_SILENCE_TIMEOUT_MS: u32 = 5_000;
+
+pub fn effective_voice_id(voice_id: &str) -> &str {
+    let trimmed = voice_id.trim();
+    if trimmed.is_empty() {
+        FISH_DEFAULT_VOICE_ID
+    } else {
+        trimmed
+    }
+}
 
 pub type FishWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -57,8 +71,7 @@ pub(super) struct TtsRequestPayload<'a> {
     pub(super) latency: &'static str,
     pub(super) normalize: bool,
     pub(super) prosody: TtsProsody,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) reference_id: Option<&'a str>,
+    pub(super) reference_id: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -71,7 +84,7 @@ pub(super) fn build_tts_payload<'a>(
     settings: &'a AudioSettings,
     text: &'a str,
 ) -> TtsRequestPayload<'a> {
-    let reference_id = (!settings.voice_id.trim().is_empty()).then_some(settings.voice_id.trim());
+    let reference_id = effective_voice_id(&settings.voice_id);
     let (temperature, top_p, repetition_penalty) = if settings.tts_model.supports_sampling_tuning() {
         (
             Some(settings.drama_temperature),

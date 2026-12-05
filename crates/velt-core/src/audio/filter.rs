@@ -1,7 +1,8 @@
 use crate::locale::Language;
 
-/// Strip structural speaker tags like `<|speaker:0|>` from Fish Audio ASR output.
-pub fn clean_asr_text(raw: &str) -> String {
+/// Strip Fish Audio reserved `<|...|>` tokens (e.g. `<|speaker:0|>`, `<|phoneme_start|>`)
+/// without collapsing surrounding whitespace.
+pub fn strip_reserved_tags(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw;
     while let Some(start) = rest.find("<|") {
@@ -15,7 +16,15 @@ pub fn clean_asr_text(raw: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    out
+}
+
+/// Strip structural speaker tags like `<|speaker:0|>` from Fish Audio ASR output.
+pub fn clean_asr_text(raw: &str) -> String {
+    strip_reserved_tags(raw)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Remove Velt citation tags like `[S1]`, `[S12]` so Fish Audio `s3-pro` / `drama-3`
@@ -90,7 +99,8 @@ pub fn prepare_read_aloud(markdown: &str, language: Language, keep_direction_tag
         if trimmed.is_empty() || is_horizontal_rule(trimmed) || is_table_separator(trimmed) {
             continue;
         }
-        let mut clean = strip_citations(trimmed);
+        let mut clean = strip_reserved_tags(trimmed);
+        clean = strip_citations(&clean);
         clean = strip_markdown_line(&clean);
         if !keep_direction_tags {
             clean = strip_square_brackets(&clean);
@@ -166,8 +176,12 @@ impl StreamSpeechFilter {
                 continue;
             }
             if !eof {
-                // Wait if trailing backticks might start a fence or trailing `[S` might be a citation
-                if self.pending.ends_with('`') || has_partial_citation(&self.pending) {
+                // Wait if trailing backticks might start a fence, trailing `[S` might be a
+                // citation, or an unclosed `<|...|>` reserved Fish tag is mid-stream.
+                if self.pending.ends_with('`')
+                    || has_partial_citation(&self.pending)
+                    || has_partial_reserved_tag(&self.pending)
+                {
                     break;
                 }
                 let min_chars = if self.emitted_any { 48 } else { 20 };
@@ -193,7 +207,8 @@ impl StreamSpeechFilter {
     }
 
     fn clean_chunk(&self, raw: &str) -> Option<String> {
-        let mut s = strip_citations(raw);
+        let mut s = strip_reserved_tags(raw);
+        s = strip_citations(&s);
         s = strip_inline_markdown(&s);
         if !self.keep_direction_tags {
             s = strip_square_brackets(&s);
@@ -289,6 +304,17 @@ fn has_partial_citation(text: &str) -> bool {
             || (tail.starts_with('S') && tail[1..].bytes().all(|b| b.is_ascii_digit())))
 }
 
+fn has_partial_reserved_tag(text: &str) -> bool {
+    if text.ends_with('<') {
+        return true;
+    }
+    let Some(start) = text.rfind("<|") else {
+        return false;
+    };
+    let tail = &text[start + 2..];
+    !tail.contains("|>") && tail.len() <= 32
+}
+
 fn find_flush_boundary(text: &str, min_chars: usize) -> Option<usize> {
     if text.chars().count() < min_chars {
         return None;
@@ -368,5 +394,31 @@ mod tests {
         assert!(combined.contains("Listo."));
         assert!(!combined.contains("let x = 1"));
         assert!(!combined.contains("[S1]"));
+    }
+
+    #[test]
+    fn strips_reserved_fish_speaker_tags_in_read_aloud_and_streaming() {
+        let spoken = prepare_read_aloud(
+            "<|speaker:0|>Hello there.<|speaker:1|> How are you?",
+            Language::English,
+            false,
+        );
+        assert_eq!(spoken, "Hello there. How are you?");
+
+        let mut f = StreamSpeechFilter::new(Language::English, false);
+        let mut out = String::new();
+        for delta in ["Hello there, <|spea", "ker:1|>how are you today? ", "All good."] {
+            for (piece, _) in f.push_delta(delta) {
+                out.push_str(&piece);
+            }
+        }
+        for (piece, _) in f.finish() {
+            out.push_str(&piece);
+        }
+        assert!(!out.contains("<|"));
+        assert!(!out.contains("speaker"));
+        assert!(out.contains("Hello there,"));
+        assert!(out.contains("how are you today?"));
+        assert!(out.contains("All good."));
     }
 }

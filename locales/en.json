@@ -274,6 +274,7 @@
   "error.vision_required": "Enable vision for a model that accepts images, or remove the image.",
   "error.voice_busy": "Stop the current voice activity before starting another.",
   "error.voice_id_invalid": "Enter a valid Fish Audio voice ID without spaces.",
+  "error.voice_not_found": "That Fish Audio voice ID was not found. Choose another voice in Settings → Voice.",
   "error.worker": "The local operation was interrupted. Try again.",
   "error.workspace": "Enter a valid Anthropic workspace ID.",
   "general.application": "Application",
@@ -458,7 +459,7 @@
   "voice.catalog_more": "Load more",
   "voice.catalog_select": "Use voice",
   "voice.default_device": "System default",
-  "voice.default_voice": "Fish Audio default voice",
+  "voice.default_voice": "Sarah (Default voice)",
   "voice.devices_section": "Audio devices",
   "voice.dictate": "Dictate",
   "voice.dictate_cancel": "Cancel dictation",
@@ -563,7 +564,7 @@
   "voice.test_key": "Test key",
   "voice.unmute": "Unmute microphone",
   "voice.voice_call_mode": "Default call input mode",
-  "voice.voice_clear": "Use default",
+  "voice.voice_clear": "Use default (Sarah)",
   "voice.voice_id": "Voice ID (optional)",
-  "voice.voice_id_hint": "Leave blank for Fish Audio's default voice"
+  "voice.voice_id_hint": "Leave blank for Sarah (default voice)"
 }

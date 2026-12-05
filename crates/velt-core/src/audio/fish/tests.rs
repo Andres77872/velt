@@ -6,10 +6,11 @@ use crate::{
 use reqwest::header;
 
 #[test]
-fn tts_start_encodes_msgpack_named_map_and_omits_sampling_for_s3_pro() {
+fn tts_start_encodes_msgpack_named_map_pins_default_voice_and_omits_sampling_for_s3_pro() {
     let settings = AudioSettings {
         tts_model: FishTtsModel::S3Pro,
         tts_latency: FishLatency::Low,
+        voice_id: "   ".into(),
         ..AudioSettings::default()
     };
     let bytes = encode_tts_start(&settings).unwrap();
@@ -19,7 +20,7 @@ fn tts_start_encodes_msgpack_named_map_and_omits_sampling_for_s3_pro() {
     assert_eq!(decoded["request"]["sample_rate"], PLAYBACK_SAMPLE_RATE);
     assert_eq!(decoded["request"]["latency"], "low");
     assert!(decoded["request"].get("temperature").is_none());
-    assert!(decoded["request"].get("reference_id").is_none());
+    assert_eq!(decoded["request"]["reference_id"], FISH_DEFAULT_VOICE_ID);
 }
 
 #[test]
@@ -206,4 +207,34 @@ fn decode_tts_server_frame_maps_finish_reason_error_to_error() {
         decode_tts_server_frame(&err_no_msg).unwrap(),
         TtsLiveFrame::Error(_)
     ));
+
+    let err_event = rmp_serde::to_vec_named(&json!({
+        "event": "error",
+        "error": "Reference not found"
+    }))
+    .unwrap();
+    match decode_tts_server_frame(&err_event).unwrap() {
+        TtsLiveFrame::Error(msg) => assert_eq!(msg, "Reference not found"),
+        _ => panic!("expected TtsLiveFrame::Error with Fish `error` field"),
+    }
+}
+
+#[tokio::test]
+async fn tts_rest_stream_pins_default_voice_when_voice_id_is_blank() {
+    let client = audio_http_client().unwrap();
+    mock_http::install_with_status(&[(FISH_TTS_REST_URL, 200, "\x01\x00\x02\x00")]);
+    let settings = AudioSettings::default();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let mut got = Vec::new();
+    tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |pcm| {
+        got.extend_from_slice(pcm);
+        true
+    })
+    .await
+    .unwrap();
+    assert_eq!(got, vec![1, 2]);
+    let reqs = mock_http::take_requests();
+    assert_eq!(reqs.len(), 1);
+    let body: Value = serde_json::from_slice(reqs[0].body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(body["reference_id"], FISH_DEFAULT_VOICE_ID);
 }

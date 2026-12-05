@@ -15,8 +15,8 @@ use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 use velt_core::{
     audio::{
-        AudioSettings, VOICE_IDLE_TIMEOUT, VOICE_MAX_SESSION, VoiceEvent, VoiceInputMode,
-        VoiceMode, VoicePhase, VoiceSnapshot, filter, fish,
+        VOICE_IDLE_TIMEOUT, VOICE_MAX_SESSION, VoiceEvent, VoiceInputMode, VoiceMode, VoicePhase,
+        VoiceSnapshot, filter, fish,
     },
     locale::Message,
     session::{Ask, TurnLifecycle},
@@ -46,7 +46,7 @@ impl AudioService {
         handle: AppHandle,
         profile_id: String,
         key: String,
-        settings: AudioSettings,
+        barge_in: bool,
         initial_mode: VoiceInputMode,
         asr_ws: fish::FishWsStream,
         asr_input_rx: mpsc::Receiver<AsrInputMsg>,
@@ -83,8 +83,10 @@ impl AudioService {
         let mut tts_failed_for_turn = false;
         let mut lagged_turn = false;
         let mut streamed_any_delta = false;
-        let mut speech_filter =
-            filter::StreamSpeechFilter::new(self.assistant.config.language(), settings.expressive_cues);
+        let mut speech_filter = filter::StreamSpeechFilter::new(
+            self.assistant.config.language(),
+            self.assistant.config.audio_settings().expressive_cues,
+        );
 
         let session_start = Instant::now();
         let mut last_activity = Instant::now();
@@ -109,7 +111,6 @@ impl AudioService {
         let finish_turn_speech = |service: &Arc<AudioService>,
                                   handle: &AppHandle,
                                   key: &str,
-                                  settings: &AudioSettings,
                                   speaker: &Arc<SpeakerHandle>,
                                   asr_ctrl_tx: &mpsc::Sender<AsrCtrl>,
                                   tts_done_tx: &mpsc::UnboundedSender<TtsTaskEvent>,
@@ -123,6 +124,7 @@ impl AudioService {
                                   lagged_turn: bool,
                                   speech_filter: &mut filter::StreamSpeechFilter,
                                   answer: &str| {
+            let turn_settings = service.assistant.config.audio_settings();
             let tail = if streamed_any_delta && !lagged_turn {
                 speech_filter.finish()
             } else {
@@ -130,7 +132,7 @@ impl AudioService {
                 let prepared = filter::prepare_read_aloud(
                     answer,
                     service.assistant.config.language(),
-                    settings.expressive_cues,
+                    turn_settings.expressive_cues,
                 );
                 if prepared.is_empty() {
                     vec![]
@@ -152,7 +154,7 @@ impl AudioService {
                     service.clone(),
                     handle.clone(),
                     key.to_owned(),
-                    settings.clone(),
+                    turn_settings,
                     speaker.clone(),
                     asr_ctrl_tx.clone(),
                     tts_done_tx.clone(),
@@ -245,7 +247,7 @@ impl AudioService {
                         exit_error = Some(Message::new("error.audio_device"));
                         break;
                     }
-                    if !settings.barge_in && active_turn_id.is_none() {
+                    if !barge_in && active_turn_id.is_none() {
                         ignore_asr_until = Some(Instant::now() + Duration::from_millis(300));
                     }
                     if let Some(err) = error {
@@ -296,7 +298,7 @@ impl AudioService {
                         _ => {}
                     }
                     let block_asr_interrupt = should_block_asr_interrupt(
-                        settings.barge_in,
+                        barge_in,
                         speaker.is_playing(),
                         active_turn_id.is_some(),
                         active_tts_gen.is_some(),
@@ -311,7 +313,7 @@ impl AudioService {
                             if !block_asr_interrupt {
                                 last_activity = Instant::now();
                             }
-                            if settings.barge_in
+                            if barge_in
                                 && (speaker.is_playing()
                                     || active_turn_id.is_some()
                                     || active_tts_gen.is_some())
@@ -389,7 +391,7 @@ impl AudioService {
                                     streamed_any_delta = false;
                                     speech_filter = filter::StreamSpeechFilter::new(
                                         self.assistant.config.language(),
-                                        settings.expressive_cues,
+                                        self.assistant.config.audio_settings().expressive_cues,
                                     );
                                 }
                                 Err(err) => {
@@ -430,11 +432,12 @@ impl AudioService {
                                     if active_tts_tx.is_none() {
                                         next_tts_gen = next_tts_gen.wrapping_add(1);
                                         let gen_id = next_tts_gen;
+                                        let turn_settings = self.assistant.config.audio_settings();
                                         let (tx, tok) = spawn_live_tts_task(
                                             self.clone(),
                                             handle.clone(),
                                             key.clone(),
-                                            settings.clone(),
+                                            turn_settings,
                                             speaker.clone(),
                                             asr_ctrl_tx.clone(),
                                             tts_done_tx.clone(),
@@ -479,7 +482,7 @@ impl AudioService {
                                 lagged_turn = false;
                                 speech_filter = filter::StreamSpeechFilter::new(
                                     self.assistant.config.language(),
-                                    settings.expressive_cues,
+                                    self.assistant.config.audio_settings().expressive_cues,
                                 );
                                 self.update_state(&handle, |snap| {
                                     if snap.mode == VoiceMode::Call {
@@ -497,7 +500,6 @@ impl AudioService {
                                     &self,
                                     &handle,
                                     &key,
-                                    &settings,
                                     &speaker,
                                     &asr_ctrl_tx,
                                     &tts_done_tx,
@@ -571,7 +573,6 @@ impl AudioService {
                                             &self,
                                             &handle,
                                             &key,
-                                            &settings,
                                             &speaker,
                                             &asr_ctrl_tx,
                                             &tts_done_tx,
@@ -633,7 +634,7 @@ impl AudioService {
                                         lagged_turn = true;
                                         speech_filter = filter::StreamSpeechFilter::new(
                                             self.assistant.config.language(),
-                                            settings.expressive_cues,
+                                            self.assistant.config.audio_settings().expressive_cues,
                                         );
                                     }
                                     _ => {
@@ -673,6 +674,7 @@ impl AudioService {
         let _ = asr_transport.await;
         speaker.shutdown();
 
+        let latest_settings = self.assistant.config.audio_settings();
         let was_active = {
             let mut st = self.state.lock().unwrap();
             let same = st.call.as_ref().is_some_and(|c| Arc::ptr_eq(&c.speaker, &speaker));
@@ -685,9 +687,9 @@ impl AudioService {
                     } else {
                         VoicePhase::Idle
                     },
-                    model: settings.tts_model,
-                    input_mode: settings.voice_input_mode,
-                    dictation_mode: settings.dictation_mode,
+                    model: latest_settings.tts_model,
+                    input_mode: latest_settings.voice_input_mode,
+                    dictation_mode: latest_settings.dictation_mode,
                     turn_id: None,
                     mic_active: false,
                     muted: false,

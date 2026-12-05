@@ -256,8 +256,14 @@ async fn run_live_tts_session_with<S, Fut>(
                 }
                 Ok(fish::TtsLiveFrame::Audio(_)) => {}
                 Ok(fish::TtsLiveFrame::Finished) => break,
-                Ok(fish::TtsLiveFrame::Error(_)) => {
-                    tts_error = Some(Message::new("error.provider_stream"));
+                Ok(fish::TtsLiveFrame::Error(msg)) => {
+                    tts_error = Some(Message::new(
+                        if msg.to_ascii_lowercase().contains("reference not found") {
+                            "error.voice_not_found"
+                        } else {
+                            "error.provider_stream"
+                        },
+                    ));
                     break;
                 }
                 Err(_) => {
@@ -562,6 +568,58 @@ mod tests {
                 .unwrap()
                 .unwrap();
             srv3.abort();
+
+            // Case 4: Server sends Fish AsyncAPI errorEvent {"event":"error","error":"Reference not found"}
+            let listener4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url4 = format!("ws://{}", listener4.local_addr().unwrap());
+            let ref_err_frame =
+                msgpack_str_map(&[("event", "error"), ("error", "Reference not found")]);
+            let srv4 = tokio::spawn(async move {
+                if let Ok((stream, _)) = listener4.accept().await
+                    && let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await
+                {
+                    let _ = ws.send(WsMsg::Binary(ref_err_frame.into())).await;
+                    let _ = ws.next().await;
+                }
+            });
+            let (feed_tx4, feed_rx4) = mpsc::unbounded_channel::<TtsFeed>();
+            let (asr_ctrl_tx4, _asr_ctrl_rx4) = mpsc::channel::<AsrCtrl>(8);
+            let (done_tx4, mut done_rx4) = mpsc::unbounded_channel::<TtsTaskEvent>();
+            let sink4 = MockTtsSink::new(
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(0)),
+            );
+            let task4 = tokio::spawn(run_live_tts_session_with(
+                feed_rx4,
+                sink4,
+                asr_ctrl_tx4,
+                done_tx4,
+                12,
+                CancellationToken::new(),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+                async move {
+                    let (ws, _) = tokio_tungstenite::connect_async(&url4).await.unwrap();
+                    Ok(ws)
+                },
+            ));
+            let _keep_alive4 = feed_tx4;
+            let ev4 = tokio::time::timeout(Duration::from_secs(2), done_rx4.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match ev4 {
+                TtsTaskEvent::Finished { gen_id, error, .. } => {
+                    assert_eq!(gen_id, 12);
+                    assert_eq!(error.unwrap().key, "error.voice_not_found");
+                }
+            }
+            tokio::time::timeout(Duration::from_secs(2), task4)
+                .await
+                .unwrap()
+                .unwrap();
+            srv4.abort();
         });
     }
 

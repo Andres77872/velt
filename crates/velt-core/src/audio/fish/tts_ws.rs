@@ -31,6 +31,8 @@ struct TtsServerEvent {
     #[serde(default)]
     audio: Option<ByteBuf>,
     #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
     message: Option<String>,
     #[serde(default)]
     reason: Option<String>,
@@ -74,7 +76,8 @@ pub fn decode_tts_server_frame(bytes: &[u8]) -> Result<TtsLiveFrame> {
             if parsed.reason.as_deref() == Some("error") {
                 Ok(TtsLiveFrame::Error(
                     parsed
-                        .message
+                        .error
+                        .or(parsed.message)
                         .unwrap_or_else(|| "TTS finish error".to_owned()),
                 ))
             } else {
@@ -82,7 +85,10 @@ pub fn decode_tts_server_frame(bytes: &[u8]) -> Result<TtsLiveFrame> {
             }
         }
         "error" => Ok(TtsLiveFrame::Error(
-            parsed.message.unwrap_or_else(|| "TTS error".to_owned()),
+            parsed
+                .error
+                .or(parsed.message)
+                .unwrap_or_else(|| "TTS error".to_owned()),
         )),
         _ => Ok(TtsLiveFrame::Audio(Vec::new())),
     }

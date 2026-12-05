@@ -51,12 +51,25 @@ impl AudioService {
         self.next_op_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn sync_settings(&self, settings: &AudioSettings) {
-        let mut st = self.state.lock().unwrap();
-        if st.snapshot.mode == VoiceMode::Idle {
-            st.snapshot.model = settings.tts_model;
-            st.snapshot.input_mode = settings.voice_input_mode;
-            st.snapshot.dictation_mode = settings.dictation_mode;
+    pub fn sync_settings(&self, handle: &AppHandle, settings: &AudioSettings) {
+        let mut emit = false;
+        {
+            let mut st = self.state.lock().unwrap();
+            match st.snapshot.mode {
+                VoiceMode::Idle => {
+                    st.snapshot.model = settings.tts_model;
+                    st.snapshot.input_mode = settings.voice_input_mode;
+                    st.snapshot.dictation_mode = settings.dictation_mode;
+                }
+                VoiceMode::Call if st.snapshot.model != settings.tts_model => {
+                    st.snapshot.model = settings.tts_model;
+                    emit = true;
+                }
+                _ => {}
+            }
+        }
+        if emit {
+            self.emit_state(handle);
         }
     }
 
