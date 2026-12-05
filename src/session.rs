@@ -183,7 +183,7 @@ impl Assistant {
         skills: Skills,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self> {
-        let (lifecycle, _) = tokio::sync::broadcast::channel(256);
+        let (lifecycle, _) = tokio::sync::broadcast::channel(2048);
         Ok(Self {
             config,
             skills,
@@ -1330,5 +1330,41 @@ mod tests {
             app.prepare_retry(true).err().unwrap().0.key,
             "error.retry_skill_deleted"
         );
+    }
+
+    #[tokio::test]
+    async fn lifecycle_broadcast_handles_fast_burst_without_lag() {
+        let root = tempfile::tempdir().unwrap();
+        let config =
+            Config::open(root.path().join("settings.json"), Box::new(SessionVault)).unwrap();
+        let app = Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap();
+        let mut rx = app.subscribe_lifecycle();
+
+        for i in 0..600usize {
+            let _ = app.lifecycle.send(TurnLifecycle::Delta {
+                id: "t1".into(),
+                text: format!("tok{i} "),
+            });
+        }
+        let _ = app.lifecycle.send(TurnLifecycle::Complete {
+            id: "t1".into(),
+            answer: "done".into(),
+        });
+
+        let mut deltas = 0usize;
+        let mut saw_complete = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                TurnLifecycle::Delta { .. } => deltas += 1,
+                TurnLifecycle::Complete { id, answer } => {
+                    assert_eq!(id, "t1");
+                    assert_eq!(answer, "done");
+                    saw_complete = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(deltas, 600);
+        assert!(saw_complete);
     }
 }

@@ -5,12 +5,12 @@ import {
   errorText, escape, formatBytes, icon, isMac, required,
 } from "./dom";
 import { messageText, t } from "./i18n";
-import type { Language, TextKey } from "./i18n";
+import type { Language, Message, TextKey } from "./i18n";
 import { searchProviders, searchRoute, supportsHostedSearch } from "./types";
 import type {
   AudioDevices, AudioSettings, Auth, AvailableUpdate, CatalogModel, Dialect, DictationMode,
-  DictationShortcut, FishLatency, FishTtsModel, FishVoiceSummary, InstallKind, KeyState, Profile,
-  Provider, SearchProvider, Settings, Shortcut, Skill, UpdateSnapshot, VoiceCatalogPage,
+  DictationShortcut, FishLatency, FishTtsModel, FishVoiceSummary, InstallKind, KeyState,
+  Profile, Provider, SearchProvider, Settings, Shortcut, Skill, UpdateSnapshot, VoiceCatalogPage,
   VoiceInputMode,
 } from "./types";
 
@@ -598,12 +598,19 @@ export class SettingsPanel {
     if (this.tab === "general") this.renderGeneral();
   }
 
-  private stopMicTest() {
+  onMicTestEnded(error: Message | null) {
+    this.stopMicTest(false);
+    if (error) this.setStatus(messageText(error), true);
+  }
+
+  private stopMicTest(notifyBackend = true) {
     if (!this.micTestActive) return;
     this.micTestActive = false;
     this.micVisualizer?.stop();
     this.micVisualizer = null;
-    void invoke("stop_mic_test").catch(() => {});
+    if (notifyBackend) {
+      void invoke("stop_mic_test").catch(() => {});
+    }
     const btn = this.content.querySelector<HTMLButtonElement>('[data-settings="toggle-mic-test"]');
     if (btn) {
       btn.setAttribute("aria-pressed", "false");

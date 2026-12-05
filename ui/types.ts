@@ -190,7 +190,8 @@ export type VoiceEvent =
   | { kind: "state"; snapshot: VoiceSnapshot }
   | { kind: "live_caption"; text: string; is_final: boolean }
   | { kind: "dictation_complete"; text: string; auto_send: boolean }
-  | { kind: "dictation_cancelled"; reason: Message | null };
+  | { kind: "dictation_cancelled"; reason: Message | null }
+  | { kind: "mic_test_ended"; error: Message | null };
 
 export interface DictationResult {
   text: string;

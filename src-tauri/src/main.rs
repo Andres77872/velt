@@ -366,16 +366,17 @@ async fn preview_voice(
 
 #[tauri::command]
 fn start_mic_test(
+    handle: AppHandle,
     audio: State<'_, ManagedAudio>,
     device: Option<String>,
     on_level: Channel<Response>,
 ) -> Result<()> {
-    audio.inner().start_mic_test(device, on_level)
+    audio.inner().start_mic_test(&handle, device, on_level)
 }
 
 #[tauri::command]
-fn stop_mic_test(audio: State<'_, ManagedAudio>) {
-    audio.inner().stop_mic_test();
+fn stop_mic_test(handle: AppHandle, audio: State<'_, ManagedAudio>) {
+    audio.inner().stop_mic_test(&handle);
 }
 
 #[tauri::command]

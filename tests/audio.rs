@@ -167,7 +167,11 @@ async fn live_fish_audio_evaluation() {
     let key = std::env::var("FISH_API_KEY").expect("FISH_API_KEY must be set");
     let client = audio_http_client().unwrap();
 
-    // 1. Key check + Voice catalog (GET /model)
+    // 1. Key check (valid passes, bogus fails 401) + Voice catalog (GET /model)
+    let bad_err = fish::test_key(&client, "invalid-bogus-key-12345")
+        .await
+        .expect_err("bogus Fish key must fail verification");
+    assert_eq!(bad_err.0.key, "error.http_auth");
     fish::test_key(&client, &key).await.expect("test_key failed");
     let catalog = fish::list_voices(&client, &key, "", Some("en"), false, true, 1)
         .await

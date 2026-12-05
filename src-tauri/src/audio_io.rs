@@ -7,6 +7,7 @@ use velt_core::{
 mod platform {
     use super::*;
     use libloading::Library;
+    use ringbuf::traits::Producer;
     use std::{
         ffi::{CStr, CString, c_char, c_int, c_uint, c_void},
         ptr,
@@ -75,6 +76,7 @@ mod platform {
         unsafe extern "C" fn(s: *mut c_void, data: *const c_void, bytes: usize, error: *mut c_int) -> c_int;
     type PaSimpleFlush = unsafe extern "C" fn(s: *mut c_void, error: *mut c_int) -> c_int;
     type PaSimpleDrain = unsafe extern "C" fn(s: *mut c_void, error: *mut c_int) -> c_int;
+    type PaSimpleGetLatency = unsafe extern "C" fn(s: *mut c_void, error: *mut c_int) -> u64;
     type PaSimpleFree = unsafe extern "C" fn(s: *mut c_void);
 
     struct PulseSimpleApi {
@@ -84,6 +86,7 @@ mod platform {
         write: PaSimpleWrite,
         flush: PaSimpleFlush,
         drain: PaSimpleDrain,
+        get_latency: Option<PaSimpleGetLatency>,
         free: PaSimpleFree,
     }
 
@@ -103,6 +106,10 @@ mod platform {
             let write = *lib.get::<PaSimpleWrite>(b"pa_simple_write\0").map_err(|_| ())?;
             let flush = *lib.get::<PaSimpleFlush>(b"pa_simple_flush\0").map_err(|_| ())?;
             let drain = *lib.get::<PaSimpleDrain>(b"pa_simple_drain\0").map_err(|_| ())?;
+            let get_latency = lib
+                .get::<PaSimpleGetLatency>(b"pa_simple_get_latency\0")
+                .ok()
+                .map(|sym| *sym);
             let free = *lib.get::<PaSimpleFree>(b"pa_simple_free\0").map_err(|_| ())?;
             Ok(PulseSimpleApi {
                 _lib: lib,
@@ -111,6 +118,7 @@ mod platform {
                 write,
                 flush,
                 drain,
+                get_latency,
                 free,
             })
         });
@@ -438,7 +446,7 @@ mod platform {
                 fragsize: 512,
             };
             let mut err: c_int = 0;
-            let handle = unsafe {
+            let mut handle = unsafe {
                 (api.new)(
                     ptr::null(),
                     app.as_ptr(),
@@ -451,6 +459,23 @@ mod platform {
                     &mut err,
                 )
             };
+            if handle.is_null() && dev.is_some() {
+                // Saved device was unplugged or renamed — fall back to PulseAudio/PipeWire default
+                err = 0;
+                handle = unsafe {
+                    (api.new)(
+                        ptr::null(),
+                        app.as_ptr(),
+                        PA_STREAM_RECORD,
+                        ptr::null(),
+                        stream.as_ptr(),
+                        &ss,
+                        ptr::null(),
+                        &attr,
+                        &mut err,
+                    )
+                };
+            }
             if handle.is_null() {
                 return Err(Error::message("error.audio_device"));
             }
@@ -466,6 +491,17 @@ mod platform {
             }
             Ok(())
         }
+
+        pub fn latency_ms(&self) -> u32 {
+            if let Some(get_latency) = self.api.get_latency {
+                let mut err: c_int = 0;
+                let us = unsafe { get_latency(self.handle, &mut err) };
+                if err == 0 && us <= 500_000 {
+                    return ((us / 1000) as u32).clamp(8, 250);
+                }
+            }
+            16
+        }
     }
 
     impl Drop for CaptureStream {
@@ -480,12 +516,22 @@ mod platform {
     pub struct PlaybackStream {
         api: &'static PulseSimpleApi,
         handle: *mut c_void,
+        render_tap: Option<ringbuf::HeapProd<i16>>,
+        last_sample: i16,
+        failed: bool,
     }
 
     unsafe impl Send for PlaybackStream {}
 
     impl PlaybackStream {
         pub fn open(device_id: Option<&str>) -> Result<Self> {
+            Self::open_with_render_tap(device_id, None)
+        }
+
+        pub fn open_with_render_tap(
+            device_id: Option<&str>,
+            render_tap: Option<ringbuf::HeapProd<i16>>,
+        ) -> Result<Self> {
             let api = simple_api()?;
             let app = CString::new("Velt").unwrap();
             let stream = CString::new("Voice").unwrap();
@@ -498,16 +544,16 @@ mod platform {
                 rate: PLAYBACK_SAMPLE_RATE,
                 channels: 1,
             };
-            // ~40 ms target playback buffer @ 24 kHz mono i16 = 1920 bytes
+            // ~40 ms target playback buffer @ 24 kHz mono i16 = 1920 bytes; cap maxlength at 80 ms
             let attr = PaBufferAttr {
-                maxlength: c_uint::MAX,
+                maxlength: 3840,
                 tlength: 1920,
-                prebuf: 960,
+                prebuf: 480,
                 minreq: 480,
                 fragsize: c_uint::MAX,
             };
             let mut err: c_int = 0;
-            let handle = unsafe {
+            let mut handle = unsafe {
                 (api.new)(
                     ptr::null(),
                     app.as_ptr(),
@@ -520,15 +566,52 @@ mod platform {
                     &mut err,
                 )
             };
+            if handle.is_null() && dev.is_some() {
+                // Saved output device was unplugged or renamed — fall back to system default
+                err = 0;
+                handle = unsafe {
+                    (api.new)(
+                        ptr::null(),
+                        app.as_ptr(),
+                        PA_STREAM_PLAYBACK,
+                        ptr::null(),
+                        stream.as_ptr(),
+                        &ss,
+                        ptr::null(),
+                        &attr,
+                        &mut err,
+                    )
+                };
+            }
             if handle.is_null() {
                 return Err(Error::message("error.audio_device"));
             }
-            Ok(Self { api, handle })
+            Ok(Self {
+                api,
+                handle,
+                render_tap,
+                last_sample: 0,
+                failed: false,
+            })
         }
 
         pub fn write(&mut self, samples: &[i16]) -> Result<()> {
+            self.write_until(samples, || false).map(|_| ())
+        }
+
+        pub fn write_until(
+            &mut self,
+            samples: &[i16],
+            abort: impl Fn() -> bool,
+        ) -> Result<bool> {
             if samples.is_empty() {
-                return Ok(());
+                return Ok(true);
+            }
+            if self.failed {
+                return Err(Error::message("error.audio_device"));
+            }
+            if abort() {
+                return Ok(false);
             }
             let mut err: c_int = 0;
             let rc = unsafe {
@@ -540,23 +623,103 @@ mod platform {
                 )
             };
             if rc < 0 {
+                self.failed = true;
                 return Err(Error::message("error.audio_device"));
             }
-            Ok(())
+            self.last_sample = *samples.last().unwrap_or(&0);
+            if let Some(ref mut prod) = self.render_tap {
+                let _ = prod.push_slice(samples);
+            }
+            Ok(true)
         }
 
         pub fn flush(&mut self) {
+            self.last_sample = 0;
             let mut err: c_int = 0;
             unsafe {
                 let _ = (self.api.flush)(self.handle, &mut err);
             }
         }
 
-        pub fn drain(&mut self) {
-            let mut err: c_int = 0;
-            unsafe {
-                let _ = (self.api.drain)(self.handle, &mut err);
+        pub fn flush_with_fade(&mut self) {
+            let start = self.last_sample;
+            self.flush();
+            if !self.failed && start.abs() > 32 {
+                // 240 samples (480 bytes == prebuf): 5 ms linear decay to zero + 5 ms silence
+                let mut tail = [0i16; 240];
+                let ramp = 120usize;
+                for (i, slot) in tail[..ramp].iter_mut().enumerate() {
+                    let fade = 1.0 - (i as f32 / ramp as f32);
+                    *slot = (start as f32 * fade).round() as i16;
+                }
+                let mut err: c_int = 0;
+                unsafe {
+                    let _ = (self.api.write)(
+                        self.handle,
+                        tail.as_ptr().cast(),
+                        tail.len() * 2,
+                        &mut err,
+                    );
+                }
             }
+        }
+
+        pub fn set_paused(&mut self, _paused: bool) {}
+
+        pub fn drain(&mut self) {
+            let _ = self.drain_until(|| false);
+        }
+
+        pub fn drain_until(&mut self, abort: impl Fn() -> bool) -> Result<bool> {
+            if self.failed {
+                return Err(Error::message("error.audio_device"));
+            }
+            if abort() {
+                self.flush_with_fade();
+                return Ok(false);
+            }
+            if let Some(get_latency) = self.api.get_latency {
+                let deadline = Instant::now() + Duration::from_millis(500);
+                while Instant::now() < deadline {
+                    if abort() {
+                        self.flush_with_fade();
+                        return Ok(false);
+                    }
+                    let mut err: c_int = 0;
+                    let us = unsafe { get_latency(self.handle, &mut err) };
+                    if err != 0 || us <= 15_000 {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if abort() {
+                self.flush_with_fade();
+                return Ok(false);
+            }
+            let mut err: c_int = 0;
+            let rc = unsafe { (self.api.drain)(self.handle, &mut err) };
+            if rc < 0 {
+                self.failed = true;
+                return Err(Error::message("error.audio_device"));
+            }
+            self.last_sample = 0;
+            Ok(true)
+        }
+
+        pub fn latency_ms(&self) -> u32 {
+            if let Some(get_latency) = self.api.get_latency {
+                let mut err: c_int = 0;
+                let us = unsafe { get_latency(self.handle, &mut err) };
+                if err == 0 && us <= 500_000 {
+                    return ((us / 1000) as u32).clamp(10, 250);
+                }
+            }
+            40
+        }
+
+        pub fn has_failed(&self) -> bool {
+            self.failed
         }
     }
 
@@ -568,6 +731,15 @@ mod platform {
             }
         }
     }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn step_linear_fade(fade_start: f32, fade_remaining: &mut usize, fade_total: usize) -> f32 {
+    if *fade_remaining == 0 || fade_total == 0 {
+        return 0.0;
+    }
+    *fade_remaining -= 1;
+    fade_start * (*fade_remaining as f32 / fade_total as f32)
 }
 
 #[cfg(target_os = "macos")]
@@ -582,7 +754,7 @@ mod platform {
         Arc,
         atomic::{AtomicBool, Ordering},
     };
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     fn device_name(device: &cpal::Device) -> String {
         device
@@ -637,29 +809,23 @@ mod platform {
         })
     }
 
+    fn is_fatal_stream_error(err: &cpal::Error) -> bool {
+        !matches!(
+            err.kind(),
+            cpal::ErrorKind::DeviceChanged
+                | cpal::ErrorKind::Xrun
+                | cpal::ErrorKind::RealtimeDenied
+        )
+    }
+
     pub struct CaptureStream {
         _stream: cpal::Stream,
         consumer: ringbuf::HeapCons<i16>,
         failed: Arc<AtomicBool>,
     }
 
-    // SAFETY: CaptureStream is moved once into its dedicated audio capture thread.
-    unsafe impl Send for CaptureStream {}
-
     impl CaptureStream {
-        pub fn open(device_id: Option<&str>) -> Result<Self> {
-            let host = cpal::default_host();
-            let device = device_id
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|target| {
-                    host.input_devices()
-                        .ok()
-                        .and_then(|mut it| it.find(|d| device_name(d) == target))
-                })
-                .or_else(|| host.default_input_device())
-                .ok_or_else(|| Error::message("error.mic_missing"))?;
-
+        fn open_device(device: cpal::Device) -> Result<Self> {
             let supported = device.default_input_config().map_err(|err| {
                 if matches!(err.kind(), cpal::ErrorKind::PermissionDenied) {
                     Error::message("error.mic_permission")
@@ -681,24 +847,35 @@ mod platform {
 
             let stream = device
                 .build_input_stream(
-                    &config,
+                    config,
                     move |data: &[f32], _| {
-                        let frames = data.len() / channels.max(1);
+                        let ch = channels.max(1);
+                        let frames = data.len() / ch;
                         while (phase as usize) < frames {
-                            let idx = phase as usize;
-                            let mut mono = 0.0f32;
-                            for c in 0..channels.max(1) {
-                                mono += data[idx * channels.max(1) + c];
+                            // Box-average across each decimation window to suppress high-frequency aliasing
+                            let start = phase as usize;
+                            let end = ((phase + ratio).floor() as usize).clamp(start + 1, frames);
+                            let mut acc = 0.0f32;
+                            let mut count = 0usize;
+                            for f in start..end {
+                                let mut mono = 0.0f32;
+                                for c in 0..ch {
+                                    mono += data[f * ch + c];
+                                }
+                                acc += mono / ch as f32;
+                                count += 1;
                             }
-                            mono /= channels.max(1) as f32;
+                            let mono = if count > 0 { acc / count as f32 } else { 0.0 };
                             let sample = (mono.clamp(-1.0, 1.0) * 32767.0).round() as i16;
                             let _ = producer.try_push(sample);
                             phase += ratio;
                         }
                         phase -= frames as f64;
                     },
-                    move |_| {
-                        err_flag.store(true, Ordering::Relaxed);
+                    move |err| {
+                        if is_fatal_stream_error(&err) {
+                            err_flag.store(true, Ordering::Relaxed);
+                        }
                     },
                     None,
                 )
@@ -717,6 +894,29 @@ mod platform {
             })
         }
 
+        pub fn open(device_id: Option<&str>) -> Result<Self> {
+            let host = cpal::default_host();
+            let requested = device_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|target| {
+                    host.input_devices()
+                        .ok()
+                        .and_then(|mut it| it.find(|d| device_name(d) == target))
+                });
+            if let Some(dev) = requested {
+                match Self::open_device(dev) {
+                    Ok(stream) => return Ok(stream),
+                    Err(err) if err.0.key == "error.mic_permission" => return Err(err),
+                    Err(_) => {}
+                }
+            }
+            let default_dev = host
+                .default_input_device()
+                .ok_or_else(|| Error::message("error.mic_missing"))?;
+            Self::open_device(default_dev)
+        }
+
         pub fn read(&mut self, buf: &mut [i16]) -> Result<()> {
             let mut filled = 0;
             while filled < buf.len() {
@@ -731,77 +931,142 @@ mod platform {
             }
             Ok(())
         }
+
+        pub fn latency_ms(&self) -> u32 {
+            20
+        }
     }
 
     pub struct PlaybackStream {
         _stream: cpal::Stream,
         producer: ringbuf::HeapProd<i16>,
         clear_flag: Arc<AtomicBool>,
+        paused_flag: Arc<AtomicBool>,
         failed: Arc<AtomicBool>,
     }
 
-    unsafe impl Send for PlaybackStream {}
+    const _: fn() = || {
+        fn assert_send<T: Send>() {}
+        assert_send::<CaptureStream>();
+        assert_send::<PlaybackStream>();
+    };
 
     impl PlaybackStream {
         pub fn open(device_id: Option<&str>) -> Result<Self> {
+            Self::open_with_render_tap(device_id, None)
+        }
+
+        pub fn open_with_render_tap(
+            device_id: Option<&str>,
+            render_tap: Option<ringbuf::HeapProd<i16>>,
+        ) -> Result<Self> {
             let host = cpal::default_host();
-            let device = device_id
+            let requested = device_id
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .and_then(|target| {
                     host.output_devices()
                         .ok()
                         .and_then(|mut it| it.find(|d| device_name(d) == target))
-                })
-                .or_else(|| host.default_output_device())
-                .ok_or_else(|| Error::message("error.audio_device"))?;
+                });
+            let (device, supported) = match requested
+                .and_then(|d| d.default_output_config().ok().map(|cfg| (d, cfg)))
+            {
+                Some(pair) => pair,
+                None => {
+                    let def = host
+                        .default_output_device()
+                        .ok_or_else(|| Error::message("error.audio_device"))?;
+                    let cfg = def
+                        .default_output_config()
+                        .map_err(|_| Error::message("error.audio_device"))?;
+                    (def, cfg)
+                }
+            };
 
-            let supported = device
-                .default_output_config()
-                .map_err(|_| Error::message("error.audio_device"))?;
             let out_rate = supported.sample_rate() as f64;
             let channels = supported.channels() as usize;
             let config: cpal::StreamConfig = supported.into();
 
-            let rb = HeapRb::<i16>::new(PLAYBACK_SAMPLE_RATE as usize * 4);
+            // ~166 ms bounded playback ring buffer (4,000 samples @ 24 kHz): prevents burst overflow,
+            // keeps AEC3 delay tightly bounded, and makes Pause/Stop/Barge-In immediately responsive.
+            let rb = HeapRb::<i16>::new(PLAYBACK_SAMPLE_RATE as usize / 6);
             let (producer, mut consumer) = rb.split();
             let clear_flag = Arc::new(AtomicBool::new(false));
             let clear_cb = clear_flag.clone();
+            let paused_flag = Arc::new(AtomicBool::new(false));
+            let paused_cb = paused_flag.clone();
             let failed = Arc::new(AtomicBool::new(false));
             let err_flag = failed.clone();
 
             let step = PLAYBACK_SAMPLE_RATE as f64 / out_rate;
+            let fade_total = ((out_rate * 0.006) as usize).max(16);
             let mut frac = 0.0f64;
+            let mut tap_frac = 0.0f64;
             let mut curr = 0.0f32;
             let mut next = 0.0f32;
+            let mut last_val = 0.0f32;
+            let mut fade_start = 0.0f32;
+            let mut fade_remaining = 0usize;
+            let mut was_paused = false;
 
             let stream = device
                 .build_output_stream(
-                    &config,
+                    config,
                     move |data: &mut [f32], _| {
                         if clear_cb.swap(false, Ordering::AcqRel) {
                             while consumer.try_pop().is_some() {}
                             curr = 0.0;
                             next = 0.0;
-                        }
-                        for frame in data.chunks_mut(channels.max(1)) {
-                            frac += step;
-                            while frac >= 1.0 {
-                                frac -= 1.0;
-                                curr = next;
-                                next = consumer
-                                    .try_pop()
-                                    .map(|s| s as f32 / 32768.0)
-                                    .unwrap_or(0.0);
+                            frac = 0.0;
+                            if last_val.abs() > 1e-5 {
+                                fade_start = last_val;
+                                fade_remaining = fade_total;
                             }
-                            let val = curr + (next - curr) * frac as f32;
+                        }
+                        let is_paused = paused_cb.load(Ordering::Acquire);
+                        if is_paused && !was_paused && last_val.abs() > 1e-5 {
+                            fade_start = last_val;
+                            fade_remaining = fade_total;
+                        }
+                        was_paused = is_paused;
+
+                        for frame in data.chunks_mut(channels.max(1)) {
+                            let val = if fade_remaining > 0 {
+                                step_linear_fade(fade_start, &mut fade_remaining, fade_total)
+                            } else if is_paused {
+                                0.0
+                            } else {
+                                frac += step;
+                                while frac >= 1.0 {
+                                    frac -= 1.0;
+                                    curr = next;
+                                    next = consumer
+                                        .try_pop()
+                                        .map(|s| s as f32 / 32768.0)
+                                        .unwrap_or(0.0);
+                                }
+                                curr + (next - curr) * frac as f32
+                            };
+                            last_val = val;
                             for slot in frame.iter_mut() {
                                 *slot = val;
                             }
+                            // Tap exact rendered audio at 24 kHz DAC playout cadence for AEC3
+                            tap_frac += step;
+                            while tap_frac >= 1.0 {
+                                tap_frac -= 1.0;
+                                if let Some(ref mut prod) = render_tap {
+                                    let s = (val.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                                    let _ = prod.try_push(s);
+                                }
+                            }
                         }
                     },
-                    move |_| {
-                        err_flag.store(true, Ordering::Relaxed);
+                    move |err| {
+                        if is_fatal_stream_error(&err) {
+                            err_flag.store(true, Ordering::Relaxed);
+                        }
                     },
                     None,
                 )
@@ -811,36 +1076,133 @@ mod platform {
                 _stream: stream,
                 producer,
                 clear_flag,
+                paused_flag,
                 failed,
             })
         }
 
         pub fn write(&mut self, samples: &[i16]) -> Result<()> {
+            self.write_until(samples, || false).map(|_| ())
+        }
+
+        pub fn write_until(
+            &mut self,
+            samples: &[i16],
+            abort: impl Fn() -> bool,
+        ) -> Result<bool> {
             let mut off = 0;
             while off < samples.len() {
                 if self.failed.load(Ordering::Relaxed) {
                     return Err(Error::message("error.audio_device"));
                 }
+                if abort() {
+                    return Ok(false);
+                }
                 let pushed = self.producer.push_slice(&samples[off..]);
                 off += pushed;
                 if off < samples.len() {
-                    std::thread::sleep(Duration::from_millis(5));
+                    std::thread::sleep(Duration::from_millis(4));
                 }
             }
-            Ok(())
+            Ok(true)
         }
 
         pub fn flush(&mut self) {
             self.clear_flag.store(true, Ordering::Release);
         }
 
+        pub fn flush_with_fade(&mut self) {
+            self.clear_flag.store(true, Ordering::Release);
+        }
+
+        pub fn set_paused(&mut self, paused: bool) {
+            self.paused_flag.store(paused, Ordering::Release);
+        }
+
         pub fn drain(&mut self) {
-            let deadline = std::time::Instant::now() + Duration::from_secs(4);
-            while !self.producer.is_empty() && std::time::Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(10));
+            let _ = self.drain_until(|| false);
+        }
+
+        pub fn drain_until(&mut self, abort: impl Fn() -> bool) -> Result<bool> {
+            let deadline = Instant::now() + Duration::from_millis(500);
+            while !self.producer.is_empty() && Instant::now() < deadline {
+                if self.failed.load(Ordering::Relaxed) {
+                    return Err(Error::message("error.audio_device"));
+                }
+                if abort() {
+                    self.flush_with_fade();
+                    return Ok(false);
+                }
+                std::thread::sleep(Duration::from_millis(5));
             }
+            if self.failed.load(Ordering::Relaxed) {
+                return Err(Error::message("error.audio_device"));
+            }
+            if abort() {
+                self.flush_with_fade();
+                return Ok(false);
+            }
+            Ok(true)
+        }
+
+        pub fn latency_ms(&self) -> u32 {
+            25
+        }
+
+        pub fn has_failed(&self) -> bool {
+            self.failed.load(Ordering::Relaxed)
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn fatal_error_filter_ignores_transient_cpal_notifications() {
+            assert!(!is_fatal_stream_error(&cpal::Error::new(
+                cpal::ErrorKind::DeviceChanged
+            )));
+            assert!(!is_fatal_stream_error(&cpal::Error::new(
+                cpal::ErrorKind::Xrun
+            )));
+            assert!(!is_fatal_stream_error(&cpal::Error::new(
+                cpal::ErrorKind::RealtimeDenied
+            )));
+            assert!(is_fatal_stream_error(&cpal::Error::new(
+                cpal::ErrorKind::DeviceNotAvailable
+            )));
+            assert!(is_fatal_stream_error(&cpal::Error::new(
+                cpal::ErrorKind::StreamInvalidated
+            )));
+            assert!(is_fatal_stream_error(&cpal::Error::new(
+                cpal::ErrorKind::PermissionDenied
+            )));
         }
     }
 }
 
 pub use platform::{CaptureStream, PlaybackStream, list_devices};
+
+#[cfg(test)]
+mod common_tests {
+    use super::*;
+
+    #[test]
+    fn linear_fade_ramps_smoothly_to_zero_without_step_clicks() {
+        let total = 288usize; // 6 ms @ 48 kHz
+        let mut remaining = total;
+        let start = 0.8f32;
+        let mut prev = start;
+        let max_step = start / total as f32 + 1e-5;
+        for _ in 0..total {
+            let val = step_linear_fade(start, &mut remaining, total);
+            assert!(val <= prev);
+            assert!((prev - val) <= max_step);
+            prev = val;
+        }
+        assert_eq!(remaining, 0);
+        assert_eq!(prev, 0.0);
+        assert_eq!(step_linear_fade(start, &mut remaining, total), 0.0);
+    }
+}

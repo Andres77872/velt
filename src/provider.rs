@@ -914,7 +914,7 @@ pub(crate) mod mock_http {
     use std::{cell::RefCell, collections::VecDeque};
 
     struct Fixture {
-        responses: VecDeque<(&'static str, &'static str)>,
+        responses: VecDeque<(&'static str, u16, &'static str)>,
         requests: Vec<Request>,
     }
 
@@ -923,6 +923,14 @@ pub(crate) mod mock_http {
     }
 
     pub(crate) fn install(responses: &[(&'static str, &'static str)]) {
+        let with_status: Vec<_> = responses
+            .iter()
+            .map(|&(url, body)| (url, 200u16, body))
+            .collect();
+        install_with_status(&with_status);
+    }
+
+    pub(crate) fn install_with_status(responses: &[(&'static str, u16, &'static str)]) {
         FIXTURE.with_borrow_mut(|slot| {
             assert!(slot.is_none());
             *slot = Some(Fixture {
@@ -936,10 +944,14 @@ pub(crate) mod mock_http {
         FIXTURE.with_borrow_mut(|slot| {
             let fixture = slot.as_mut()?;
             let request = builder.try_clone().unwrap().build().unwrap();
-            let (url, body) = fixture.responses.pop_front().expect("unexpected request");
+            let (url, status, body) = fixture.responses.pop_front().expect("unexpected request");
             assert_eq!(request.url().as_str(), url);
             fixture.requests.push(request);
-            Some(http::Response::new(body).into())
+            let resp = http::Response::builder()
+                .status(status)
+                .body(body)
+                .expect("valid mock response");
+            Some(resp.into())
         })
     }
 

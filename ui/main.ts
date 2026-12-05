@@ -244,6 +244,7 @@ let voice: VoiceSnapshot = {
 };
 let dictationVisualizer: AudioVisualizer | null = null;
 let callVisualizer: AudioVisualizer | null = null;
+let startingVoiceCall = false;
 let dictationStartMs = 0;
 let dictationTimer = 0;
 let spacePttHeld = false;
@@ -814,6 +815,10 @@ function syncReadAloudButtons() {
 }
 
 function applyVoiceEvent(ev: VoiceEvent) {
+  if (ev.kind === "mic_test_ended") {
+    panel?.onMicTestEnded(ev.error);
+    return;
+  }
   if (ev.kind === "live_caption") {
     const caption = required("#voice-caption");
     if (voice.mode !== "call") {
@@ -841,6 +846,10 @@ function applyVoiceEvent(ev: VoiceEvent) {
   }
   const prev = voice;
   voice = ev.snapshot;
+  if (voice.mode !== "call" || voice.input_mode !== "push_to_talk") {
+    spacePttHeld = false;
+    callPointerPttId = null;
+  }
   if (voice.mode === "idle" && dictationSession && dictationSession.phase !== "starting") {
     clearDictationSession();
   }
@@ -1543,6 +1552,7 @@ async function selectDictationModeQuick(mode: DictationMode) {
 }
 
 async function startVoiceCallFlow() {
+  if (startingVoiceCall) return;
   const profile = currentProfile();
   if (!profile) {
     showSettings("connections");
@@ -1552,6 +1562,7 @@ async function startVoiceCallFlow() {
     showSettings("voice");
     return;
   }
+  startingVoiceCall = true;
   showPopup(null);
   const canvas = required<HTMLCanvasElement>("#voice-call-canvas");
   callVisualizer?.stop();
@@ -1559,10 +1570,23 @@ async function startVoiceCallFlow() {
   callVisualizer = viz;
   const channel = new Channel<ArrayBuffer>();
   channel.onmessage = (frame) => viz.pushFrame(frame);
-  voice = await invoke<VoiceSnapshot>("start_voice_call", { profileId: profile.id, onLevel: channel });
-  viz.start();
-  renderComposer();
-  required("#voice-mute-btn").focus();
+  try {
+    voice = await invoke<VoiceSnapshot>("start_voice_call", { profileId: profile.id, onLevel: channel });
+    if (voice.mode === "call") {
+      viz.start();
+      renderComposer();
+      required("#voice-mute-btn").focus();
+    } else {
+      viz.stop();
+      renderComposer();
+    }
+  } catch (error) {
+    viz.stop();
+    renderComposer();
+    throw error;
+  } finally {
+    startingVoiceCall = false;
+  }
 }
 
 async function toggleReadAloud(turnId: string) {
@@ -1739,7 +1763,15 @@ async function click(action: string, element: HTMLElement) {
     renderVoiceChrome();
   }
   if (action === "voice-input-mode" && (id === "hands_free" || id === "push_to_talk")) {
-    voice = await invoke<VoiceSnapshot>("set_call_input_mode", { mode: id as VoiceInputMode });
+    const nextMode = id as VoiceInputMode;
+    if (nextMode !== "push_to_talk") {
+      spacePttHeld = false;
+      callPointerPttId = null;
+    }
+    const caption = required("#voice-caption");
+    caption.hidden = true;
+    caption.textContent = "";
+    voice = await invoke<VoiceSnapshot>("set_call_input_mode", { mode: nextMode });
     renderVoiceChrome();
   }
   if (action === "voice-interrupt") {
@@ -2028,20 +2060,6 @@ async function importPastedImage(file?: File, quietIfEmpty = false) {
   }
 }
 
-document.addEventListener("keydown", (event) => {
-  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "v" || event.isComposing) return;
-  if (document.querySelector("dialog[open]") || isOtherEditable(event.target)) return;
-  const before = pasteEvents;
-  const text = question.value;
-  const inComposer = document.activeElement === question;
-  window.setTimeout(() => {
-    // WebKitGTK frequently omits the DOM paste event for image-only clipboards or non-input focus.
-    if (pasteEvents === before && question.value === text && !document.querySelector("dialog[open]")) {
-      void importPastedImage(undefined, !inComposer);
-    }
-  }, 70);
-});
-
 document.addEventListener("paste", (event) => {
   if (!event.isTrusted || document.querySelector("dialog[open]") || isOtherEditable(event.target)) return;
   pasteEvents += 1;
@@ -2072,7 +2090,8 @@ document.addEventListener("keydown", (event) => {
   if (openDialogs.length) {
     if (
       openDialogs.length === 1 && settingsDialog.open && !panel?.isRecordingShortcut()
-      && (event.metaKey || event.ctrlKey) && event.key === ","
+      && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey
+      && !event.repeat && event.key === ","
     ) {
       event.preventDefault();
       void panel?.requestClose();
@@ -2144,8 +2163,9 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "l") {
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "l") {
     event.preventDefault();
+    if (event.repeat) return;
     if (voice.mode === "call") {
       void task(async () => {
         voice = await invoke<VoiceSnapshot>("stop_voice_call");
@@ -2157,8 +2177,9 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "m" && voice.mode === "call") {
+  if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m" && voice.mode === "call") {
     event.preventDefault();
+    if (event.repeat) return;
     void task(async () => {
       voice = await invoke<VoiceSnapshot>("set_voice_mute", { muted: !voice.muted });
       renderVoiceChrome();
@@ -2177,16 +2198,19 @@ document.addEventListener("keydown", (event) => {
     }
     return;
   }
-  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "n") {
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
     event.preventDefault();
-    void task(() => newChat());
+    if (!event.repeat) void task(() => newChat());
+    return;
   }
-  if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ",") {
     event.preventDefault();
-    showSettings();
+    if (!event.repeat) showSettings();
+    return;
   }
-  if ((event.metaKey || event.ctrlKey) && event.key === "." && (session.active_id || voice.mode === "read_aloud" || voice.mode === "call")) {
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === "." && (session.active_id || voice.mode === "read_aloud" || voice.mode === "call")) {
     event.preventDefault();
+    if (event.repeat) return;
     if (voice.mode === "read_aloud") {
       void task(async () => {
         voice = await invoke<VoiceSnapshot>("stop_speech");
@@ -2203,6 +2227,7 @@ document.addEventListener("keydown", (event) => {
         question.focus();
       });
     }
+    return;
   }
   if (event.key === "Enter" && !event.shiftKey && event.target === question) {
     event.preventDefault();
@@ -2256,6 +2281,25 @@ document.addEventListener("keydown", (event) => {
       const next = event.key === "ArrowDown" ? current + 1 : current < 0 ? items.length - 1 : current - 1;
       (items[next] ?? required("#filter-skills")).focus();
     }
+  }
+  if (
+    !event.defaultPrevented
+    && !event.repeat
+    && (event.ctrlKey || event.metaKey)
+    && !event.shiftKey
+    && !event.altKey
+    && event.key.toLowerCase() === "v"
+    && !isOtherEditable(event.target)
+  ) {
+    const before = pasteEvents;
+    const text = question.value;
+    const inComposer = document.activeElement === question;
+    window.setTimeout(() => {
+      // WebKitGTK frequently omits the DOM paste event for image-only clipboards or non-input focus.
+      if (pasteEvents === before && question.value === text && !document.querySelector("dialog[open]")) {
+        void importPastedImage(undefined, !inComposer);
+      }
+    }, 70);
   }
 });
 

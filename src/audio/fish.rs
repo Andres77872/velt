@@ -25,6 +25,7 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 pub const FISH_API_BASE: &str = "https://api.fish.audio";
+pub const FISH_APIKEY_SELF_URL: &str = "https://api.fish.audio/apikey/self";
 pub const FISH_TTS_REST_URL: &str = "https://api.fish.audio/v1/tts";
 pub const FISH_ASR_REST_URL: &str = "https://api.fish.audio/v1/asr";
 pub const FISH_MODELS_URL: &str = "https://api.fish.audio/model";
@@ -34,6 +35,7 @@ pub const FISH_ASR_WS_URL: &str = "wss://api.fish.audio/v1/asr/realtime";
 pub const FISH_ASR_BATCH_MODEL: &str = "transcribe-2-pro";
 pub const FISH_ASR_REALTIME_MODEL: &str = "transcribe-stream-2";
 
+const MAX_KEY_CHECK_BYTES: usize = 64 * 1024;
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ASR_JSON_BYTES: usize = 512 * 1024;
 const MAX_TTS_STREAM_BYTES: usize = 64 * 1024 * 1024; // ~22 min @ 24kHz PCM16
@@ -90,19 +92,26 @@ fn build_tts_payload<'a>(settings: &'a AudioSettings, text: &'a str) -> TtsReque
     }
 }
 
-/// Lightweight API key check (`GET /model?page_size=1`).
+/// Authenticated API key check (`GET /apikey/self`).
+/// Works for both Classic and Scoped Fish Audio keys without requiring extra scopes.
 pub async fn test_key(client: &Client, key: &str) -> Result<()> {
+    let key = key.trim();
+    if key.is_empty() {
+        return Err(Error::message("error.fish_key_missing"));
+    }
     let auth = Zeroizing::new(format!("Bearer {key}"));
     let req = secret_header(
         client
-            .get(FISH_MODELS_URL)
-            .query(&[("page_size", "1")])
+            .get(FISH_APIKEY_SELF_URL)
             .header(header::ACCEPT, "application/json")
             .timeout(Duration::from_secs(12)),
         "authorization",
         &auth,
     )?;
-    let _ = read_json(send(req).await?, MAX_CATALOG_BYTES).await?;
+    let body = read_json(send(req).await?, MAX_KEY_CHECK_BYTES).await?;
+    if !body.is_object() {
+        return Err(Error::message("error.response_json"));
+    }
     Ok(())
 }
 
@@ -332,6 +341,8 @@ struct TtsServerEvent {
     audio: Option<ByteBuf>,
     #[serde(default)]
     message: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 pub fn encode_tts_start(settings: &AudioSettings) -> Result<Vec<u8>> {
@@ -368,7 +379,17 @@ pub fn decode_tts_server_frame(bytes: &[u8]) -> Result<TtsLiveFrame> {
         "audio" => Ok(TtsLiveFrame::Audio(
             parsed.audio.map(ByteBuf::into_vec).unwrap_or_default(),
         )),
-        "finish" => Ok(TtsLiveFrame::Finished),
+        "finish" => {
+            if parsed.reason.as_deref() == Some("error") {
+                Ok(TtsLiveFrame::Error(
+                    parsed
+                        .message
+                        .unwrap_or_else(|| "TTS finish error".to_owned()),
+                ))
+            } else {
+                Ok(TtsLiveFrame::Finished)
+            }
+        }
         "error" => Ok(TtsLiveFrame::Error(
             parsed.message.unwrap_or_else(|| "TTS error".to_owned()),
         )),
@@ -446,6 +467,7 @@ struct AsrAgentSpeakingMsg {
 #[derive(Debug, Clone)]
 pub enum AsrRealtimeEvent {
     SessionStarted,
+    Configured,
     SpeechStart,
     UserTurnTaken,
     Draft { text: String },
@@ -488,7 +510,7 @@ pub fn encode_asr_config(manual_ptt: bool) -> Result<Vec<u8>> {
         turn_detection: AsrTurnDetection {
             mode: if manual_ptt { "manual" } else { "auto" },
             eager: !manual_ptt,
-            silence_timeout_ms: 5000,
+            silence_timeout_ms: if manual_ptt { 60_000 } else { 5_000 },
         },
         results: AsrResultsConfig {
             drafts: true,
@@ -526,6 +548,7 @@ pub fn decode_asr_server_frame(bytes: &[u8]) -> Result<AsrRealtimeEvent> {
         rmp_serde::from_slice(bytes).map_err(|_| Error::message("error.stream_event"))?;
     Ok(match raw.kind.as_str() {
         "session_started" => AsrRealtimeEvent::SessionStarted,
+        "configured" => AsrRealtimeEvent::Configured,
         "speech_start" => AsrRealtimeEvent::SpeechStart,
         "user_turn_taken" => AsrRealtimeEvent::UserTurnTaken,
         "draft" => AsrRealtimeEvent::Draft {
@@ -665,8 +688,21 @@ mod tests {
         assert_eq!(decoded["audio"]["channels"], 1);
         assert_eq!(decoded["turn_detection"]["mode"], "auto");
         assert_eq!(decoded["turn_detection"]["eager"], true);
+        assert_eq!(decoded["turn_detection"]["silence_timeout_ms"], 5_000);
         assert_eq!(decoded["results"]["drafts"], true);
         assert_eq!(decoded["results"]["diarize"], false);
+
+        let manual_cfg = encode_asr_config(true).unwrap();
+        let manual_decoded: Value = rmp_serde::from_slice(&manual_cfg).unwrap();
+        assert_eq!(manual_decoded["turn_detection"]["mode"], "manual");
+        assert_eq!(manual_decoded["turn_detection"]["eager"], false);
+        assert_eq!(manual_decoded["turn_detection"]["silence_timeout_ms"], 60_000);
+
+        let configured_bin = rmp_serde::to_vec_named(&json!({"type": "configured"})).unwrap();
+        assert!(matches!(
+            decode_asr_server_frame(&configured_bin).unwrap(),
+            AsrRealtimeEvent::Configured
+        ));
 
         let committed_bin = rmp_serde::to_vec_named(&json!({
             "type": "committed",
@@ -682,6 +718,62 @@ mod tests {
             }
             other => panic!("unexpected event: {other:?}"),
         }
+    }
+
+    #[tokio::test]
+    async fn test_key_uses_apikey_self_with_sensitive_bearer_and_accepts_200() {
+        use crate::{audio::audio_http_client, provider::mock_http};
+
+        let client = audio_http_client().unwrap();
+        mock_http::install_with_status(&[(
+            FISH_APIKEY_SELF_URL,
+            200,
+            r#"{"key_type":"classic","effective_scopes":["tts:write","stt:write"]}"#,
+        )]);
+        test_key(&client, "  sk-fish-valid  ").await.unwrap();
+        let reqs = mock_http::take_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].method(), reqwest::Method::GET);
+        assert_eq!(reqs[0].url().as_str(), FISH_APIKEY_SELF_URL);
+        let auth = reqs[0].headers().get(header::AUTHORIZATION).unwrap();
+        assert!(auth.is_sensitive());
+        assert_eq!(auth.to_str().unwrap(), "Bearer sk-fish-valid");
+    }
+
+    #[tokio::test]
+    async fn test_key_rejects_401_and_403_with_http_auth_error() {
+        use crate::{audio::audio_http_client, provider::mock_http};
+
+        let client = audio_http_client().unwrap();
+        for status in [401u16, 403u16] {
+            mock_http::install_with_status(&[(
+                FISH_APIKEY_SELF_URL,
+                status,
+                r#"{"status":401,"message":"Invalid Token"}"#,
+            )]);
+            let err = test_key(&client, "invalid-key").await.unwrap_err();
+            let _ = mock_http::take_requests();
+            assert_eq!(err.0.key, "error.http_auth");
+            let msg_json = serde_json::to_value(&err.0).unwrap();
+            assert_eq!(msg_json["args"]["status"], status.to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_key_rejects_non_object_json_and_empty_key() {
+        use crate::{audio::audio_http_client, provider::mock_http};
+
+        let client = audio_http_client().unwrap();
+
+        mock_http::install_with_status(&[]);
+        let empty_err = test_key(&client, "   ").await.unwrap_err();
+        assert_eq!(empty_err.0.key, "error.fish_key_missing");
+        assert!(mock_http::take_requests().is_empty());
+
+        mock_http::install_with_status(&[(FISH_APIKEY_SELF_URL, 200, r#""not-an-object""#)]);
+        let bad_json_err = test_key(&client, "sk-fish-weird").await.unwrap_err();
+        let _ = mock_http::take_requests();
+        assert_eq!(bad_json_err.0.key, "error.response_json");
     }
 
     #[test]
@@ -716,5 +808,39 @@ mod tests {
         assert_eq!(page.items[0].title, "ElenaPro");
         assert_eq!(page.items[0].languages, vec!["es", "en"]);
         assert!(page.items[0].licensed);
+    }
+
+    #[test]
+    fn decode_tts_server_frame_maps_finish_reason_error_to_error() {
+        let ok_stop =
+            rmp_serde::to_vec_named(&json!({"event": "finish", "reason": "stop"})).unwrap();
+        assert!(matches!(
+            decode_tts_server_frame(&ok_stop).unwrap(),
+            TtsLiveFrame::Finished
+        ));
+
+        let ok_bare = rmp_serde::to_vec_named(&json!({"event": "finish"})).unwrap();
+        assert!(matches!(
+            decode_tts_server_frame(&ok_bare).unwrap(),
+            TtsLiveFrame::Finished
+        ));
+
+        let err_with_msg = rmp_serde::to_vec_named(&json!({
+            "event": "finish",
+            "reason": "error",
+            "message": "quota exceeded"
+        }))
+        .unwrap();
+        match decode_tts_server_frame(&err_with_msg).unwrap() {
+            TtsLiveFrame::Error(msg) => assert_eq!(msg, "quota exceeded"),
+            _ => panic!("expected TtsLiveFrame::Error for finish reason=error"),
+        }
+
+        let err_no_msg =
+            rmp_serde::to_vec_named(&json!({"event": "finish", "reason": "error"})).unwrap();
+        assert!(matches!(
+            decode_tts_server_frame(&err_no_msg).unwrap(),
+            TtsLiveFrame::Error(_)
+        ));
     }
 }

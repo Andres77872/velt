@@ -331,6 +331,9 @@ pub enum VoiceEvent {
     DictationCancelled {
         reason: Option<Message>,
     },
+    MicTestEnded {
+        error: Option<Message>,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -424,5 +427,19 @@ mod tests {
             ..AudioSettings::default()
         };
         assert_eq!(s.normalize().unwrap_err().0.key, "error.voice_id_invalid");
+    }
+
+    #[test]
+    fn voice_event_mic_test_ended_serializes_tagged_snake_case() {
+        let clean = serde_json::to_value(VoiceEvent::MicTestEnded { error: None }).unwrap();
+        assert_eq!(clean["kind"], "mic_test_ended");
+        assert!(clean["error"].is_null());
+
+        let failed = serde_json::to_value(VoiceEvent::MicTestEnded {
+            error: Some(Message::new("error.audio_device")),
+        })
+        .unwrap();
+        assert_eq!(failed["kind"], "mic_test_ended");
+        assert_eq!(failed["error"]["key"], "error.audio_device");
     }
 }
