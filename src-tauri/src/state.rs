@@ -1,0 +1,29 @@
+use crate::{audio::AudioService, desktop::ShortcutStatus, updater::UpdaterService};
+use serde::Serialize;
+use std::sync::Arc;
+use velt_core::{
+    Error, Result, audio::VoiceSnapshot, config::SettingsView, session::{Assistant, Snapshot},
+    skills::SkillSummary, update::UpdateSnapshot,
+};
+
+pub(crate) type Managed = Arc<Assistant>;
+pub(crate) type ManagedUpdater = Arc<UpdaterService>;
+pub(crate) type ManagedAudio = Arc<AudioService>;
+
+#[derive(Serialize)]
+pub(crate) struct Bootstrap {
+    pub(crate) session: Snapshot,
+    pub(crate) settings: SettingsView,
+    pub(crate) skills: Vec<SkillSummary>,
+    pub(crate) shortcut: ShortcutStatus,
+    pub(crate) update: UpdateSnapshot,
+    pub(crate) voice: VoiceSnapshot,
+}
+
+pub(crate) async fn worker<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(operation)
+        .await
+        .map_err(|_| Error::message("error.worker"))?
+}

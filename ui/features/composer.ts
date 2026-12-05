@@ -1,0 +1,295 @@
+import { ipc } from "../ipc/commands";
+import {
+  confirmAction, dictationModeIcon, dictationModeLabel, displayShortcut, escape, icon, primaryShortcut, required,
+} from "../lib/dom";
+import { localizeMarkup, messageText, setLanguage, t } from "../lib/i18n";
+import { announce, resetAnnouncement, setStatus, task } from "../shell/status";
+import { renderUpdateChrome } from "../shell/updates";
+import { appState, currentProfile, dictationHintText, isInlinePttActive } from "../state/store";
+import { searchRoute } from "../types";
+import type { Session, Settings, Skill } from "../types";
+import type { AppContext } from "./context";
+
+export function createComposer(ctx: AppContext) {
+  let draftTimer = 0;
+  let attachmentMarkup = "";
+
+  function updateDynamicHints() {
+    required("#new-chat-button").title = t("app.new_chat_hint", { shortcut: primaryShortcut("N") });
+    required("#stop").title = t("app.stop_hint", { shortcut: primaryShortcut(".") });
+    const dictateBtn = required("#dictate-button");
+    const hint = dictationHintText();
+    dictateBtn.title = hint;
+    dictateBtn.setAttribute("aria-label", hint);
+    dictateBtn.dataset.dictationMode = appState.settings.audio.dictation_mode;
+    required("#voice-call-button").title = t("voice.call_hint", { shortcut: primaryShortcut("Shift+L") });
+    renderUpdateChrome();
+  }
+
+  function renderShortcut() {
+    const display = required("#shortcut");
+    display.textContent = appState.shortcut.effective ? displayShortcut(appState.shortcut.effective) : t("app.open_launcher");
+    display.classList.toggle("shortcut-bound", Boolean(appState.shortcut.effective));
+    display.title = messageText(appState.shortcut.detail);
+  }
+
+  function updateNewChatButton() {
+    const hasContent = Boolean(
+      appState.session.turns.length
+      || ctx.dom.question.value.trim()
+      || appState.session.attachments.length
+      || appState.chosenSkill,
+    );
+    required<HTMLButtonElement>("#new-chat-button").disabled = !hasContent;
+  }
+
+  function updateSend() {
+    const active = Boolean(appState.session.active_id);
+    const profile = currentProfile();
+    const hasDraftOrFiles = Boolean(ctx.dom.question.value.trim() || appState.session.attachments.length);
+    const hasFishKey = appState.settings.fish_audio_key_state !== "missing";
+    const isInlinePtt = isInlinePttActive();
+    const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles
+      && (appState.voice.mode === "idle" || isInlinePtt);
+    const sendButton = required<HTMLButtonElement>("#send");
+    const callButton = required<HTMLButtonElement>("#voice-call-button");
+    sendButton.hidden = active || showVoiceCall;
+    callButton.hidden = !showVoiceCall;
+    callButton.disabled = appState.pending || appState.importingImage || isInlinePtt;
+    sendButton.disabled = appState.pending || appState.importingImage || !hasDraftOrFiles || isInlinePtt;
+  }
+
+  function renderComposer() {
+    const { session, settings, voice, pending, importingImage, chosenSkill, referenceNames, dictationSession } = appState;
+    const active = Boolean(session.active_id);
+    const profile = currentProfile();
+    const hasFishKey = settings.fish_audio_key_state !== "missing";
+    const sendButton = required<HTMLButtonElement>("#send");
+    const dictateButton = required<HTMLButtonElement>("#dictate-button");
+    const sendLabel = required("#send-label");
+
+    dictateButton.hidden = active;
+    dictateButton.disabled = pending || importingImage || voice.mode === "call" || voice.phase === "transcribing";
+    dictateButton.dataset.dictationMode = settings.audio.dictation_mode;
+    required("#stop").hidden = !active;
+    sendLabel.textContent = t(profile ? "app.send_short" : "app.connect_short");
+    sendButton.setAttribute("aria-label", t(profile ? "app.send" : "app.connect"));
+    required<HTMLButtonElement>("#attach-button").disabled = pending || importingImage;
+    required<HTMLButtonElement>("#skill-button").disabled = pending;
+    ctx.dom.question.placeholder = t(session.turns.length ? "app.follow_up" : "app.ask");
+    updateSend();
+    updateNewChatButton();
+
+    const modeWrap = required("#dictation-mode-wrap");
+    modeWrap.hidden = !hasFishKey;
+    if (hasFishKey) {
+      const mode = settings.audio.dictation_mode;
+      const modeBtn = required<HTMLButtonElement>("#dictation-mode-button");
+      modeBtn.disabled = voice.mode !== "idle" || Boolean(dictationSession);
+      required("#dictation-mode-icon").innerHTML = icon(dictationModeIcon(mode));
+      required("#dictation-mode-label").textContent = dictationModeLabel(mode);
+      modeBtn.title = dictationHintText();
+    }
+
+    const files = required("#attachments");
+    const dockFiles = required("#voice-dock-attachments");
+    const hasImage = session.attachments.some((file) => file.kind === "image");
+    const chips = session.attachments.map((file) => file.preview ? `
+      <div class="attachment">
+        <button class="attachment-preview" type="button" data-action="preview-attachment" data-id="${escape(file.id)}" aria-label="${escape(t("app.preview_attachment", { name: file.name }))}">
+          <img src="${escape(file.preview)}" alt=""><span>${escape(file.name)}</span>
+        </button>
+        <button class="mini" type="button" data-action="remove-attachment" data-id="${escape(file.id)}" aria-label="${escape(t("app.attachment_remove", { name: file.name }))}">${icon("x")}</button>
+      </div>` : `
+      <div class="attachment">
+        ${icon("file-text")}
+        <span>${escape(file.name)}</span>
+        <button class="mini" type="button" data-action="remove-attachment" data-id="${escape(file.id)}" aria-label="${escape(t("app.attachment_remove", { name: file.name }))}">${icon("x")}</button>
+      </div>`).join("");
+    const markup = chips + (chosenSkill ? `<div class="attachment skill-chip">${icon("book-open")}
+      <span>${escape(chosenSkill.name)}${referenceNames.length ? ` · ${t(referenceNames.length === 1 ? "app.ref_count_one" : "app.ref_count_many", { count: referenceNames.length })}` : ""}</span>
+      <button class="mini" type="button" data-action="clear-skill" aria-label="${escape(t("app.skill_remove"))}">${icon("x")}</button></div>` : "");
+    if (markup !== attachmentMarkup) {
+      files.innerHTML = markup;
+      dockFiles.innerHTML = markup;
+      attachmentMarkup = markup;
+    }
+    const hasAttachments = Boolean(session.attachments.length || chosenSkill);
+    files.hidden = !hasAttachments;
+    dockFiles.hidden = !hasAttachments;
+
+    const route = profile && searchRoute(profile, hasImage, settings.search_key_states);
+    const available = route?.state === "hosted" || route?.state === "ready";
+    const searchStatus = required("#search-availability");
+    searchStatus.hidden = !available;
+    searchStatus.title = available ? t("app.search_available_help", { provider: route.name }) : "";
+    required("#search-availability-label").textContent = available ? t("app.search_available", { provider: route.name }) : "";
+    required("#profile-picker").hidden = !settings.profiles.length;
+
+    const modelSelect = required<HTMLSelectElement>("#profile");
+    const items = settings.profiles;
+    if (modelSelect.options.length !== items.length || [...modelSelect.options].some((option, index) =>
+      option.value !== items[index].id || option.text !== items[index].name)) {
+      modelSelect.replaceChildren(...items.map((item) => new Option(item.name, item.id)));
+    }
+    modelSelect.value = profile?.id ?? "";
+    modelSelect.disabled = active;
+    modelSelect.title = profile ? `${profile.name} · ${profile.model}` : "";
+    required("#context-notice").hidden = !session.context_trimmed;
+    renderShortcut();
+    ctx.renderVoiceChrome();
+  }
+
+  function sizeQuestion() {
+    ctx.dom.question.style.height = "auto";
+    ctx.dom.question.style.height = `${ctx.dom.question.scrollHeight}px`;
+  }
+
+  function clearDraftTimer() {
+    window.clearTimeout(draftTimer);
+  }
+
+  function saveDraftSoon() {
+    window.clearTimeout(draftTimer);
+    draftTimer = window.setTimeout(() => {
+      void ipc.draft(ctx.dom.question.value).catch(() => {});
+    }, 120);
+  }
+
+  function setSkills(values: Skill[]) {
+    appState.skills = values;
+    if (appState.chosenSkill) {
+      const updated = appState.skills.find((entry) => entry.name === appState.chosenSkill?.name && entry.enabled);
+      if (!updated) {
+        appState.chosenSkill = undefined;
+        appState.referenceNames = [];
+      } else {
+        appState.chosenSkill = updated;
+        appState.referenceNames = appState.referenceNames.filter((name) => updated.references.includes(name));
+      }
+    }
+    renderComposer();
+    if (appState.popup === "skills") ctx.renderSkillOptions();
+  }
+
+  function setSettings(value: Settings) {
+    const changedLanguage = appState.settings.language !== value.language;
+    appState.settings = value;
+    if (changedLanguage) {
+      setLanguage(appState.settings.language);
+      localizeMarkup(ctx.dom.root);
+      setStatus();
+      resetAnnouncement();
+    }
+    updateDynamicHints();
+    renderComposer();
+    if (appState.popup === "dictation-mode") ctx.renderDictationModeOptions();
+    if (changedLanguage || !appState.session.turns.length) ctx.renderFeed(ctx.isFollowing(), changedLanguage);
+  }
+
+  function setSession(next: Session, restoreDraft = false) {
+    if (next.sequence < appState.session.sequence) return;
+    const previous = appState.session.turns.at(-1);
+    appState.session = next;
+    if (restoreDraft) {
+      ctx.dom.question.value = appState.session.draft;
+      sizeQuestion();
+    }
+    const last = appState.session.turns.at(-1);
+    if (last?.state === "complete" && (previous?.id !== last.id || previous.state !== "complete")) {
+      announce(t("app.reply_ready"));
+    } else {
+      announce(last?.status ? messageText(last.status) : "");
+    }
+    ctx.renderFeed();
+    renderComposer();
+  }
+
+  async function submit() {
+    if (appState.pending || appState.importingImage || appState.session.active_id) return;
+    if (!ctx.dom.question.value.trim() && !appState.session.attachments.length) {
+      ctx.dom.question.focus();
+      return;
+    }
+    const profile = currentProfile();
+    if (!profile) {
+      ctx.showSettings("connections");
+      return;
+    }
+    const sentQuestion = ctx.dom.question.value;
+    const sentSkill = appState.chosenSkill;
+    appState.pending = true;
+    renderComposer();
+    ctx.showPopup(null);
+    clearDraftTimer();
+    await task(async () => {
+      const snapshot = await ipc.ask({
+        profile_id: profile.id,
+        question: sentQuestion,
+        skill: appState.chosenSkill?.name ?? null,
+        references: appState.referenceNames,
+      });
+      if (ctx.dom.question.value === sentQuestion) ctx.dom.question.value = "";
+      else saveDraftSoon();
+      if (appState.chosenSkill === sentSkill) {
+        appState.chosenSkill = undefined;
+        appState.referenceNames = [];
+      }
+      sizeQuestion();
+      setSession(snapshot);
+      ctx.revealLatest();
+    });
+    appState.pending = false;
+    renderComposer();
+    if (document.activeElement === document.body || document.activeElement === required("#send")) {
+      ctx.dom.question.focus();
+    }
+  }
+
+  async function newChat(confirmed = false) {
+    const hasTurns = appState.session.turns.length > 0;
+    const hasDraft = Boolean(ctx.dom.question.value.trim() || appState.session.attachments.length || appState.chosenSkill);
+    if (!hasTurns && !hasDraft) return;
+    if (!confirmed) {
+      const detail = hasTurns ? t("app.change_chat_detail") : t("app.clear_draft_detail");
+      const accepted = await confirmAction(t("app.new_chat_title"), detail, t("app.new_chat"));
+      if (!accepted) return;
+    }
+    clearDraftTimer();
+    appState.chosenSkill = undefined;
+    appState.referenceNames = [];
+    ctx.showPopup(null);
+    setSession(await ipc.newChat(), true);
+    ctx.dom.question.focus();
+  }
+
+  function bind() {
+    ctx.dom.composer.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void submit();
+    });
+    ctx.dom.question.addEventListener("input", () => {
+      sizeQuestion();
+      updateSend();
+      updateNewChatButton();
+      saveDraftSoon();
+    });
+  }
+
+  return {
+    updateDynamicHints,
+    renderShortcut,
+    updateNewChatButton,
+    updateSend,
+    renderComposer,
+    sizeQuestion,
+    clearDraftTimer,
+    saveDraftSoon,
+    setSkills,
+    setSettings,
+    setSession,
+    submit,
+    newChat,
+    bind,
+  };
+}

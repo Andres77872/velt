@@ -1,0 +1,349 @@
+import { ipc } from "../../ipc/commands";
+import { captureShortcut, displayShortcut, escape, formatBytes, icon, isMac, required } from "../../lib/dom";
+import { messageText, t } from "../../lib/i18n";
+import type { Language, TextKey } from "../../lib/i18n";
+import { renderSanitizedNotes } from "../../lib/markdown";
+import { appState } from "../../state/store";
+import type { AvailableUpdate, InstallKind } from "../../types";
+import { discardEdits } from "../context";
+import type { SettingsContext } from "../context";
+
+const installKindKeys: Record<InstallKind, TextKey> = {
+  linux_app_image: "update.install_appimage",
+  linux_deb: "update.install_deb",
+  linux_quick_install: "update.install_quick",
+  linux_portable: "update.install_portable",
+  mac_os_app: "update.install_macos",
+  development: "update.install_dev",
+  other: "update.install_other",
+};
+
+export class GeneralTab {
+  private recordingShortcut = false;
+
+  constructor(private ctx: SettingsContext) {}
+
+  isRecordingShortcut(): boolean {
+    return this.recordingShortcut;
+  }
+
+  stopRecordingShortcut(restoreFocus: boolean) {
+    if (!this.recordingShortcut) return;
+    this.recordingShortcut = false;
+    const button = this.ctx.content.querySelector<HTMLButtonElement>('[data-settings="record-shortcut"]');
+    if (button) {
+      button.setAttribute("aria-pressed", "false");
+      button.innerHTML = `${icon("keyboard")}<span>${escape(t("general.shortcut_record"))}</span>`;
+      if (restoreFocus) button.focus();
+    }
+  }
+
+  private shortcutText(): string {
+    const detail = messageText(appState.shortcut.detail);
+    return appState.shortcut.effective ? `${displayShortcut(appState.shortcut.effective)} · ${detail}` : detail;
+  }
+
+  updateShortcutDisplay() {
+    if (this.ctx.dialog.open && this.ctx.getTab() === "general") {
+      const status = this.ctx.content.querySelector("#current-shortcut");
+      if (status) status.textContent = this.shortcutText();
+    }
+  }
+
+  render(shortcut = appState.shortcut.requested) {
+    const placeholder = isMac() ? "Control+Option+Space" : "Ctrl+Alt+Space";
+    this.ctx.content.innerHTML = `
+      <div class="stack general-settings">
+        <section class="stack compact">
+          <h2>${escape(t("general.interface"))}</h2>
+          <label>${escape(t("general.language"))}
+            <select id="interface-language">
+              <option value="en" lang="en">${escape(t("language.english"))}</option>
+              <option value="es" lang="es">${escape(t("language.spanish"))}</option>
+            </select>
+          </label>
+        </section>
+        <form data-form="shortcut" class="stack general-section">
+          <h2>${escape(t("general.shortcut"))}</h2>
+          <div class="shortcut-field">
+            <label>${escape(t("general.shortcut"))}
+              <input name="shortcut" required value="${escape(appState.shortcut.requested)}" placeholder="${placeholder}">
+            </label>
+            <button type="button" class="secondary" data-settings="record-shortcut" aria-pressed="false">${icon("keyboard")}<span>${escape(t("general.shortcut_record"))}</span></button>
+          </div>
+          <p id="current-shortcut" class="muted" role="status">${escape(this.shortcutText())}</p>
+          <div class="form-actions"><button class="primary" type="submit">${escape(t("general.shortcut_save"))}</button></div>
+        </form>
+        <section id="updates-section" class="stack compact general-section"></section>
+        <section class="stack compact general-section general-danger">
+          <h2>${escape(t("general.application"))}</h2>
+          <p class="muted">${escape(t("general.quit_detail"))}</p>
+          <div class="form-actions"><button class="quiet danger" type="button" data-settings="quit">${escape(t("native.quit"))}</button></div>
+        </section>
+      </div>`;
+    required<HTMLSelectElement>("#interface-language", this.ctx.content).value = appState.settings.language;
+    required<HTMLInputElement>('[name="shortcut"]', this.ctx.content).value = shortcut;
+    this.renderUpdatesSection();
+  }
+
+  renderUpdatesSection() {
+    const section = this.ctx.content.querySelector<HTMLElement>("#updates-section");
+    if (!section) return;
+    const focusedAction = document.activeElement instanceof HTMLElement && section.contains(document.activeElement)
+      ? (document.activeElement.dataset.settings ?? document.activeElement.id)
+      : null;
+    const notesWasOpen = Boolean(section.querySelector<HTMLDetailsElement>(".release-notes")?.open);
+    const snap = appState.updateSnapshot;
+    const installLabel = t(installKindKeys[snap.install_kind]);
+    const meta = t("update.version_meta", { version: snap.current_version, install: installLabel });
+    const reason = snap.capability_reason ? `<p class="muted">${escape(messageText(snap.capability_reason))}</p>` : "";
+    const autoCheckControl = snap.capability !== "dev_disabled"
+      ? `<label class="check"><input type="checkbox" id="auto-update-check" ${appState.settings.updates.auto_check ? "checked" : ""}> ${escape(t("update.auto_check"))}</label>`
+      : "";
+
+    let statusHtml = "";
+    let progressHtml = "";
+    let notesUpdate: AvailableUpdate | null = null;
+    let actionsHtml = "";
+
+    const renderManualActions = (update: AvailableUpdate, primaryDownload: boolean) => {
+      const downloadClass = primaryDownload ? "primary" : "quiet";
+      const copyCmd = update.manual_command
+        ? `<button type="button" class="quiet" data-settings="update-copy-cmd">${icon("copy")}<span>${escape(t("update.copy_command"))}</span></button>`
+        : "";
+      return `<button type="button" class="${downloadClass}" data-settings="update-open-release">${icon("external-link")}<span>${escape(t("update.download_github", { version: update.version }))}</span></button>${copyCmd}`;
+    };
+
+    const st = snap.state;
+    if (st.status === "idle") {
+      actionsHtml = snap.capability === "dev_disabled"
+        ? ""
+        : `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
+    } else if (st.status === "checking") {
+      statusHtml = `<p class="muted" role="status">${escape(t("update.checking"))}</p>`;
+      actionsHtml = `<button type="button" class="secondary" data-settings="update-check" disabled aria-busy="true">${icon("refresh-cw")}<span>${escape(t("update.checking"))}</span></button>`;
+    } else if (st.status === "up_to_date") {
+      statusHtml = `<p class="muted" role="status">${escape(t("update.up_to_date"))}</p>`;
+      actionsHtml = `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
+    } else if (st.status === "available") {
+      notesUpdate = st.update;
+      const canSelf = snap.capability === "self_update";
+      statusHtml = `<p class="muted" role="status">${escape(t(canSelf ? "update.available_detail" : "update.available_notify", { version: st.update.version }))}</p>`;
+      const skipBtn = st.update.skipped
+        ? ""
+        : `<button type="button" class="quiet" data-settings="update-skip" data-id="${escape(st.update.version)}">${escape(t("update.skip", { version: st.update.version }))}</button>`;
+      if (canSelf) {
+        actionsHtml = `<button type="button" class="primary" data-settings="update-install">${icon("download")}<span>${escape(t("update.install"))}</span></button>${renderManualActions(st.update, false)}${skipBtn}`;
+      } else {
+        actionsHtml = `${renderManualActions(st.update, true)}${skipBtn}`;
+      }
+    } else if (st.status === "downloading") {
+      notesUpdate = st.update;
+      const total = st.total_bytes ?? null;
+      if (total && total > 0) {
+        const pct = Math.min(100, Math.round((st.downloaded_bytes / total) * 100));
+        statusHtml = `<p class="muted" role="status">${escape(t("update.downloading", { version: st.update.version, percent: pct }))} (${escape(formatBytes(st.downloaded_bytes))} / ${escape(formatBytes(total))})</p>`;
+        progressHtml = `<progress class="update-progress" max="100" value="${pct}"></progress>`;
+      } else {
+        statusHtml = `<p class="muted" role="status">${escape(t("update.downloading_bytes", { version: st.update.version, downloaded: formatBytes(st.downloaded_bytes) }))}</p>`;
+        progressHtml = `<progress class="update-progress"></progress>`;
+      }
+      actionsHtml = `<button type="button" class="quiet" data-settings="update-cancel">${escape(t("app.cancel"))}</button>`;
+    } else if (st.status === "installing") {
+      notesUpdate = st.update;
+      statusHtml = `<p class="muted" role="status">${escape(t("update.installing", { version: st.update.version }))}</p>`;
+      progressHtml = `<progress class="update-progress"></progress>`;
+    } else if (st.status === "ready_to_restart") {
+      notesUpdate = st.update;
+      statusHtml = `<p class="muted" role="status">${escape(t("update.ready_detail", { version: st.update.version }))}</p>`;
+      actionsHtml = `<button type="button" class="primary" data-settings="update-restart" data-id="${escape(st.update.version)}">${escape(t("update.restart"))}</button>
+        <button type="button" class="quiet" data-settings="close">${escape(t("update.later"))}</button>`;
+    } else if (st.status === "error") {
+      statusHtml = `<p class="muted error" role="alert">${escape(messageText(st.message))}</p>`;
+      const checkBtn = snap.capability === "dev_disabled"
+        ? ""
+        : `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
+      if (st.fallback_update) {
+        notesUpdate = st.fallback_update;
+        actionsHtml = `${checkBtn}${renderManualActions(st.fallback_update, false)}`;
+      } else {
+        actionsHtml = checkBtn;
+      }
+    }
+
+    const notesMarkup = notesUpdate && notesUpdate.notes.trim()
+      ? `<details class="release-notes"${notesWasOpen ? " open" : ""}>
+          <summary>${escape(t("update.release_notes", { version: notesUpdate.version }))}</summary>
+          <div class="release-notes-body answer">${renderSanitizedNotes(notesUpdate.notes)}</div>
+        </details>`
+      : "";
+
+    section.innerHTML = `
+      <h2>${escape(t("update.section"))}</h2>
+      <p class="muted">${escape(meta)}</p>
+      ${autoCheckControl}
+      ${reason}
+      ${statusHtml}
+      ${progressHtml}
+      ${notesMarkup}
+      ${actionsHtml ? `<div class="form-actions">${actionsHtml}</div>` : ""}`;
+
+    if (focusedAction) {
+      const restore = section.querySelector<HTMLElement>(`[data-settings="${CSS.escape(focusedAction)}"]`)
+        ?? section.querySelector<HTMLElement>(`#${CSS.escape(focusedAction)}`);
+      if (restore && !(restore instanceof HTMLButtonElement && restore.disabled)) {
+        restore.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  private async changeAutoUpdate(input: HTMLInputElement) {
+    const enabled = input.checked;
+    await this.ctx.runScoped("auto-update", null, async (isCurrent) => {
+      const value = await ipc.setAutoUpdateCheck(enabled);
+      this.ctx.replaceSettings(value);
+      if (isCurrent()) this.ctx.setStatus(t("update.auto_check_saved"));
+    });
+    if (input.isConnected) input.checked = appState.settings.updates.auto_check;
+  }
+
+  private async changeLanguage(input: HTMLSelectElement) {
+    const language = input.value as Language;
+    await this.ctx.runScoped("language", null, async (isCurrent) => {
+      const value = await ipc.setLanguage(language);
+      const shortcut = this.ctx.content.querySelector<HTMLInputElement>('[name="shortcut"]')?.value;
+      const restoreFocus = document.activeElement === input;
+      this.ctx.replaceSettings(value);
+      if (!isCurrent()) return;
+      if (this.ctx.getTab() === "general") {
+        this.render(shortcut);
+        if (restoreFocus) required("#interface-language", this.ctx.content).focus();
+      } else this.ctx.render();
+      this.ctx.setStatus(t("general.language_saved"));
+    });
+    if (input.isConnected) input.value = appState.settings.language;
+  }
+
+  onChange(target: EventTarget | null): boolean {
+    if (target instanceof HTMLInputElement && target.id === "auto-update-check") {
+      void this.changeAutoUpdate(target);
+      return true;
+    }
+    if (target instanceof HTMLSelectElement && target.id === "interface-language") {
+      void this.changeLanguage(target);
+      return true;
+    }
+    return false;
+  }
+
+  onKeydown(event: KeyboardEvent): boolean {
+    if (!this.recordingShortcut) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape" && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey) {
+      this.stopRecordingShortcut(true);
+      this.ctx.setStatus();
+      return true;
+    }
+    const captured = captureShortcut(event);
+    if (captured.modifiersOnly) return true;
+    if (captured.needsModifier) {
+      this.ctx.setStatus(t("general.shortcut_need_modifier"), true);
+      return true;
+    }
+    if (captured.chord) {
+      const input = this.ctx.content.querySelector<HTMLInputElement>('[name="shortcut"]');
+      if (input) input.value = captured.chord;
+      this.stopRecordingShortcut(false);
+      this.ctx.setStatus();
+      this.ctx.content.querySelector<HTMLButtonElement>('[data-form="shortcut"] [type="submit"]')?.focus();
+    }
+    return true;
+  }
+
+  async onButton(action: string, id: string, button: HTMLButtonElement): Promise<boolean> {
+    if (action === "record-shortcut") {
+      if (this.recordingShortcut) {
+        this.stopRecordingShortcut(true);
+        this.ctx.setStatus();
+      } else {
+        this.recordingShortcut = true;
+        this.ctx.setStatus();
+        button.setAttribute("aria-pressed", "true");
+        button.innerHTML = `${icon("keyboard")}<span>${escape(t("general.shortcut_listening"))}</span>`;
+        button.focus();
+      }
+      return true;
+    }
+    if (action === "update-check") {
+      await this.ctx.runScoped("update-check", button, async (isCurrent) => {
+        const snapshot = await ipc.checkForUpdates();
+        this.ctx.notifyUpdateState(snapshot);
+        if (isCurrent() && this.ctx.getTab() === "general") this.renderUpdatesSection();
+      }, true);
+      return true;
+    }
+    if (action === "update-install") {
+      await this.ctx.runScoped("update-install", button, async (isCurrent) => {
+        const snapshot = await ipc.installUpdate();
+        this.ctx.notifyUpdateState(snapshot);
+        if (isCurrent() && this.ctx.getTab() === "general") this.renderUpdatesSection();
+      });
+      return true;
+    }
+    if (action === "update-cancel") {
+      const snapshot = await ipc.cancelUpdateDownload();
+      this.ctx.notifyUpdateState(snapshot);
+      if (this.ctx.getTab() === "general") this.renderUpdatesSection();
+      return true;
+    }
+    if (action === "update-restart" && id) {
+      await this.ctx.requestRestart(id);
+      return true;
+    }
+    if (action === "update-skip" && id) {
+      await this.ctx.runScoped("update-skip", button, async (isCurrent) => {
+        const value = await ipc.skipUpdateVersion(id);
+        this.ctx.replaceSettings(value);
+        if (isCurrent()) this.ctx.setStatus(t("update.skipped", { version: id }));
+      });
+      return true;
+    }
+    if (action === "update-open-release") {
+      await this.ctx.runScoped("update-open", button, async () => {
+        await ipc.openReleasePage();
+      });
+      return true;
+    }
+    if (action === "update-copy-cmd") {
+      const st = appState.updateSnapshot.state;
+      const cmd = (st.status === "available" || st.status === "downloading" || st.status === "installing" || st.status === "ready_to_restart")
+        ? st.update.manual_command
+        : st.status === "error"
+          ? st.fallback_update?.manual_command
+          : null;
+      if (cmd) {
+        await this.ctx.runScoped("update-copy", button, async (isCurrent) => {
+          await ipc.copyText(cmd);
+          if (isCurrent()) this.ctx.setStatus(t("update.copied_command"));
+        });
+      }
+      return true;
+    }
+    if (action === "quit") {
+      await this.ctx.runScoped("quit", button, async () => {
+        if (!this.ctx.hasCurrentEdits() || await discardEdits()) await ipc.quit();
+      });
+      return true;
+    }
+    return false;
+  }
+
+  async onSubmitShortcut(form: HTMLFormElement, data: FormData, isCurrent: () => boolean) {
+    const shortcut = String(data.get("shortcut") ?? "").trim();
+    await ipc.setShortcut(shortcut);
+    if (!isCurrent() || !form.isConnected) return;
+    required<HTMLInputElement>('[name="shortcut"]', form).defaultValue = shortcut;
+    this.ctx.setStatus(t("general.shortcut_saved"));
+  }
+}

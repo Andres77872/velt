@@ -1,0 +1,154 @@
+mod audio;
+mod audio_io;
+mod commands;
+mod desktop;
+mod state;
+mod tray;
+mod updater;
+mod vault;
+
+use audio::AudioService;
+use desktop::Desktop;
+use state::ManagedAudio;
+use std::{path::PathBuf, sync::Arc};
+use tauri::{Emitter, Manager, WindowEvent};
+use updater::UpdaterService;
+use vault::NativeVault;
+use velt_core::{config::Config, session::Assistant, skills::Skills};
+
+fn activation_token(args: &[String]) -> Option<String> {
+    args.iter()
+        .find_map(|arg| arg.strip_prefix("--activation-token="))
+        .filter(|token| token.len() < 1024)
+        .map(str::to_owned)
+}
+
+pub fn run() {
+    let context = tauri::generate_context!();
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V" | "version"))
+    {
+        println!("velt v{}", context.package_info().version);
+        return;
+    }
+
+    let result = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            desktop::reveal(app, activation_token(&args));
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let config = Config::open(
+                app.path().app_config_dir()?.join("settings.json"),
+                Box::new(NativeVault),
+            )?;
+            let shortcut = config.view().shortcut;
+            let language = config.language();
+            let library: PathBuf = app.path().app_local_data_dir()?.join("skills");
+            let events = handle.clone();
+            let assistant = Arc::new(Assistant::new(config, Skills::new(library), move |event| {
+                let _ = events.emit_to("main", "assistant-event", event);
+            })?);
+            let updater = UpdaterService::new(&handle, Arc::clone(&assistant));
+            let audio = Arc::new(AudioService::new(Arc::clone(&assistant))?);
+            app.manage(assistant);
+            app.manage(Arc::clone(&updater));
+            app.manage(audio);
+            app.manage(Desktop::new(shortcut.clone()));
+            if desktop::init(&handle).is_ok() {
+                desktop::bind(&handle, shortcut);
+            }
+            let _ = tray::init(&handle, language);
+            updater.start_background(handle.clone());
+            let args: Vec<String> = std::env::args().collect();
+            if !args.iter().any(|arg| arg == "--background") {
+                desktop::reveal(
+                    &handle,
+                    activation_token(&args).or_else(|| std::env::var("XDG_ACTIVATION_TOKEN").ok()),
+                );
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let handle = window.app_handle();
+                handle.state::<ManagedAudio>().on_panel_hidden(handle);
+                let _ = window.hide();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::bootstrap,
+            commands::settings::save_profile,
+            commands::settings::select_profile,
+            commands::settings::remove_profile,
+            commands::settings::save_search_key,
+            commands::settings::test_connection,
+            commands::settings::test_connection_draft,
+            commands::settings::list_models,
+            commands::settings::set_shortcut,
+            commands::settings::set_language,
+            commands::updates::get_update_state,
+            commands::updates::check_for_updates,
+            commands::updates::set_auto_update_check,
+            commands::updates::skip_update_version,
+            commands::updates::install_update,
+            commands::updates::cancel_update_download,
+            commands::updates::restart_for_update,
+            commands::updates::open_release_page,
+            commands::chat::draft,
+            commands::chat::get_session,
+            commands::chat::ask,
+            commands::chat::retry,
+            commands::chat::stop,
+            commands::chat::new_chat,
+            commands::hide_panel,
+            commands::quit,
+            commands::audio::save_audio_settings,
+            commands::audio::save_fish_audio_key,
+            commands::audio::test_fish_audio_key,
+            commands::audio::list_audio_devices,
+            commands::audio::list_fish_voices,
+            commands::audio::preview_voice,
+            commands::audio::start_mic_test,
+            commands::audio::stop_mic_test,
+            commands::audio::start_dictation,
+            commands::audio::stop_dictation,
+            commands::audio::speak_turn,
+            commands::audio::toggle_speech_pause,
+            commands::audio::stop_speech,
+            commands::audio::start_voice_call,
+            commands::audio::stop_voice_call,
+            commands::audio::set_voice_mute,
+            commands::audio::set_call_input_mode,
+            commands::audio::voice_ptt_press,
+            commands::audio::voice_ptt_release,
+            commands::audio::interrupt_voice,
+            commands::attachments::attach_file,
+            commands::attachments::attach_image,
+            commands::attachments::attach_paths,
+            commands::attachments::get_attachment_image,
+            commands::attachments::clipboard_image,
+            commands::attachments::clipboard_text,
+            commands::attachments::remove_attachment,
+            commands::chat::copy_text,
+            commands::chat::open_citation,
+            commands::skills::read_skill,
+            commands::skills::save_skill,
+            commands::skills::toggle_skill,
+            commands::skills::import_skill,
+            commands::skills::skill_reference,
+            commands::skills::remove_skill_reference,
+            commands::skills::delete_skill,
+            commands::skills::export_skill
+        ])
+        .run(context);
+    if let Err(error) = result {
+        eprintln!("Velt could not start: {error}");
+        std::process::exit(1);
+    }
+}

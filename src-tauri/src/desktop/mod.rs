@@ -1,0 +1,162 @@
+#[cfg(target_os = "linux")]
+mod clipboard;
+#[cfg(target_os = "linux")]
+mod portal;
+
+#[cfg(target_os = "linux")]
+pub use clipboard::{ClipboardImage, read_clipboard_image, read_clipboard_text};
+
+use serde::Serialize;
+use std::{str::FromStr, sync::Mutex};
+use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use velt_core::locale::Message;
+
+#[derive(Clone, Serialize)]
+pub struct ShortcutStatus {
+    pub requested: String,
+    pub effective: Option<String>,
+    pub detail: Message,
+}
+
+pub struct Desktop {
+    status: Mutex<ShortcutStatus>,
+    native: Mutex<Option<Shortcut>>,
+    #[cfg(target_os = "linux")]
+    portal: Mutex<Option<tokio::sync::watch::Sender<String>>>,
+}
+
+impl Desktop {
+    pub fn new(shortcut: String) -> Self {
+        Self {
+            status: Mutex::new(ShortcutStatus {
+                requested: shortcut,
+                effective: None,
+                detail: Message::new("shortcut.binding"),
+            }),
+            native: Mutex::new(None),
+            #[cfg(target_os = "linux")]
+            portal: Mutex::new(None),
+        }
+    }
+}
+
+pub fn status(app: &AppHandle) -> ShortcutStatus {
+    app.state::<Desktop>().status.lock().unwrap().clone()
+}
+
+pub(super) fn update(
+    app: &AppHandle,
+    requested: &str,
+    effective: Option<String>,
+    detail: &'static str,
+) {
+    let state = app.state::<Desktop>();
+    let mut status = state.status.lock().unwrap();
+    if status.requested != requested {
+        return;
+    }
+    status.effective = effective;
+    status.detail = Message::new(detail);
+    let _ = app.emit("shortcut-status", status.clone());
+}
+
+pub fn is_wayland() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|kind| kind == "wayland")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+pub fn init(app: &AppHandle) -> tauri::Result<()> {
+    if !is_wayland() {
+        app.plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        reveal(app, None);
+                    }
+                })
+                .build(),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn bind(app: &AppHandle, requested: String) {
+    app.state::<Desktop>().status.lock().unwrap().requested = requested.clone();
+    #[cfg(target_os = "linux")]
+    if is_wayland() {
+        update(app, &requested, None, "shortcut.portal_wait");
+        let desktop = app.state::<Desktop>();
+        let mut portal = desktop.portal.lock().unwrap();
+        if let Some(sender) = &*portal {
+            sender.send_replace(requested);
+        } else {
+            let (sender, receiver) = tokio::sync::watch::channel(requested);
+            *portal = Some(sender);
+            tauri::async_runtime::spawn(portal::portal_loop(app.clone(), receiver));
+        }
+        return;
+    }
+    let parsed = match Shortcut::from_str(&requested) {
+        Ok(parsed) => parsed,
+        Err(_) => {
+            update(app, &requested, None, "shortcut.invalid");
+            return;
+        }
+    };
+    // Global shortcut registration dispatches to the main thread itself.
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let desktop = app.state::<Desktop>();
+        let mut current = desktop.native.lock().unwrap();
+        if desktop.status.lock().unwrap().requested != requested {
+            return;
+        }
+        if current.as_ref() == Some(&parsed) {
+            update(&app, &requested, Some(requested.clone()), "shortcut.system");
+            return;
+        }
+        if app.global_shortcut().register(parsed).is_ok() {
+            if let Some(previous) = current.replace(parsed) {
+                let _ = app.global_shortcut().unregister(previous);
+            }
+            update(&app, &requested, Some(requested.clone()), "shortcut.system");
+        } else {
+            update(
+                &app,
+                &requested,
+                current.map(|shortcut| shortcut.into_string()),
+                "shortcut.conflict",
+            );
+        }
+    });
+}
+
+pub fn reveal(app: &AppHandle, token: Option<String>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else {
+            return;
+        };
+        #[cfg(target_os = "linux")]
+        if let Some(token) = token.as_deref()
+            && let Ok(gtk_window) = window.gtk_window()
+        {
+            use gtk::prelude::GtkWindowExt;
+            gtk_window.set_startup_id(token);
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = token;
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let _ = window.emit("panel-revealed", ());
+    });
+}

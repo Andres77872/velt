@@ -1,0 +1,168 @@
+import { icon, required } from "../lib/dom";
+import { localizeMarkup } from "../lib/i18n";
+
+export interface AppShellDom {
+  root: HTMLDivElement;
+  panelRoot: HTMLElement;
+  composer: HTMLFormElement;
+  question: HTMLTextAreaElement;
+  feedWrap: HTMLDivElement;
+  feed: HTMLElement;
+  settingsDialog: HTMLDialogElement;
+}
+
+export function mountAppShell(): AppShellDom {
+  const root = required<HTMLDivElement>("#app");
+  root.innerHTML = `
+<main class="panel initializing" aria-label="Velt">
+  <header class="bar" data-tauri-drag-region>
+    <h1 class="wordmark" data-tauri-drag-region><span class="brand">${icon("terminal")}</span><span data-tauri-drag-region>Velt</span></h1>
+    <div id="voice-pill" class="voice-pill" hidden><span class="voice-dot" aria-hidden="true"></span><span id="voice-pill-text"></span></div>
+    <div class="window-actions">
+      <button type="button" class="icon-button" id="new-chat-button" data-action="new" data-label="app.new_chat">${icon("plus")}</button>
+      <button type="button" class="icon-button" id="settings-button" data-action="settings" data-label="app.settings">${icon("settings-2")}</button>
+      <span class="divider"></span>
+      <button type="button" class="icon-button" data-action="hide" data-label="app.hide" data-title="app.hide_hint">${icon("x")}</button>
+    </div>
+  </header>
+  <section class="setup" id="setup" aria-labelledby="setup-title" hidden>
+    <h2 id="setup-title" data-text="app.connect"></h2>
+    <p data-text="app.connect_detail"></p>
+    <button type="button" class="primary" data-action="settings" data-text="connection.new"></button>
+  </section>
+  <div class="feed-wrap" id="feed-wrap" hidden>
+    <section class="feed" id="feed" data-label="app.conversation" tabindex="0"></section>
+    <button type="button" id="latest" class="quiet latest" data-action="latest" hidden>${icon("arrow-down")}<span data-text="app.latest"></span></button>
+  </div>
+  <p id="answer-updates" class="sr-only" role="status" aria-atomic="true"></p>
+  <div class="composer-wrap">
+    <div id="update-banner" role="status" aria-atomic="true" class="update-banner" hidden>
+      <span id="update-banner-text"></span>
+      <div class="update-banner-actions">
+        <button type="button" class="quiet" id="update-banner-cta" data-action="update-view"></button>
+        <button type="button" class="mini" data-action="dismiss-update" data-label="update.dismiss_banner">${icon("x")}</button>
+      </div>
+    </div>
+    <div id="context-notice" class="context-notice" data-text="app.context_trimmed" hidden></div>
+    <p id="panel-status" role="status" aria-atomic="true" class="panel-status"></p>
+    <div id="panel-alert" role="alert" aria-atomic="true" class="panel-alert" hidden>
+      <span id="panel-alert-text"></span>
+      <div class="panel-alert-actions">
+        <button type="button" class="quiet" id="panel-alert-action" data-action="open-voice-settings" data-text="voice.settings_open" hidden></button>
+        <button type="button" class="mini" data-action="dismiss-alert" data-label="app.dismiss_error">${icon("x")}</button>
+      </div>
+    </div>
+    <div id="voice-caption" class="voice-caption" hidden></div>
+    <section id="voice-dock" class="voice-dock" aria-label="Voice call" hidden>
+      <div id="voice-dock-attachments" class="attachments" hidden></div>
+      <div class="voice-dock-top">
+        <canvas id="voice-call-canvas" class="voice-canvas" aria-hidden="true"></canvas>
+        <div class="voice-dock-meta">
+          <strong id="voice-dock-state"></strong>
+          <small id="voice-dock-hint" class="muted"></small>
+        </div>
+      </div>
+      <div class="voice-dock-controls">
+        <button type="button" class="chip-button" data-action="attach-file" data-label="app.attach" data-title="app.attach">${icon("paperclip")}<span data-text="app.attach"></span></button>
+        <button type="button" class="secondary" id="voice-mute-btn" data-action="voice-mute" aria-pressed="false">${icon("mic")}<span id="voice-mute-label" data-text="voice.mute"></span></button>
+        <div class="mode-toggle voice-mode-toggle" role="group" data-label="voice.behavior_section">
+          <button type="button" id="voice-mode-auto" data-action="voice-input-mode" data-id="hands_free" aria-pressed="true" data-text="voice.handsfree"></button>
+          <button type="button" id="voice-mode-ptt" data-action="voice-input-mode" data-id="push_to_talk" aria-pressed="false" data-text="voice.ptt"></button>
+        </div>
+        <button type="button" class="secondary voice-ptt-hold-btn" id="voice-ptt-hold-btn" hidden>${icon("hand")}<span id="voice-ptt-hold-label" data-text="voice.call_ptt_hold"></span></button>
+        <button type="button" class="secondary" id="voice-interrupt-btn" data-action="voice-interrupt" hidden>${icon("square")}<span data-text="voice.interrupt"></span></button>
+        <button type="button" class="primary danger-solid voice-end-btn" id="voice-end-btn" data-action="voice-end">${icon("x")}<span data-text="voice.call_end"></span></button>
+      </div>
+    </section>
+    <form id="composer" class="composer">
+      <div id="attachments" class="attachments" hidden></div>
+      <textarea id="question" data-label="app.question" aria-describedby="compose-hint" rows="1" maxlength="16000" spellcheck="true"></textarea>
+      <span class="sr-only" id="compose-hint" data-text="app.send_hint"></span>
+      <div id="dictation-bar" class="dictation-bar" hidden>
+        <div class="dictation-left">
+          <span class="voice-dot recording" id="dictation-dot" aria-hidden="true"></span>
+          <span id="dictation-spinner" class="dictation-spinner" hidden>${icon("loader-circle")}</span>
+          <span id="dictation-timer" class="dictation-timer">0:00</span>
+        </div>
+        <canvas id="dictation-canvas" class="voice-canvas dictation-canvas" aria-hidden="true"></canvas>
+        <span id="dictation-hint" class="dictation-hint muted" hidden></span>
+        <div class="dictation-actions">
+          <button type="button" class="quiet" id="dictation-cancel" data-action="dictate-cancel" data-label="voice.dictate_cancel"><span data-text="app.cancel"></span></button>
+          <button type="button" class="primary" id="dictation-done" data-action="dictate-stop" data-label="voice.dictate_stop">${icon("check")}<span data-text="voice.dictate_stop"></span></button>
+        </div>
+      </div>
+      <div class="composer-actions" id="composer-actions">
+        <div class="tools" id="composer-tools">
+          <div class="popover-anchor">
+            <button type="button" class="chip-button" data-action="attach-menu" id="attach-button" data-label="app.attach" data-title="app.attach" aria-controls="attach-menu" aria-expanded="false">${icon("paperclip")}<span data-text="app.attach"></span></button>
+            <div id="attach-menu" class="popover" role="menu" data-label="app.attach" hidden>
+              <button type="button" role="menuitem" data-action="attach-file">${icon("paperclip")}<span data-text="app.choose_file"></span></button>
+              <button type="button" role="menuitem" data-action="paste-image">${icon("image")}<span data-text="app.paste_image"></span></button>
+              <button type="button" role="menuitem" data-action="paste-text">${icon("clipboard")}<span data-text="app.paste_text"></span></button>
+            </div>
+          </div>
+          <div class="popover-anchor">
+            <button type="button" class="chip-button" data-action="skills-menu" id="skill-button" data-label="tab.skills" data-title="tab.skills" aria-controls="skills-menu" aria-expanded="false">${icon("book-open")}<span data-text="tab.skills"></span></button>
+            <div class="popover skill-popover" id="skills-menu" role="dialog" data-label="tab.skills" hidden>
+              <input id="filter-skills" type="search" data-placeholder="app.find_skill" data-label="app.filter_skills">
+              <div id="skill-options"></div>
+            </div>
+          </div>
+        </div>
+        <div class="ptt-inline" id="ptt-inline" hidden>
+          <span class="voice-dot recording" id="ptt-dot" aria-hidden="true"></span>
+          <span id="ptt-timer" class="dictation-timer">0:00</span>
+          <canvas id="ptt-canvas" class="voice-canvas dictation-canvas" aria-hidden="true"></canvas>
+          <span id="ptt-hint" class="dictation-hint muted"></span>
+        </div>
+        <div class="send-group">
+          <div class="profile-picker" id="profile-picker" hidden><select data-label="app.model_connection" id="profile"></select>${icon("chevron-down")}</div>
+          <button type="button" class="icon-button mic-button" id="dictate-button" data-action="dictate-start" data-label="voice.dictate">${icon("mic")}</button>
+          <button type="button" class="send voice-call-button" id="voice-call-button" data-action="voice-start" data-label="voice.call_start" hidden>${icon("audio-lines")}</button>
+          <button class="send" type="submit" id="send" data-label="app.send" data-title="app.send_hint"><span id="send-label" data-text="app.send_short"></span>${icon("arrow-up")}</button>
+          <button class="send stop" type="button" data-action="stop" id="stop" data-label="app.stop" hidden><span data-text="app.stop_short"></span>${icon("square")}</button>
+        </div>
+      </div>
+    </form>
+    <footer class="foot">
+      <div class="session-info"><span data-text="app.temporary"></span>
+        <span id="search-availability" class="tool-availability" hidden>${icon("globe")}<span id="search-availability-label"></span></span>
+        <div class="popover-anchor" id="dictation-mode-wrap" hidden>
+          <button type="button" class="foot-mode-button" id="dictation-mode-button" data-action="dictation-mode-menu" data-label="voice.dictation_mode_switch" aria-controls="dictation-mode-menu" aria-expanded="false">
+            <span id="dictation-mode-icon" aria-hidden="true"></span>
+            <span id="dictation-mode-label"></span>
+            ${icon("chevron-down")}
+          </button>
+          <div id="dictation-mode-menu" class="popover dictation-mode-popover" role="menu" data-label="voice.dictation_mode" hidden></div>
+        </div>
+      </div>
+      <span id="shortcut"></span>
+    </footer>
+  </div>
+  <div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
+    <div class="drop-card">${icon("paperclip")}<span data-text="app.drop_files"></span></div>
+  </div>
+</main>
+<dialog id="settings" aria-labelledby="settings-title">
+  <div class="settings-shell">
+    <div class="settings-head"><h1 id="settings-title" data-text="app.settings"></h1><button type="button" class="icon-button" data-settings="close" data-label="app.close_settings" data-title="app.close_settings">${icon("x")}</button></div>
+    <div class="tabs" role="tablist" data-label="app.settings_sections">
+      ${(["connections", "skills", "tools", "voice", "general"] as const).map((tab) =>
+        `<button type="button" role="tab" id="tab-${tab}" data-settings="tab" data-tab="${tab}" data-text="tab.${tab}" aria-controls="settings-content"></button>`).join("")}
+    </div>
+    <div id="settings-content" class="settings-content" role="tabpanel"></div>
+    <p id="settings-status" class="settings-status" role="status" aria-atomic="true"></p>
+  </div>
+</dialog>`;
+  localizeMarkup(root);
+
+  return {
+    root,
+    panelRoot: required<HTMLElement>(".panel"),
+    composer: required<HTMLFormElement>("#composer"),
+    question: required<HTMLTextAreaElement>("#question"),
+    feedWrap: required<HTMLDivElement>("#feed-wrap"),
+    feed: required<HTMLElement>("#feed"),
+    settingsDialog: required<HTMLDialogElement>("#settings"),
+  };
+}

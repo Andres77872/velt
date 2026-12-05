@@ -1,0 +1,27 @@
+@media (prefers-reduced-motion: reduce) {
+  .pulse, .voice-dot, .reply-actions button[aria-busy="true"] svg, .dictation-spinner svg { animation: none; }
+}
+@media (forced-colors: active) {
+  button, .panel, .composer, .confirmation, .lightbox, .brand, .code-block, .drop-overlay, .drop-card, .citation, .skill-ref-chip, .mode-toggle, .update-banner, .release-notes, .voice-pill, .voice-dock, .voice-catalog, .dictation-bar, .foot-mode-button, .settings-shell label.mode-card { border-color: ButtonText; }
+  .tabs button[aria-selected="true"],
+  .connection-choice[aria-pressed="true"],
+  .add-connection[aria-pressed="true"],
+  .skill-option[aria-pressed="true"],
+  #model-results button[aria-pressed="true"],
+  #voice-catalog-results button[aria-pressed="true"],
+  .mode-toggle button[aria-pressed="true"],
+  .shortcut-field button[aria-pressed="true"],
+  .reply-actions button[aria-pressed="true"],
+  .voice-dock.ptt-held,
+  .voice-dock-controls .secondary[aria-pressed="true"],
+  .composer.dictating,
+  .composer.ptt-cancel-zone,
+  .composer.transcribing,
+  .mic-button.ptt-active,
+  .mic-button.ptt-cancel,
+  .settings-shell label.mode-card:has(input:checked) { border-color: Highlight; }
+  .pulse, .voice-dot, .icon-button.has-update::after { background: Highlight; }
+  .update-progress::-webkit-progress-value { background: Highlight; }
+  .update-progress::-moz-progress-bar { background: Highlight; }
+  :focus-visible, .composer:has(textarea:focus-visible), .code-block pre:focus-visible, .table-wrap:focus-visible { outline-color: Highlight; }
+}

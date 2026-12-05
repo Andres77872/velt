@@ -1,36 +1,22 @@
-[package]
-name = "velt-core"
-version = "0.1.1"
-edition = "2024"
-
 [workspace]
-members = ["src-tauri"]
-default-members = ["."]
+members = ["crates/velt-core", "src-tauri"]
+default-members = ["crates/velt-core"]
 resolver = "3"
 
-[dependencies]
-base64 = "0.22"
-eventsource-stream = "0.2"
+[workspace.package]
+version = "0.1.1"
+edition = "2024"
+authors = ["Velt"]
+
+[workspace.dependencies]
 futures-util = "0.3"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "stream", "rustls-tls"] }
-rmp-serde = "1.3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
-serde_bytes = "0.11"
 serde_json = "1"
-serde-saphyr = "2"
-sha2 = "0.10"
-tempfile = "3"
-thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
-url = "2"
-uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
-
-[dev-dependencies]
-http = "1"
 
 [profile.release]
 codegen-units = 1

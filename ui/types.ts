@@ -1,3 +1,5 @@
+import type { Language, Message } from "./lib/i18n";
+
 export type Provider = "open_ai" | "anthropic" | "open_router" | "compatible";
 export type Dialect = "responses" | "messages" | "chat_completions";
 export type Auth = "bearer" | "header" | "none";
@@ -219,6 +221,8 @@ export interface Skill {
   enabled: boolean;
 }
 
+export type SkillFile = Skill & { markdown: string };
+
 export interface Shortcut {
   requested: string;
   effective: string | null;
@@ -275,5 +279,3 @@ export interface Bootstrap {
 export type Event =
   | { kind: "snapshot"; snapshot: Session }
   | { kind: "delta"; sequence: number; id: string; text: string };
-import type { Language, Message } from "./i18n";
-

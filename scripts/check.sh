@@ -17,9 +17,9 @@ npm run typecheck
 info "Building frontend bundle..."
 npm run build
 
-info "Checking CSP compliance (no inline style= attributes in ui/*.ts)..."
-if grep -rnE '\bstyle[[:space:]]*=[[:space:]]*["'\'']' "$ROOT_DIR/ui/"*.ts; then
-  die "Inline style= attribute detected in ui/*.ts (violates style-src 'self' CSP)."
+info "Checking CSP compliance (no inline style= attributes in ui/**/*.ts)..."
+if grep -rnE --include='*.ts' '\bstyle[[:space:]]*=[[:space:]]*["'\'']' "$ROOT_DIR/ui"; then
+  die "Inline style= attribute detected in ui/ (violates style-src 'self' CSP)."
 fi
 
 info "All checks passed."

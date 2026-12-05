@@ -1,0 +1,348 @@
+import { ipc } from "../ipc/commands";
+import { confirmAction, MODIFIER_CODES, required } from "../lib/dom";
+import { t } from "../lib/i18n";
+import { flashCopied, setStatus, task } from "../shell/status";
+import { dismissUpdateBanner } from "../shell/updates";
+import { appState } from "../state/store";
+import type { DictationMode, VoiceInputMode } from "../types";
+import type { AppContext } from "./context";
+import { matchesDictationKeyDown, matchesDictationKeyUp, PTT_MIN_HOLD_MS } from "./voice/dictation";
+
+export function createShortcuts(
+  ctx: AppContext,
+  closePopupWithFocus: () => boolean,
+) {
+  async function handleAction(action: string, element: HTMLElement) {
+    const id = element.dataset.id;
+    if (action === "settings") ctx.showSettings();
+    if (action === "update-view") {
+      ctx.showPopup(null);
+      ctx.showUpdates();
+    }
+    if (action === "update-restart" && id) {
+      await ctx.confirmRestartForUpdate(id);
+    }
+    if (action === "dismiss-update") {
+      dismissUpdateBanner();
+    }
+    if (action === "manage-skills" || action === "recover-skills") ctx.showSettings("skills");
+    if (action === "recover-connection") {
+      ctx.showSettings("connections", appState.session.profile_id ?? appState.settings.selected_profile);
+    }
+    if (action === "recover-tools") ctx.showSettings("tools");
+    if (action === "open-voice-settings") { setStatus(); ctx.showSettings("voice"); }
+    if (action === "dictate-start") {
+      if (appState.suppressNextDictateClick) {
+        appState.suppressNextDictateClick = false;
+        return;
+      }
+      if (appState.dictationSession?.interaction === "toggle" || appState.dictationSession?.interaction === "auto_stop"
+        || (appState.voice.mode === "dictation" && appState.voice.phase === "recording")) {
+        await ctx.releaseDictationSession("finish");
+      } else {
+        await ctx.beginDictationSession("click", appState.settings.audio.dictation_mode, null);
+      }
+    }
+    if (action === "dictate-stop") await ctx.releaseDictationSession("finish");
+    if (action === "dictate-cancel") await ctx.releaseDictationSession("cancel");
+    if (action === "dictation-mode-menu") {
+      ctx.showPopup(appState.popup === "dictation-mode" ? null : "dictation-mode");
+      if (appState.popup === "dictation-mode") {
+        const checked = document.querySelector<HTMLButtonElement>('#dictation-mode-menu [aria-checked="true"]')
+          ?? document.querySelector<HTMLButtonElement>("#dictation-mode-menu button");
+        checked?.focus();
+      }
+    }
+    if (action === "choose-dictation-mode" && (id === "toggle" || id === "push_to_talk" || id === "hybrid" || id === "auto_stop")) {
+      await ctx.selectDictationModeQuick(id as DictationMode);
+    }
+    if (action === "voice-start") await ctx.startVoiceCallFlow();
+    if (action === "voice-end") await ctx.stopVoiceCallFlow();
+    if (action === "voice-mute") await ctx.toggleVoiceMute();
+    if (action === "voice-input-mode" && (id === "hands_free" || id === "push_to_talk")) {
+      await ctx.setCallInputMode(id as VoiceInputMode);
+    }
+    if (action === "voice-interrupt") await ctx.interruptVoiceCall();
+    if (action === "listen" && id) await ctx.toggleReadAloud(id);
+    if (action === "listen-pause") await ctx.toggleReadAloudPause();
+    if (action === "dismiss-alert") setStatus();
+    if (action === "new") await ctx.newChat();
+    if (action === "hide") await ipc.hidePanel();
+    if (action === "attach-menu") {
+      ctx.showPopup(appState.popup === "attach" ? null : "attach");
+      if (appState.popup === "attach") required<HTMLButtonElement>("#attach-menu button").focus();
+    }
+    if (action === "skills-menu") {
+      const filter = required<HTMLInputElement>("#filter-skills");
+      if (appState.popup !== "skills") filter.value = "";
+      ctx.showPopup(appState.popup === "skills" ? null : "skills");
+      if (appState.popup === "skills") filter.focus();
+    }
+    if (action === "attach-file" || action === "paste-image" || action === "paste-text") {
+      ctx.showPopup(null);
+      const snapshot = action === "attach-file"
+        ? await ipc.attachFile()
+        : action === "paste-image"
+          ? await ipc.clipboardImage()
+          : await ipc.clipboardText();
+      ctx.setSession(snapshot);
+      ctx.dom.question.focus();
+    }
+    if (action === "preview-attachment" && id) {
+      await ctx.openAttachmentPreview(id);
+    }
+    if (action === "remove-attachment") {
+      ctx.setSession(await ipc.removeAttachment(id));
+      ctx.dom.question.focus();
+    }
+    if (action === "clear-skill") {
+      appState.chosenSkill = undefined;
+      appState.referenceNames = [];
+      ctx.renderComposer();
+      ctx.dom.question.focus();
+    }
+    if (action === "choose-skill") {
+      const skill = appState.skills.find((entry) => entry.name === id && entry.enabled);
+      if (skill) ctx.useSkill(skill);
+    }
+    if (action === "latest") {
+      ctx.dom.feed.focus({ preventScroll: true });
+      ctx.revealLatest();
+    }
+    if (action === "stop") {
+      ctx.setSession(await ipc.stop());
+      if (document.activeElement === document.body || document.activeElement === element) ctx.dom.question.focus();
+    }
+    if (action === "retry" || action === "retry-no-search") {
+      ctx.setSession(await ipc.retry(action === "retry-no-search"));
+      ctx.revealLatest();
+      if (document.activeElement === document.body || document.activeElement === element) ctx.dom.question.focus();
+    }
+    if (action === "copy" || action === "copy-code") {
+      const value = action === "copy"
+        ? appState.session.turns.find((turn) => turn.id === id)?.answer
+        : element.closest(".code-block")?.querySelector("code")?.textContent;
+      if (value) {
+        await ipc.copyText(value);
+        flashCopied(element);
+      }
+    }
+    if (action === "citation") await ipc.openCitation(element.dataset.turn, id);
+  }
+
+  function bind() {
+    ctx.dom.root.addEventListener("click", (event) => {
+      const button = (event.target as HTMLElement).closest<HTMLElement>("[data-action]");
+      if (button?.dataset.action) {
+        event.preventDefault();
+        void task(() => handleAction(button.dataset.action!, button));
+      } else if (appState.popup && !(event.target as HTMLElement).closest(".popover")) {
+        ctx.showPopup(null);
+      }
+    });
+
+    ctx.dom.root.addEventListener("change", (event) => {
+      const input = event.target as HTMLInputElement | HTMLSelectElement;
+      if (input.id === "profile") {
+        void task(async () => {
+          if (appState.session.turns.length && !await confirmAction(t("app.change_chat"), t("app.change_chat_detail"), t("app.new_chat"))) {
+            ctx.renderComposer();
+            return;
+          }
+          await ipc.selectProfile(input.value);
+          appState.settings = { ...appState.settings, selected_profile: input.value };
+          if (appState.session.turns.length) await ctx.newChat(true);
+          ctx.renderComposer();
+        });
+      }
+      if (input instanceof HTMLInputElement && input.dataset.reference) {
+        appState.referenceNames = input.checked
+          ? [...appState.referenceNames, input.dataset.reference]
+          : appState.referenceNames.filter((name) => name !== input.dataset.reference);
+        ctx.renderComposer();
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      ctx.sizeQuestion();
+      ctx.positionPopup();
+    });
+
+    window.addEventListener("pointerup", (event) => {
+      ctx.handleCallPointerEnd(event.pointerId);
+      ctx.handleDictationPointerUp(event.pointerId);
+    });
+
+    window.addEventListener("pointercancel", (event) => {
+      ctx.handleCallPointerEnd(event.pointerId);
+      ctx.handleDictationPointerCancel(event.pointerId);
+    });
+
+    document.addEventListener("keydown", (event) => {
+      if (event.isComposing) return;
+      const openDialogs = document.querySelectorAll("dialog[open]");
+      if (openDialogs.length) {
+        if (
+          openDialogs.length === 1 && ctx.dom.settingsDialog.open && !ctx.isRecordingShortcut()
+          && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey
+          && !event.repeat && event.key === ","
+        ) {
+          event.preventDefault();
+          void ctx.requestCloseSettings();
+        }
+        return;
+      }
+      if (
+        appState.dictationSession
+        && appState.dictationSession.trigger === "keyboard"
+        && appState.settings.audio.dictation_shortcut === "right_ctrl"
+        && (appState.dictationSession.interaction === "ptt" || appState.dictationSession.interaction === "pending")
+        && !MODIFIER_CODES.has(event.code)
+        && event.key !== "Escape"
+      ) {
+        // User pressed Right Ctrl + another key (e.g. Right Ctrl+C) — abort PTT silently and allow the shortcut
+        void ctx.releaseDictationSession("silent_cancel");
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (closePopupWithFocus()) {
+          // Focus restored to popup trigger
+        } else if (appState.dictationSession || appState.voice.mode === "dictation") {
+          void task(() => ctx.releaseDictationSession("cancel"));
+        } else if (appState.voice.mode === "read_aloud") {
+          void task(() => ctx.stopReadAloud());
+        } else if (appState.voice.mode === "call") {
+          if (["speaking", "thinking", "tool_running"].includes(appState.voice.phase)) {
+            void task(() => ctx.interruptVoiceCall());
+          } else {
+            void task(() => ctx.stopVoiceCallFlow());
+          }
+        } else {
+          void task(() => ipc.hidePanel());
+        }
+      }
+      if (
+        matchesDictationKeyDown(event, appState.settings.audio.dictation_shortcut)
+        && !ctx.isOtherEditable(event.target)
+      ) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (
+          appState.dictationSession?.interaction === "toggle"
+          || appState.dictationSession?.interaction === "auto_stop"
+          || (appState.voice.mode === "dictation" && appState.voice.phase === "recording" && !appState.dictationSession)
+        ) {
+          void task(() => ctx.releaseDictationSession("finish"));
+        } else if (appState.voice.mode === "idle" && !appState.dictationSession && !appState.session.active_id) {
+          void task(() => ctx.beginDictationSession("keyboard", appState.settings.audio.dictation_mode, null));
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "l") {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (appState.voice.mode === "call") {
+          void task(() => ctx.stopVoiceCallFlow());
+        } else if (appState.voice.mode === "idle" && !appState.session.active_id) {
+          void task(() => ctx.startVoiceCallFlow());
+        }
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "m" && appState.voice.mode === "call") {
+        event.preventDefault();
+        if (event.repeat) return;
+        void task(() => ctx.toggleVoiceMute());
+        return;
+      }
+      if (
+        event.code === "Space" && !event.ctrlKey && !event.metaKey && !event.altKey
+        && appState.voice.mode === "call" && appState.voice.input_mode === "push_to_talk"
+        && ctx.isCallSpacePttTarget(event.target)
+      ) {
+        ctx.handleSpacePttDown(event);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
+        event.preventDefault();
+        if (!event.repeat) void task(() => ctx.newChat());
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ",") {
+        event.preventDefault();
+        if (!event.repeat) ctx.showSettings();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === "."
+        && (appState.session.active_id || appState.voice.mode === "read_aloud" || appState.voice.mode === "call")) {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (appState.voice.mode === "read_aloud") {
+          void task(() => ctx.stopReadAloud());
+        } else if (appState.voice.mode === "call") {
+          void task(() => ctx.interruptVoiceCall());
+        } else {
+          void task(async () => {
+            ctx.setSession(await ipc.stop());
+            ctx.dom.question.focus();
+          });
+        }
+        return;
+      }
+      if (event.key === "Enter" && !event.shiftKey && event.target === ctx.dom.question) {
+        event.preventDefault();
+        if (appState.dictationSession || appState.voice.mode === "dictation") {
+          if (appState.voice.phase === "recording" || appState.dictationSession) {
+            void task(() => ctx.releaseDictationSession("finish"));
+          }
+          return;
+        }
+        if (appState.session.active_id) setStatus(t("error.turn_active"));
+        else void ctx.submit();
+      }
+      ctx.handlePopupKeydown(event);
+      if (
+        !event.defaultPrevented
+        && !event.repeat
+        && (event.ctrlKey || event.metaKey)
+        && !event.shiftKey
+        && !event.altKey
+        && event.key.toLowerCase() === "v"
+        && !ctx.isOtherEditable(event.target)
+      ) {
+        const before = appState.pasteEvents;
+        const text = ctx.dom.question.value;
+        const inComposer = document.activeElement === ctx.dom.question;
+        window.setTimeout(() => {
+          // WebKitGTK frequently omits the DOM paste event for image-only clipboards or non-input focus.
+          if (appState.pasteEvents === before && ctx.dom.question.value === text && !document.querySelector("dialog[open]")) {
+            void ctx.importPastedImage(undefined, !inComposer);
+          }
+        }, 70);
+      }
+    });
+
+    document.addEventListener("keyup", (event) => {
+      if (event.code === "Space" && (appState.spacePttHeld || appState.spacePttConsumed)) {
+        ctx.handleSpacePttUp(event);
+      }
+      const cur = appState.dictationSession;
+      if (cur && cur.trigger === "keyboard" && matchesDictationKeyUp(event, appState.settings.audio.dictation_shortcut)) {
+        const heldMs = performance.now() - cur.startedAt;
+        if (cur.interaction === "pending") {
+          ctx.lockHybridToToggle();
+        } else if (cur.interaction === "ptt") {
+          if (heldMs < PTT_MIN_HOLD_MS) void task(() => ctx.releaseDictationSession("short_tap_cancel"));
+          else void task(() => ctx.releaseDictationSession("finish"));
+        }
+      }
+    });
+
+    window.addEventListener("blur", () => {
+      ctx.handleCallBlur();
+      ctx.handleDictationBlur();
+    });
+  }
+
+  return { bind };
+}

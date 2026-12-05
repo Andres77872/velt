@@ -1,0 +1,309 @@
+use super::{
+    FISH_AUDIO_SLOT, Secret, Vault,
+    profile::{Auth, SearchProvider},
+    schema::{ProfileView, Settings, SettingsView},
+};
+use crate::{
+    Error, Result, audio::AudioSettings, locale::Language, update::UpdateSettings,
+    util::atomic_write,
+};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Read,
+    path::PathBuf,
+    sync::Mutex,
+};
+use uuid::Uuid;
+
+pub(super) struct Stored {
+    pub(super) settings: Settings,
+    pub(super) session_keys: HashMap<String, Secret>,
+}
+
+pub struct Config {
+    path: PathBuf,
+    pub(super) vault: Box<dyn Vault>,
+    pub(super) stored: Mutex<Stored>,
+}
+
+fn bound_reference(reference: &str, binding: &str) -> bool {
+    reference
+        .split_once('_')
+        .is_some_and(|(id, recorded)| Uuid::parse_str(id).is_ok() && recorded == binding)
+}
+
+pub(super) fn validate_key(key: &str) -> Result<()> {
+    if key.is_empty() || key.len() > 8192 || key.contains(char::is_whitespace) {
+        return Err(Error::message("error.api_key"));
+    }
+    Ok(())
+}
+
+impl Config {
+    pub fn open(path: PathBuf, vault: Box<dyn Vault>) -> Result<Self> {
+        let settings = match File::open(&path) {
+            Ok(file) => {
+                let mut bytes = vec![];
+                file.take(512 * 1024 + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|_| Error::message("error.settings_read"))?;
+                if bytes.len() > 512 * 1024 {
+                    return Err(Error::message("error.settings_size"));
+                }
+                let mut settings: Settings = serde_json::from_slice(&bytes)
+                    .map_err(|_| Error::message("error.settings_invalid"))?;
+                if settings.version != 1 {
+                    return Err(Error::message("error.settings_version"));
+                }
+                for profile in &mut settings.profiles {
+                    profile.normalize()?;
+                    if profile.auth == Auth::None
+                        || profile
+                            .credential
+                            .as_ref()
+                            .is_some_and(|id| !bound_reference(id, &profile.credential_binding()))
+                    {
+                        profile.credential = None;
+                    }
+                }
+                settings
+                    .search_credentials
+                    .retain(|provider, id| bound_reference(id, provider.credential_slot()));
+                if let Some(legacy) = settings.brave_credential.take()
+                    && bound_reference(&legacy, SearchProvider::Brave.credential_slot())
+                {
+                    settings
+                        .search_credentials
+                        .entry(SearchProvider::Brave)
+                        .or_insert(legacy);
+                }
+                if settings
+                    .fish_audio_credential
+                    .as_ref()
+                    .is_some_and(|id| !bound_reference(id, FISH_AUDIO_SLOT))
+                {
+                    settings.fish_audio_credential = None;
+                }
+                let _ = settings.audio.normalize();
+                settings
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            Err(_) => return Err(Error::message("error.settings_open")),
+        };
+        Ok(Self {
+            path,
+            vault,
+            stored: Mutex::new(Stored {
+                settings,
+                session_keys: HashMap::new(),
+            }),
+        })
+    }
+
+    fn write(&self, settings: &Settings) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(settings)
+            .map_err(|_| Error::message("error.settings_prepare"))?;
+        atomic_write(&self.path, &bytes)
+    }
+
+    pub fn view(&self) -> SettingsView {
+        let stored = self.stored.lock().unwrap();
+        let key_state =
+            |id: &str, reference: bool| match (stored.session_keys.contains_key(id), reference) {
+                (true, _) => "session",
+                (_, true) => "saved",
+                _ => "missing",
+            };
+        SettingsView {
+            language: stored.settings.language,
+            profiles: stored
+                .settings
+                .profiles
+                .iter()
+                .map(|profile| {
+                    let mut safe = profile.clone();
+                    let saved = safe.credential.take().is_some();
+                    ProfileView {
+                        profile: safe,
+                        key_state: key_state(&profile.id, saved),
+                    }
+                })
+                .collect(),
+            selected_profile: stored.settings.selected_profile.clone(),
+            search_key_states: SearchProvider::ALL
+                .into_iter()
+                .map(|provider| {
+                    (
+                        provider,
+                        key_state(
+                            provider.credential_slot(),
+                            stored.settings.search_credentials.contains_key(&provider),
+                        ),
+                    )
+                })
+                .collect(),
+            shortcut: stored.settings.shortcut.clone(),
+            disabled_skills: stored.settings.disabled_skills.clone(),
+            updates: stored.settings.updates.clone(),
+            audio: stored.settings.audio.clone(),
+            fish_audio_key_state: key_state(
+                FISH_AUDIO_SLOT,
+                stored.settings.fish_audio_credential.is_some(),
+            ),
+        }
+    }
+
+    pub fn set_shortcut(&self, shortcut: String) -> Result<()> {
+        self.update(|next| {
+            next.shortcut = shortcut;
+            Ok(())
+        })
+    }
+
+    pub fn language(&self) -> Language {
+        self.stored.lock().unwrap().settings.language
+    }
+
+    pub fn set_language(&self, language: Language) -> Result<SettingsView> {
+        self.update(|next| {
+            next.language = language;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn update_settings(&self) -> UpdateSettings {
+        self.stored.lock().unwrap().settings.updates.clone()
+    }
+
+    pub fn set_auto_update_check(&self, enabled: bool) -> Result<SettingsView> {
+        self.update(|next| {
+            next.updates.auto_check = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn set_skipped_version(&self, version: Option<String>) -> Result<SettingsView> {
+        let normalized = version
+            .as_deref()
+            .and_then(crate::update::normalize_version);
+        self.update(|next| {
+            next.updates.skipped_version = normalized;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn record_update_check(&self, epoch_secs: u64) -> Result<()> {
+        self.update(|next| {
+            next.updates.last_checked_at = Some(epoch_secs);
+            Ok(())
+        })
+    }
+
+    pub fn audio_settings(&self) -> AudioSettings {
+        self.stored.lock().unwrap().settings.audio.clone()
+    }
+
+    pub fn save_audio_settings(&self, mut audio: AudioSettings) -> Result<SettingsView> {
+        audio.normalize()?;
+        self.update(|next| {
+            next.audio = audio;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn skill_enabled(&self, id: &str) -> bool {
+        !self
+            .stored
+            .lock()
+            .unwrap()
+            .settings
+            .disabled_skills
+            .iter()
+            .any(|item| item == id)
+    }
+
+    pub fn set_skill_enabled(&self, id: &str, enabled: bool) -> Result<()> {
+        self.update(|next| {
+            next.disabled_skills.retain(|item| item != id);
+            if !enabled {
+                next.disabled_skills.push(id.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn remove_skill_state(&self, id: &str) -> Result<()> {
+        let needs_update = self
+            .stored
+            .lock()
+            .unwrap()
+            .settings
+            .disabled_skills
+            .iter()
+            .any(|item| item == id);
+        if !needs_update {
+            return Ok(());
+        }
+        self.update(|next| {
+            next.disabled_skills.retain(|item| item != id);
+            Ok(())
+        })
+    }
+
+    pub(super) fn update(&self, change: impl FnOnce(&mut Settings) -> Result<()>) -> Result<()> {
+        let mut stored = self.stored.lock().unwrap();
+        let mut next = stored.settings.clone();
+        change(&mut next)?;
+        self.commit(&mut stored, next, None)
+    }
+
+    pub(super) fn key(
+        &self,
+        stored: &Stored,
+        id: &str,
+        reference: Option<&str>,
+    ) -> Result<Secret> {
+        if let Some(key) = stored.session_keys.get(id) {
+            return Ok(key.clone());
+        }
+        let reference = reference.ok_or_else(|| Error::message("error.key_required"))?;
+        self.vault.get(reference)
+    }
+
+    pub(super) fn stage_key(
+        &self,
+        key: Option<&str>,
+        session_only: bool,
+        binding: &str,
+    ) -> Result<Option<String>> {
+        let Some(key) = key else { return Ok(None) };
+        validate_key(key)?;
+        if session_only {
+            return Ok(None);
+        }
+        let id = format!("{}_{binding}", Uuid::new_v4());
+        self.vault.put(&id, key)?;
+        Ok(Some(id))
+    }
+
+    pub(super) fn commit(
+        &self,
+        stored: &mut Stored,
+        next: Settings,
+        staged: Option<&str>,
+    ) -> Result<()> {
+        if let Err(e) = self.write(&next) {
+            if let Some(id) = staged {
+                self.vault.remove(id);
+            }
+            return Err(e);
+        }
+        stored.settings = next;
+        Ok(())
+    }
+}

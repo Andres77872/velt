@@ -1,0 +1,117 @@
+use crate::{
+    desktop,
+    state::{Managed, worker},
+    tray,
+};
+use tauri::{AppHandle, State};
+use velt_core::{
+    Error, Result,
+    config::{Profile, SearchProvider, Secret, SettingsView},
+    locale::Language,
+    provider::CatalogModel,
+};
+
+#[tauri::command]
+pub(crate) async fn save_profile(
+    app: State<'_, Managed>,
+    profile: Profile,
+    key: Option<String>,
+    session_only: bool,
+    clear_key: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || {
+        app.config
+            .save_profile(profile, key.map(Secret::new), session_only, clear_key)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn select_profile(app: State<'_, Managed>, id: String) -> Result<()> {
+    let app = app.inner().clone();
+    worker(move || app.config.select_profile(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn remove_profile(app: State<'_, Managed>, id: String) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.remove_profile(&id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn save_search_key(
+    app: State<'_, Managed>,
+    provider: SearchProvider,
+    key: Option<String>,
+    session_only: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || {
+        app.config
+            .save_search_key(provider, key.map(Secret::new), session_only)
+    })
+    .await
+}
+
+#[tauri::command]
+pub(crate) async fn test_connection(app: State<'_, Managed>, id: String) -> Result<()> {
+    app.inner().test_connection(id).await
+}
+
+#[tauri::command]
+pub(crate) async fn test_connection_draft(
+    app: State<'_, Managed>,
+    profile: Profile,
+    key: Option<String>,
+    clear_key: bool,
+) -> Result<()> {
+    app.inner()
+        .test_connection_draft(profile, key.map(Secret::new), clear_key)
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_models(
+    app: State<'_, Managed>,
+    profile: Profile,
+    key: Option<String>,
+    clear_key: bool,
+) -> Result<Vec<CatalogModel>> {
+    Ok(app
+        .inner()
+        .list_models(profile, key.map(Secret::new), clear_key)
+        .await)
+}
+
+#[tauri::command]
+pub(crate) async fn set_shortcut(
+    app: State<'_, Managed>,
+    handle: AppHandle,
+    shortcut: String,
+) -> Result<()> {
+    if shortcut.len() > 64
+        || shortcut
+            .parse::<tauri_plugin_global_shortcut::Shortcut>()
+            .is_err()
+    {
+        return Err(Error::message("error.shortcut"));
+    }
+    let app = app.inner().clone();
+    let requested = shortcut.clone();
+    worker(move || app.config.set_shortcut(requested)).await?;
+    desktop::bind(&handle, shortcut);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn set_language(
+    handle: AppHandle,
+    app: State<'_, Managed>,
+    language: Language,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    let settings = worker(move || app.config.set_language(language)).await?;
+    tray::sync_tray_menu(&handle);
+    Ok(settings)
+}
