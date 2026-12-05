@@ -54,6 +54,7 @@ impl AudioService {
         mut interrupt_rx: mpsc::Receiver<()>,
         speaker: Arc<SpeakerHandle>,
         assistant_busy: Arc<AtomicBool>,
+        asr_turn_open: Arc<AtomicBool>,
         cancel: CancellationToken,
     ) {
         let (asr_ctrl_tx, asr_ctrl_rx) = mpsc::channel::<AsrCtrl>(32);
@@ -279,6 +280,21 @@ impl AudioService {
                         }
                         AsrBridgeEvent::Event(ev) => ev,
                     };
+                    // Track Fish's turn state before any filtering below, so the capture DSP
+                    // keeps streaming trailing audio until Fish has actually closed the turn.
+                    match &ev {
+                        fish::AsrRealtimeEvent::SpeechStart
+                        | fish::AsrRealtimeEvent::UserTurnTaken
+                        | fish::AsrRealtimeEvent::Draft { .. }
+                        | fish::AsrRealtimeEvent::EagerEndOfTurn { .. }
+                        | fish::AsrRealtimeEvent::TurnResumed => {
+                            asr_turn_open.store(true, Ordering::Release);
+                        }
+                        fish::AsrRealtimeEvent::Committed { .. } => {
+                            asr_turn_open.store(false, Ordering::Release);
+                        }
+                        _ => {}
+                    }
                     let block_asr_interrupt = should_block_asr_interrupt(
                         settings.barge_in,
                         speaker.is_playing(),

@@ -226,12 +226,15 @@ impl AudioService {
         // Spawn Capture + DSP (`sonora` AEC3 + NS + AGC2 + `earshot` VAD) thread; roll back on Err
         let (asr_input_tx, asr_input_rx) = mpsc::channel::<AsrInputMsg>(64);
         let assistant_busy = Arc::new(AtomicBool::new(false));
+        // True while Fish holds a user turn open (speech heard, not yet committed)
+        let asr_turn_open = Arc::new(AtomicBool::new(false));
         let dsp_cancel = cancel.clone();
         let dsp_muted = muted.clone();
         let dsp_ptt = ptt_active.clone();
         let dsp_mode = mode_state.clone();
         let dsp_speaker = speaker.clone();
         let dsp_assistant_busy = assistant_busy.clone();
+        let dsp_asr_turn_open = asr_turn_open.clone();
         let dsp_interrupt = interrupt_tx.clone();
         let enable_aec = settings.echo_cancellation;
         let enable_barge_in = settings.barge_in;
@@ -250,6 +253,7 @@ impl AudioService {
                     dsp_mode,
                     dsp_speaker,
                     dsp_assistant_busy,
+                    dsp_asr_turn_open,
                     dsp_interrupt,
                     asr_input_tx,
                     on_level,
@@ -305,6 +309,7 @@ impl AudioService {
                     interrupt_rx,
                     speaker,
                     assistant_busy,
+                    asr_turn_open,
                     cancel,
                 )
                 .await;

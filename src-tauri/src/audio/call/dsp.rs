@@ -26,13 +26,87 @@ use std::{
 use tauri::ipc::{Channel, Response};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use velt_core::audio::{CAPTURE_SAMPLE_RATE, PLAYBACK_SAMPLE_RATE, VoiceInputMode};
+use velt_core::audio::{
+    CAPTURE_SAMPLE_RATE, PLAYBACK_SAMPLE_RATE, VoiceInputMode,
+    fish::FISH_ASR_AUTO_SILENCE_TIMEOUT_MS,
+};
 
 pub(in crate::audio) const CAPTURE_FRAME: usize = earshot::FRAME_SIZE; // 256 samples = 16 ms @ 16 kHz
 pub(in crate::audio) const APM_FRAME: usize = 160; // 10 ms @ 16 kHz
 const RENDER_APM_FRAME: usize = 240; // 10 ms @ 24 kHz (resampled by sonora's PushSincResampler)
 const PRE_ROLL_SAMPLES: usize = (CAPTURE_SAMPLE_RATE as usize * 300) / 1000; // 300 ms
 const CALL_PTT_POST_ROLL_FRAMES: u32 = 14; // 14 * 16 ms = 224 ms tail on call PTT release
+const CAPTURE_FRAME_MS: u32 = (CAPTURE_FRAME as u32 * 1000) / CAPTURE_SAMPLE_RATE; // 16 ms
+const SPEECH_HANGOVER_FRAMES: u32 = 115; // ~1.84 s of trailing audio after the last voiced frame
+/// Extra frames streamed past the hangover while Fish still holds the turn open. Fish measures
+/// end-of-turn silence in *received* audio, so the total trailing audio must exceed its auto
+/// silence timeout (plus margin), or an utterance it is unsure about is never committed.
+const COMMIT_WAIT_FRAMES: u32 =
+    (FISH_ASR_AUTO_SILENCE_TIMEOUT_MS + 800).div_ceil(CAPTURE_FRAME_MS) - SPEECH_HANGOVER_FRAMES;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandsFreeAction {
+    /// Voice onset after idle: flush the pre-roll, then stream this frame.
+    StartSending,
+    /// Stream this frame (voice, hangover, or waiting for Fish to close the turn).
+    Send,
+    /// Not streaming: buffer this frame into the pre-roll.
+    Idle,
+}
+
+/// Decides which hands-free capture frames are streamed to Fish realtime ASR.
+struct HandsFreeSendGate {
+    hangover_frames: u32,
+    commit_wait_frames: u32,
+}
+
+impl HandsFreeSendGate {
+    const fn new() -> Self {
+        Self {
+            hangover_frames: 0,
+            commit_wait_frames: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.hangover_frames = 0;
+        self.commit_wait_frames = 0;
+    }
+
+    const fn is_sending(&self) -> bool {
+        self.hangover_frames > 0 || self.commit_wait_frames > 0
+    }
+
+    fn step(&mut self, is_voice: bool, asr_turn_open: bool) -> HandsFreeAction {
+        if is_voice {
+            let onset = !self.is_sending();
+            self.hangover_frames = SPEECH_HANGOVER_FRAMES;
+            self.commit_wait_frames = 0;
+            return if onset {
+                HandsFreeAction::StartSending
+            } else {
+                HandsFreeAction::Send
+            };
+        }
+        if self.hangover_frames > 0 {
+            self.hangover_frames -= 1;
+            if self.hangover_frames == 0 && asr_turn_open {
+                self.commit_wait_frames = COMMIT_WAIT_FRAMES;
+            }
+        } else if self.commit_wait_frames > 0 {
+            self.commit_wait_frames = if asr_turn_open {
+                self.commit_wait_frames - 1
+            } else {
+                0
+            };
+        }
+        if self.is_sending() {
+            HandsFreeAction::Send
+        } else {
+            HandsFreeAction::Idle
+        }
+    }
+}
 
 pub(in crate::audio) fn make_agc2_config() -> GainController2 {
     GainController2 {
@@ -125,6 +199,7 @@ pub(super) fn run_call_capture_dsp(
     mode_state: Arc<AtomicU64>,
     speaker: Arc<SpeakerHandle>,
     assistant_busy: Arc<AtomicBool>,
+    asr_turn_open: Arc<AtomicBool>,
     interrupt_tx: mpsc::Sender<()>,
     asr_input_tx: mpsc::Sender<AsrInputMsg>,
     on_level: Channel<Response>,
@@ -163,7 +238,7 @@ pub(super) fn run_call_capture_dsp(
 
     let mut pre_roll = VecDeque::<i16>::with_capacity(PRE_ROLL_SAMPLES + 512);
     let mut send_buf = Vec::<u8>::with_capacity(2048);
-    let mut speech_hangover_frames: u32 = 0; // ~1.8s = 112 * 16ms frames
+    let mut hands_free_gate = HandsFreeSendGate::new();
     let mut barge_in_frames: u32 = 0;
     let mut no_barge_in_gate = NoBargeInGate::new();
     let mut ptt_was_active = false;
@@ -206,7 +281,7 @@ pub(super) fn run_call_capture_dsp(
                 apm_out_queue.clear();
                 send_buf.clear();
                 pre_roll.clear();
-                speech_hangover_frames = 0;
+                hands_free_gate.reset();
                 ptt_was_active = false;
                 ptt_post_roll_frames = 0;
                 barge_in_frames = 0;
@@ -268,9 +343,11 @@ pub(super) fn run_call_capture_dsp(
             let (cur_epoch, cur_mode) = unpack_call_mode(mode_state.load(Ordering::Acquire));
             if cur_epoch != local_epoch {
                 local_epoch = cur_epoch;
+                // Mode switch reconnects Fish ASR, abandoning any turn the old socket held open
+                asr_turn_open.store(false, Ordering::Release);
                 send_buf.clear();
                 pre_roll.clear();
-                speech_hangover_frames = 0;
+                hands_free_gate.reset();
                 ptt_was_active = false;
                 ptt_post_roll_frames = 0;
                 barge_in_frames = 0;
@@ -290,7 +367,7 @@ pub(super) fn run_call_capture_dsp(
             if block_handsfree_input {
                 send_buf.clear();
                 pre_roll.clear();
-                speech_hangover_frames = 0;
+                hands_free_gate.reset();
                 barge_in_frames = 0;
                 speaker.set_ducked(false);
             }
@@ -346,25 +423,25 @@ pub(super) fn run_call_capture_dsp(
             } else {
                 ptt_was_active = false;
                 ptt_post_roll_frames = 0;
-                if is_voice {
-                    if speech_hangover_frames == 0 && !pre_roll.is_empty() {
+                match hands_free_gate.step(is_voice, asr_turn_open.load(Ordering::Acquire)) {
+                    HandsFreeAction::StartSending => {
                         // Flush 300ms pre-roll so opening syllable isn't clipped!
                         for s in pre_roll.drain(..) {
                             send_buf.extend_from_slice(&s.to_le_bytes());
                         }
+                        true
                     }
-                    speech_hangover_frames = 115; // ~1.84s hangover so Fish EOT sees trailing silence
-                } else if speech_hangover_frames > 0 {
-                    speech_hangover_frames -= 1;
-                } else {
-                    for &s in &vad_frame {
-                        if pre_roll.len() >= PRE_ROLL_SAMPLES {
-                            pre_roll.pop_front();
+                    HandsFreeAction::Send => true,
+                    HandsFreeAction::Idle => {
+                        for &s in &vad_frame {
+                            if pre_roll.len() >= PRE_ROLL_SAMPLES {
+                                pre_roll.pop_front();
+                            }
+                            pre_roll.push_back(s);
                         }
-                        pre_roll.push_back(s);
+                        false
                     }
                 }
-                speech_hangover_frames > 0
             };
 
             if should_send {
@@ -605,5 +682,67 @@ mod tests {
         let mut vad = earshot::Detector::default_boxed();
         let silence_score = vad.predict([0i16; CAPTURE_FRAME]);
         assert!(!silence_score.is_voice());
+    }
+
+    #[test]
+    fn hands_free_gate_streams_trailing_audio_until_fish_closes_the_turn() {
+        use HandsFreeAction::{Idle, Send, StartSending};
+
+        // Fish committed during the hangover: stop when the hangover ends, as before.
+        let mut gate = HandsFreeSendGate::new();
+        assert_eq!(gate.step(true, false), StartSending);
+        assert_eq!(gate.step(true, true), Send);
+        for _ in 1..SPEECH_HANGOVER_FRAMES {
+            assert_eq!(gate.step(false, false), Send);
+        }
+        assert_eq!(gate.step(false, false), Idle);
+
+        // Fish still holds the turn open: trailing audio must cover its silence timeout, bounded.
+        let mut gate = HandsFreeSendGate::new();
+        assert_eq!(gate.step(true, false), StartSending);
+        let mut trailing_frames = 0u32;
+        while gate.step(false, true) == Send {
+            trailing_frames += 1;
+            assert!(trailing_frames < 10_000, "gate never stopped");
+        }
+        let trailing_ms = trailing_frames * CAPTURE_FRAME_MS;
+        assert!(
+            trailing_ms > FISH_ASR_AUTO_SILENCE_TIMEOUT_MS,
+            "{trailing_ms} ms"
+        );
+        assert!(
+            trailing_ms <= FISH_ASR_AUTO_SILENCE_TIMEOUT_MS + 1000,
+            "{trailing_ms} ms"
+        );
+        assert_eq!(gate.step(false, true), Idle);
+
+        // Commit arrives while waiting: stop on the next frame, and a stale open flag
+        // never restarts streaming without new voice.
+        let mut gate = HandsFreeSendGate::new();
+        gate.step(true, false);
+        for _ in 0..SPEECH_HANGOVER_FRAMES + 100 {
+            assert_eq!(gate.step(false, true), Send);
+        }
+        assert_eq!(gate.step(false, false), Idle);
+        assert_eq!(gate.step(false, true), Idle);
+
+        // Voice resumes while waiting: keep streaming without a second pre-roll flush.
+        let mut gate = HandsFreeSendGate::new();
+        gate.step(true, false);
+        for _ in 0..SPEECH_HANGOVER_FRAMES + 10 {
+            gate.step(false, true);
+        }
+        assert_eq!(gate.step(true, true), Send);
+        for _ in 1..SPEECH_HANGOVER_FRAMES {
+            assert_eq!(gate.step(false, false), Send);
+        }
+        assert_eq!(gate.step(false, false), Idle);
+
+        // Reset (mute, mode switch, no-barge-in block) returns to idle immediately.
+        let mut gate = HandsFreeSendGate::new();
+        gate.step(true, true);
+        gate.reset();
+        assert_eq!(gate.step(false, true), Idle);
+        assert_eq!(gate.step(true, true), StartSending);
     }
 }

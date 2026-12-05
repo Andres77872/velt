@@ -37,6 +37,9 @@ pub const FISH_ASR_WS_URL: &str = "wss://api.fish.audio/v1/asr/realtime";
 
 pub const FISH_ASR_BATCH_MODEL: &str = "transcribe-2-pro";
 pub const FISH_ASR_REALTIME_MODEL: &str = "transcribe-stream-2";
+/// Hands-free (`turn_detection.mode = "auto"`) silence timeout. Fish measures it in *received*
+/// audio, so a client must keep streaming trailing audio this long for the fallback to fire.
+pub const FISH_ASR_AUTO_SILENCE_TIMEOUT_MS: u32 = 5_000;
 
 pub type FishWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 

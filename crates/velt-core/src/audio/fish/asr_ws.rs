@@ -1,4 +1,7 @@
-use super::{FISH_ASR_REALTIME_MODEL, FISH_ASR_WS_URL, FishWsStream, map_ws_error, ws_request};
+use super::{
+    FISH_ASR_AUTO_SILENCE_TIMEOUT_MS, FISH_ASR_REALTIME_MODEL, FISH_ASR_WS_URL, FishWsStream,
+    map_ws_error, ws_request,
+};
 use crate::{
     Error, Result,
     audio::{CAPTURE_SAMPLE_RATE, filter::clean_asr_text},
@@ -106,7 +109,11 @@ pub fn encode_asr_config(manual_ptt: bool) -> Result<Vec<u8>> {
         turn_detection: AsrTurnDetection {
             mode: if manual_ptt { "manual" } else { "auto" },
             eager: !manual_ptt,
-            silence_timeout_ms: if manual_ptt { 60_000 } else { 5_000 },
+            silence_timeout_ms: if manual_ptt {
+                60_000
+            } else {
+                FISH_ASR_AUTO_SILENCE_TIMEOUT_MS
+            },
         },
         results: AsrResultsConfig {
             drafts: true,

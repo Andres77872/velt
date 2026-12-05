@@ -50,12 +50,14 @@ impl AudioService {
         let stop_flag = Arc::new(AtomicBool::new(false));
         // Commit st.mic_test BEFORE spawning the capture thread so an immediate capture.read()
         // failure always finds test_id and clears active state cleanly without leaking.
-        match self
+        // Bind the result first: a guard in a `match` scrutinee lives until the end of the match,
+        // and the arms below call `sync_tray_menu`, which locks `self.state` again.
+        let commit = self
             .state
             .lock()
             .unwrap()
-            .commit_mic_test(test_id, stop_flag.clone())
-        {
+            .commit_mic_test(test_id, stop_flag.clone());
+        match commit {
             MicTestCommit::Committed => {}
             MicTestCommit::Cancelled => {
                 drop(capture);
