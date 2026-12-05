@@ -218,7 +218,7 @@ impl PlaybackStream {
 
     pub fn open_with_render_tap(
         device_id: Option<&str>,
-        render_tap: Option<ringbuf::HeapProd<i16>>,
+        mut render_tap: Option<ringbuf::HeapProd<i16>>,
     ) -> Result<Self> {
         let host = cpal::default_host();
         let requested = device_id
