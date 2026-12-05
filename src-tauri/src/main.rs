@@ -365,13 +365,14 @@ async fn preview_voice(
 }
 
 #[tauri::command]
-fn start_mic_test(
+async fn start_mic_test(
     handle: AppHandle,
     audio: State<'_, ManagedAudio>,
     device: Option<String>,
     on_level: Channel<Response>,
-) -> Result<()> {
-    audio.inner().start_mic_test(&handle, device, on_level)
+) -> Result<bool> {
+    let audio = audio.inner().clone();
+    worker(move || audio.start_mic_test(&handle, device, on_level)).await
 }
 
 #[tauri::command]

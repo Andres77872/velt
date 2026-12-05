@@ -90,6 +90,75 @@ fn unpack_call_mode(raw: u64) -> (u64, VoiceInputMode) {
     (raw >> 1, mode)
 }
 
+fn should_block_asr_interrupt(
+    barge_in: bool,
+    speaker_playing: bool,
+    has_active_turn: bool,
+    has_active_tts: bool,
+    ignore_asr_until: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if barge_in {
+        return false;
+    }
+    speaker_playing
+        || has_active_turn
+        || has_active_tts
+        || ignore_asr_until.is_some_and(|until| now < until)
+}
+
+struct NoBargeInGate {
+    was_speaking: bool,
+    holdoff_frames: u32,
+}
+
+impl NoBargeInGate {
+    const fn new() -> Self {
+        Self {
+            was_speaking: false,
+            holdoff_frames: 0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.was_speaking = false;
+        self.holdoff_frames = 0;
+    }
+
+    fn should_block(
+        &mut self,
+        enable_barge_in: bool,
+        ptt_mode: bool,
+        speaking: bool,
+        assistant_busy: bool,
+        playback_latency_ms: u32,
+        capture_latency_ms: u32,
+    ) -> bool {
+        if speaking {
+            self.was_speaking = true;
+            self.holdoff_frames = 0;
+        } else if self.was_speaking {
+            self.was_speaking = false;
+            if !enable_barge_in {
+                // Cover speaker playout + room reverb (~220 ms) + mic capture latency so
+                // acoustic tail cannot re-trigger VAD or form echo loops when AEC is off.
+                let tail_ms = playback_latency_ms
+                    .saturating_add(capture_latency_ms)
+                    .saturating_add(220)
+                    .clamp(256, 480);
+                self.holdoff_frames = tail_ms.div_ceil(16);
+            }
+        } else if self.holdoff_frames > 0 {
+            self.holdoff_frames -= 1;
+        }
+
+        if enable_barge_in || ptt_mode {
+            return false;
+        }
+        speaking || assistant_busy || self.holdoff_frames > 0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AsrInputMsg {
     Audio { epoch: u64, data: Vec<u8> },
@@ -546,13 +615,28 @@ impl SpeakerHandle {
     }
 }
 
+struct ThreadDoneGuard(watch::Sender<bool>);
+
+impl Drop for ThreadDoneGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
 struct ActiveDictation {
     id: u64,
     cancel: CancellationToken,
     /// `u32::MAX` = keep recording; `0` = stop immediately; `N` = capture N post-roll frames then stop.
     stop_after_frames: Arc<AtomicU32>,
     samples: Arc<Mutex<Vec<i16>>>,
-    join: Option<std::thread::JoinHandle<()>>,
+    done_rx: watch::Receiver<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MicTestCommit {
+    Committed,
+    Cancelled,
+    Busy,
 }
 
 struct ActiveMicTest {
@@ -606,6 +690,119 @@ impl AudioState {
             || self.dictation.is_some()
             || self.dictation_starting.is_some()
             || self.dictation_transcribe.is_some()
+    }
+
+    fn is_mic_active(&self) -> bool {
+        self.snapshot.mic_active
+            || self.call_connecting.is_some()
+            || self.dictation_starting.is_some()
+            || self.mic_test.is_some()
+            || self.mic_test_starting.is_some()
+    }
+
+    fn commit_mic_test(&mut self, test_id: u64, stop_flag: Arc<AtomicBool>) -> MicTestCommit {
+        if self.mic_test_starting != Some(test_id) {
+            return MicTestCommit::Cancelled;
+        }
+        self.mic_test_starting = None;
+        if self.has_active_voice_session() {
+            return MicTestCommit::Busy;
+        }
+        self.mic_test = Some(ActiveMicTest {
+            id: test_id,
+            stop_flag,
+        });
+        MicTestCommit::Committed
+    }
+
+    fn clear_mic_test(&mut self, test_id: u64) -> bool {
+        let matches = self.mic_test.as_ref().is_some_and(|m| m.id == test_id);
+        if matches {
+            self.mic_test = None;
+        }
+        matches
+    }
+
+    fn commit_dictation(
+        &mut self,
+        active: ActiveDictation,
+        settings: &AudioSettings,
+        active_mode: DictationMode,
+    ) -> bool {
+        let session_id = active.id;
+        let valid = self
+            .dictation_starting
+            .as_ref()
+            .is_some_and(|(id, _)| *id == session_id)
+            && !active.cancel.is_cancelled();
+        if valid {
+            self.dictation_starting = None;
+            self.dictation = Some(active);
+            self.snapshot = VoiceSnapshot {
+                mode: VoiceMode::Dictation,
+                phase: VoicePhase::Recording,
+                model: settings.tts_model,
+                input_mode: settings.voice_input_mode,
+                dictation_mode: active_mode,
+                turn_id: None,
+                mic_active: true,
+                muted: false,
+                ptt_active: active_mode == DictationMode::PushToTalk,
+                status: Some(Message::new(if active_mode == DictationMode::AutoStop {
+                    "voice.state_listening_auto"
+                } else {
+                    "voice.state_recording"
+                })),
+                error: None,
+            };
+            true
+        } else {
+            if self
+                .dictation_starting
+                .as_ref()
+                .is_some_and(|(id, _)| *id == session_id)
+            {
+                self.dictation_starting = None;
+            }
+            false
+        }
+    }
+
+    fn fail_dictation(&mut self, session_id: u64, error: Message) -> Option<ActiveDictation> {
+        if self.dictation.as_ref().is_none_or(|d| d.id != session_id) {
+            return None;
+        }
+        let active = self.dictation.take();
+        self.snapshot.mic_active = false;
+        self.snapshot.ptt_active = false;
+        self.snapshot.mode = VoiceMode::Idle;
+        self.snapshot.phase = VoicePhase::Error;
+        self.snapshot.status = None;
+        self.snapshot.error = Some(error);
+        active
+    }
+
+    fn finish_transcribe(&mut self, session_id: u64, error: Option<Message>) -> bool {
+        let matches = self
+            .dictation_transcribe
+            .as_ref()
+            .is_some_and(|(id, _)| *id == session_id);
+        if matches {
+            self.dictation_transcribe = None;
+            self.snapshot.mode = VoiceMode::Idle;
+            self.snapshot.phase = if error.is_some() {
+                VoicePhase::Error
+            } else {
+                VoicePhase::Idle
+            };
+            self.snapshot.mic_active = false;
+            self.snapshot.muted = false;
+            self.snapshot.ptt_active = false;
+            self.snapshot.turn_id = None;
+            self.snapshot.status = None;
+            self.snapshot.error = error;
+        }
+        matches
     }
 }
 
@@ -661,11 +858,7 @@ impl AudioService {
     }
 
     pub fn is_mic_active(&self) -> bool {
-        let st = self.state.lock().unwrap();
-        st.snapshot.mic_active
-            || st.call_connecting.is_some()
-            || st.dictation_starting.is_some()
-            || st.mic_test.is_some()
+        self.state.lock().unwrap().is_mic_active()
     }
 
     pub fn list_devices(&self) -> Result<AudioDevices> {
@@ -725,7 +918,7 @@ impl AudioService {
         handle: &AppHandle,
         device: Option<String>,
         on_level: Channel<Response>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let test_id = self.alloc_id();
         {
             let mut st = self.state.lock().unwrap();
@@ -745,11 +938,34 @@ impl AudioService {
                 if st.mic_test_starting == Some(test_id) {
                     st.mic_test_starting = None;
                 }
+                drop(st);
+                crate::sync_tray_menu(handle);
                 return Err(err);
             }
         };
 
         let stop_flag = Arc::new(AtomicBool::new(false));
+        // Commit st.mic_test BEFORE spawning the capture thread so an immediate capture.read()
+        // failure always finds test_id and clears active state cleanly without leaking.
+        match self
+            .state
+            .lock()
+            .unwrap()
+            .commit_mic_test(test_id, stop_flag.clone())
+        {
+            MicTestCommit::Committed => {}
+            MicTestCommit::Cancelled => {
+                drop(capture);
+                crate::sync_tray_menu(handle);
+                return Ok(false);
+            }
+            MicTestCommit::Busy => {
+                drop(capture);
+                crate::sync_tray_menu(handle);
+                return Err(Error::message("error.voice_busy"));
+            }
+        }
+
         let flag = stop_flag.clone();
         let svc = self.clone();
         let t_handle = handle.clone();
@@ -775,14 +991,7 @@ impl AudioService {
                     }
                 }
                 drop(capture);
-                let cleared = {
-                    let mut st = svc.state.lock().unwrap();
-                    let matches = st.mic_test.as_ref().is_some_and(|m| m.id == test_id);
-                    if matches {
-                        st.mic_test = None;
-                    }
-                    matches
-                };
+                let cleared = svc.state.lock().unwrap().clear_mic_test(test_id);
                 if cleared {
                     crate::sync_tray_menu(&t_handle);
                 }
@@ -796,50 +1005,39 @@ impl AudioService {
             });
 
         if spawned.is_err() {
-            let mut st = self.state.lock().unwrap();
-            if st.mic_test_starting == Some(test_id) {
-                st.mic_test_starting = None;
-            }
+            stop_flag.store(true, Ordering::Relaxed);
+            self.state.lock().unwrap().clear_mic_test(test_id);
+            crate::sync_tray_menu(handle);
             return Err(Error::message("error.audio_device"));
         }
 
-        let committed = {
-            let mut st = self.state.lock().unwrap();
-            if st.mic_test_starting == Some(test_id) && !st.has_active_voice_session() {
-                st.mic_test_starting = None;
-                st.mic_test = Some(ActiveMicTest {
-                    id: test_id,
-                    stop_flag: stop_flag.clone(),
-                });
-                true
-            } else {
-                if st.mic_test_starting == Some(test_id) {
-                    st.mic_test_starting = None;
-                }
-                false
-            }
-        };
-        if !committed {
-            stop_flag.store(true, Ordering::Relaxed);
-            return Err(Error::message("error.voice_busy"));
-        }
         crate::sync_tray_menu(handle);
-        Ok(())
+        let still_active = self
+            .state
+            .lock()
+            .unwrap()
+            .mic_test
+            .as_ref()
+            .is_some_and(|m| m.id == test_id);
+        Ok(still_active)
     }
 
     pub fn stop_mic_test(&self, handle: &AppHandle) {
-        let had_active = {
+        let (had_active, had_starting) = {
             let mut st = self.state.lock().unwrap();
-            st.mic_test_starting = None;
-            if let Some(active) = st.mic_test.take() {
+            let had_starting = st.mic_test_starting.take().is_some();
+            let had_active = if let Some(active) = st.mic_test.take() {
                 active.stop_flag.store(true, Ordering::Relaxed);
                 true
             } else {
                 false
-            }
+            };
+            (had_active, had_starting)
         };
-        if had_active {
+        if had_active || had_starting {
             crate::sync_tray_menu(handle);
+        }
+        if had_active {
             let _ = handle.emit_to(
                 "main",
                 "voice-event",
@@ -1237,10 +1435,30 @@ impl AudioService {
         let samples = Arc::new(Mutex::new(Vec::<i16>::with_capacity(
             CAPTURE_SAMPLE_RATE as usize * 15,
         )));
+        let (done_tx, done_rx) = watch::channel(false);
+
+        // Commit st.dictation BEFORE spawning the capture thread so an immediate capture.read()
+        // failure can never race ahead of commit and leave a dead VoicePhase::Recording session.
+        let committed = self.state.lock().unwrap().commit_dictation(
+            ActiveDictation {
+                id: session_id,
+                cancel: cancel.clone(),
+                stop_after_frames: stop_after_frames.clone(),
+                samples: samples.clone(),
+                done_rx,
+            },
+            &settings,
+            active_mode,
+        );
+        if !committed {
+            drop(capture);
+            crate::sync_tray_menu(handle);
+            return Ok(self.snapshot());
+        }
 
         let t_cancel = cancel.clone();
         let t_stop_after = stop_after_frames.clone();
-        let t_samples = samples.clone();
+        let t_samples = samples;
         let t_service = self.clone();
         let t_handle = handle.clone();
         let enable_dsp = settings.echo_cancellation;
@@ -1248,9 +1466,10 @@ impl AudioService {
         let silence_ms = settings.dictation_silence_ms;
         let sounds_enabled = settings.dictation_sounds;
 
-        let join = match std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("velt-dictation".into())
             .spawn(move || {
+                let done_guard = ThreadDoneGuard(done_tx);
                 let mut apm = if enable_dsp {
                     let cfg = ApmConfig {
                         echo_canceller: None,
@@ -1378,6 +1597,7 @@ impl AudioService {
                     }
                 }
                 drop(capture);
+                drop(done_guard);
 
                 if !t_cancel.is_cancelled() {
                     if let Some(err_msg) = capture_error {
@@ -1404,70 +1624,38 @@ impl AudioService {
                         });
                     }
                 }
-            }) {
-            Ok(join) => join,
-            Err(_) => {
-                clear_starting(self);
-                return Err(Error::message("error.audio_device"));
-            }
-        };
+            });
 
-        let committed = {
-            let mut st = self.state.lock().unwrap();
-            let valid = st
-                .dictation_starting
-                .as_ref()
-                .is_some_and(|(id, _)| *id == session_id)
-                && !cancel.is_cancelled();
-            if valid {
-                st.dictation_starting = None;
-                st.dictation = Some(ActiveDictation {
-                    id: session_id,
-                    cancel: cancel.clone(),
-                    stop_after_frames: stop_after_frames.clone(),
-                    samples,
-                    join: Some(join),
-                });
-                st.snapshot = VoiceSnapshot {
-                    mode: VoiceMode::Dictation,
-                    phase: VoicePhase::Recording,
-                    model: settings.tts_model,
-                    input_mode: settings.voice_input_mode,
-                    dictation_mode: active_mode,
-                    turn_id: None,
-                    mic_active: true,
-                    muted: false,
-                    ptt_active: active_mode == DictationMode::PushToTalk,
-                    status: Some(Message::new(if active_mode == DictationMode::AutoStop {
-                        "voice.state_listening_auto"
-                    } else {
-                        "voice.state_recording"
-                    })),
-                    error: None,
-                };
-                true
-            } else {
-                if st
-                    .dictation_starting
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == session_id)
-                {
-                    st.dictation_starting = None;
-                }
-                false
-            }
-        };
-        if !committed {
+        if spawned.is_err() {
             cancel.cancel();
             stop_after_frames.store(0, Ordering::Release);
-            return Ok(self.snapshot());
+            let rolled_back = self
+                .state
+                .lock()
+                .unwrap()
+                .fail_dictation(session_id, Message::new("error.audio_device"))
+                .is_some();
+            if rolled_back {
+                self.emit_state(handle);
+                crate::sync_tray_menu(handle);
+            }
+            return Err(Error::message("error.audio_device"));
         }
 
-        play_earcon_async(
-            settings.output_device.clone(),
-            settings.dictation_sounds,
-            EarconKind::Start,
-        );
+        let still_active = self
+            .state
+            .lock()
+            .unwrap()
+            .dictation
+            .as_ref()
+            .is_some_and(|d| d.id == session_id);
+        if still_active {
+            play_earcon_async(
+                settings.output_device.clone(),
+                settings.dictation_sounds,
+                EarconKind::Start,
+            );
+        }
         self.emit_state(handle);
         crate::sync_tray_menu(handle);
         Ok(self.snapshot())
@@ -1508,12 +1696,7 @@ impl AudioService {
             if let Some(mut active) = active {
                 active.cancel.cancel();
                 active.stop_after_frames.store(0, Ordering::Release);
-                if let Some(join) = active.join.take() {
-                    let _ = tokio::task::spawn_blocking(move || {
-                        let _ = join.join();
-                    })
-                    .await;
-                }
+                let _ = active.done_rx.wait_for(|&done| done).await;
             }
             play_earcon_async(settings.output_device.clone(), play_sound, EarconKind::Cancel);
             self.emit_state(handle);
@@ -1560,12 +1743,7 @@ impl AudioService {
             .stop_after_frames
             .store(post_frames, Ordering::Release);
 
-        if let Some(join) = active.join.take() {
-            let _ = tokio::task::spawn_blocking(move || {
-                let _ = join.join();
-            })
-            .await;
-        }
+        let _ = active.done_rx.wait_for(|&done| done).await;
 
         self.transcribe_dictation_session(handle, active.id, active.cancel, active.samples)
             .await
@@ -1578,24 +1756,17 @@ impl AudioService {
         cancel: CancellationToken,
         samples: Arc<Mutex<Vec<i16>>>,
     ) -> Result<DictationResult> {
-        let clear_transcribe = |svc: &AudioService| {
-            let mut st = svc.state.lock().unwrap();
-            if st
-                .dictation_transcribe
-                .as_ref()
-                .is_some_and(|(id, _)| *id == session_id)
-            {
-                st.dictation_transcribe = None;
-            }
-        };
-
-        if cancel.is_cancelled() {
-            clear_transcribe(self);
-            return Ok(DictationResult {
+        let cancelled_result = || {
+            Ok(DictationResult {
                 text: String::new(),
                 auto_send: false,
                 cancelled: true,
-            });
+            })
+        };
+
+        if cancel.is_cancelled() {
+            self.finish_transcribe(handle, session_id, None);
+            return cancelled_result();
         }
 
         let pcm = {
@@ -1603,29 +1774,36 @@ impl AudioService {
             std::mem::take(&mut *guard)
         };
         if pcm.is_empty() || pcm.iter().all(|&s| s == 0) {
-            clear_transcribe(self);
-            self.reset_idle(handle, Some(Message::new("error.audio_empty")));
-            return Err(Error::message("error.audio_empty"));
+            let err = Error::message("error.audio_empty");
+            if !self.finish_transcribe(handle, session_id, Some(err.0.clone())) {
+                return cancelled_result();
+            }
+            return Err(err);
         }
 
         let settings = self.assistant.config.audio_settings();
-        let key = match self.load_fish_key().await {
-            Ok(key) => key,
-            Err(err) => {
-                clear_transcribe(self);
-                self.reset_idle(handle, Some(err.0.clone()));
-                return Err(err);
+        let key = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                self.finish_transcribe(handle, session_id, None);
+                return cancelled_result();
             }
+            res = self.load_fish_key() => match res {
+                Ok(key) => key,
+                Err(err) => {
+                    if !self.finish_transcribe(handle, session_id, Some(err.0.clone())) {
+                        return cancelled_result();
+                    }
+                    return Err(err);
+                }
+            },
         };
 
         let transcribe_res = tokio::select! {
+            biased;
             _ = cancel.cancelled() => {
-                clear_transcribe(self);
-                return Ok(DictationResult {
-                    text: String::new(),
-                    auto_send: false,
-                    cancelled: true,
-                });
+                self.finish_transcribe(handle, session_id, None);
+                return cancelled_result();
             }
             res = async {
                 let wav_bytes = wav::encode_pcm16_wav(&pcm, CAPTURE_SAMPLE_RATE)?;
@@ -1639,20 +1817,22 @@ impl AudioService {
             } => res,
         };
 
-        clear_transcribe(self);
         if cancel.is_cancelled() {
-            return Ok(DictationResult {
-                text: String::new(),
-                auto_send: false,
-                cancelled: true,
-            });
+            self.finish_transcribe(handle, session_id, None);
+            return cancelled_result();
         }
 
         match transcribe_res {
+            Ok(text) if text.trim().is_empty() => {
+                let err = Error::message("error.audio_empty");
+                if !self.finish_transcribe(handle, session_id, Some(err.0.clone())) {
+                    return cancelled_result();
+                }
+                Err(err)
+            }
             Ok(text) => {
-                self.reset_idle(handle, None);
-                if text.trim().is_empty() {
-                    return Err(Error::message("error.audio_empty"));
+                if !self.finish_transcribe(handle, session_id, None) {
+                    return cancelled_result();
                 }
                 Ok(DictationResult {
                     text,
@@ -1661,7 +1841,9 @@ impl AudioService {
                 })
             }
             Err(err) => {
-                self.reset_idle(handle, Some(err.0.clone()));
+                if !self.finish_transcribe(handle, session_id, Some(err.0.clone())) {
+                    return cancelled_result();
+                }
                 Err(err)
             }
         }
@@ -1744,23 +1926,10 @@ impl AudioService {
     }
 
     fn fail_dictation(&self, handle: AppHandle, session_id: u64, error: Message) {
-        let active = {
-            let mut st = self.state.lock().unwrap();
-            if st.dictation.as_ref().is_none_or(|d| d.id != session_id) {
-                return;
-            }
-            let active = st.dictation.take();
-            st.snapshot.mic_active = false;
-            st.snapshot.ptt_active = false;
-            st.snapshot.mode = VoiceMode::Idle;
-            st.snapshot.phase = VoicePhase::Error;
-            st.snapshot.status = None;
-            st.snapshot.error = Some(error);
-            active
+        let Some(active) = self.state.lock().unwrap().fail_dictation(session_id, error) else {
+            return;
         };
-        if let Some(active) = active {
-            active.cancel.cancel();
-        }
+        active.cancel.cancel();
         self.emit_state(&handle);
         crate::sync_tray_menu(&handle);
     }
@@ -1958,11 +2127,13 @@ impl AudioService {
 
         // Spawn Capture + DSP (`sonora` AEC3 + NS + AGC2 + `earshot` VAD) thread; roll back on Err
         let (asr_input_tx, asr_input_rx) = mpsc::channel::<AsrInputMsg>(64);
+        let assistant_busy = Arc::new(AtomicBool::new(false));
         let dsp_cancel = cancel.clone();
         let dsp_muted = muted.clone();
         let dsp_ptt = ptt_active.clone();
         let dsp_mode = mode_state.clone();
         let dsp_speaker = speaker.clone();
+        let dsp_assistant_busy = assistant_busy.clone();
         let dsp_interrupt = interrupt_tx.clone();
         let enable_aec = settings.echo_cancellation;
         let enable_barge_in = settings.barge_in;
@@ -1980,6 +2151,7 @@ impl AudioService {
                     dsp_ptt,
                     dsp_mode,
                     dsp_speaker,
+                    dsp_assistant_busy,
                     dsp_interrupt,
                     asr_input_tx,
                     on_level,
@@ -2034,6 +2206,7 @@ impl AudioService {
                     mode_rx,
                     interrupt_rx,
                     speaker,
+                    assistant_busy,
                     cancel,
                 )
                 .await;
@@ -2148,7 +2321,10 @@ impl AudioService {
             {
                 call.ptt_active.store(true, Ordering::Release);
                 if call.speaker.is_playing()
-                    || matches!(st.snapshot.phase, VoicePhase::Speaking | VoicePhase::Thinking)
+                    || matches!(
+                        st.snapshot.phase,
+                        VoicePhase::Speaking | VoicePhase::Thinking | VoicePhase::ToolRunning
+                    )
                 {
                     let _ = call.interrupt_tx.try_send(());
                 }
@@ -2297,6 +2473,7 @@ impl AudioService {
         mode_rx: watch::Receiver<(u64, VoiceInputMode)>,
         mut interrupt_rx: mpsc::Receiver<()>,
         speaker: Arc<SpeakerHandle>,
+        assistant_busy: Arc<AtomicBool>,
         cancel: CancellationToken,
     ) {
         let (asr_ctrl_tx, asr_ctrl_rx) = mpsc::channel::<AsrCtrl>(32);
@@ -2330,6 +2507,7 @@ impl AudioService {
 
         let session_start = Instant::now();
         let mut last_activity = Instant::now();
+        let mut ignore_asr_until: Option<Instant> = None;
         let mut idle_tick = tokio::time::interval(Duration::from_secs(5));
         let mut exit_error: Option<Message> = None;
 
@@ -2427,6 +2605,10 @@ impl AudioService {
         };
 
         loop {
+            assistant_busy.store(
+                active_turn_id.is_some() || active_tts_gen.is_some(),
+                Ordering::Release,
+            );
             tokio::select! {
                 _ = cancel.cancelled() => break,
 
@@ -2447,6 +2629,7 @@ impl AudioService {
 
                 Some(_) = interrupt_rx.recv() => {
                     last_activity = Instant::now();
+                    ignore_asr_until = None;
                     cancel_tts(
                         &mut active_tts_tx,
                         &mut active_tts_cancel,
@@ -2481,6 +2664,9 @@ impl AudioService {
                         exit_error = Some(Message::new("error.audio_device"));
                         break;
                     }
+                    if !settings.barge_in && active_turn_id.is_none() {
+                        ignore_asr_until = Some(Instant::now() + Duration::from_millis(300));
+                    }
                     if let Some(err) = error {
                         tts_failed_for_turn = true;
                         let turn_done = active_turn_id.is_none();
@@ -2513,12 +2699,22 @@ impl AudioService {
                         }
                         AsrBridgeEvent::Event(ev) => ev,
                     };
+                    let block_asr_interrupt = should_block_asr_interrupt(
+                        settings.barge_in,
+                        speaker.is_playing(),
+                        active_turn_id.is_some(),
+                        active_tts_gen.is_some(),
+                        ignore_asr_until,
+                        Instant::now(),
+                    );
                     match ev {
-                        fish::AsrRealtimeEvent::SpeechStart => {
+                        fish::AsrRealtimeEvent::SpeechStart if !block_asr_interrupt => {
                             last_activity = Instant::now();
                         }
                         fish::AsrRealtimeEvent::UserTurnTaken => {
-                            last_activity = Instant::now();
+                            if !block_asr_interrupt {
+                                last_activity = Instant::now();
+                            }
                             if settings.barge_in
                                 && (speaker.is_playing()
                                     || active_turn_id.is_some()
@@ -2543,6 +2739,9 @@ impl AudioService {
                             }
                         }
                         fish::AsrRealtimeEvent::Draft { text } => {
+                            if block_asr_interrupt {
+                                continue;
+                            }
                             last_activity = Instant::now();
                             if !text.is_empty() {
                                 let _ = handle.emit_to("main", "voice-event", VoiceEvent::LiveCaption {
@@ -2552,10 +2751,10 @@ impl AudioService {
                             }
                         }
                         fish::AsrRealtimeEvent::Committed { text, user_turn } => {
-                            last_activity = Instant::now();
-                            if !user_turn || text.trim().is_empty() {
+                            if !user_turn || text.trim().is_empty() || block_asr_interrupt {
                                 continue;
                             }
+                            last_activity = Instant::now();
                             let _ = handle.emit_to("main", "voice-event", VoiceEvent::LiveCaption {
                                 text: text.clone(),
                                 is_final: true,
@@ -2573,6 +2772,7 @@ impl AudioService {
                             }
                             tts_failed_for_turn = false;
                             lagged_turn = false;
+                            assistant_busy.store(true, Ordering::Release);
                             self.update_state(&handle, |snap| {
                                 if snap.mode == VoiceMode::Call {
                                     snap.phase = VoicePhase::Thinking;
@@ -2863,6 +3063,7 @@ impl AudioService {
         }
 
         // Clean unconditional teardown
+        assistant_busy.store(false, Ordering::Release);
         cancel.cancel();
         cancel_tts(
             &mut active_tts_tx,
@@ -2907,23 +3108,21 @@ impl AudioService {
         }
     }
 
-    fn reset_idle(&self, handle: &AppHandle, error: Option<Message>) {
-        {
-            let mut st = self.state.lock().unwrap();
-            st.snapshot.mode = VoiceMode::Idle;
-            st.snapshot.phase = if error.is_some() {
-                VoicePhase::Error
-            } else {
-                VoicePhase::Idle
-            };
-            st.snapshot.mic_active = false;
-            st.snapshot.muted = false;
-            st.snapshot.ptt_active = false;
-            st.snapshot.turn_id = None;
-            st.snapshot.status = None;
-            st.snapshot.error = error;
+    fn finish_transcribe(
+        &self,
+        handle: &AppHandle,
+        session_id: u64,
+        error: Option<Message>,
+    ) -> bool {
+        let owned = self
+            .state
+            .lock()
+            .unwrap()
+            .finish_transcribe(session_id, error);
+        if owned {
+            self.emit_state(handle);
         }
-        self.emit_state(handle);
+        owned
     }
 
     fn update_state(&self, handle: &AppHandle, change: impl FnOnce(&mut VoiceSnapshot)) {
@@ -3537,20 +3736,39 @@ async fn run_live_tts_session_with<S, Fut>(
     writer_cancel.cancel();
     let _ = tokio::time::timeout(Duration::from_millis(250), writer).await;
 
-    let speaker_failed = tts_sink.has_failed();
     if !cancel.is_cancelled() {
-        if speaking_announced && tts_error.is_none() && !speaker_failed {
-            tts_sink.drain().await;
+        if speaking_announced && tts_error.is_none() && !tts_sink.has_failed() {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {}
+                _ = tts_sink.drain() => {}
+            }
         }
-        if speaking_announced {
-            let _ = asr_ctrl_tx.try_send(AsrCtrl::AgentSpeaking(false));
+        if !cancel.is_cancelled() {
+            let speaker_failed = tts_sink.has_failed();
+            if speaking_announced {
+                let _ = asr_ctrl_tx.try_send(AsrCtrl::AgentSpeaking(false));
+            }
+            let _ = tts_done_tx.send(TtsTaskEvent::Finished {
+                gen_id,
+                error: tts_error,
+                speaker_failed,
+            });
         }
-        let _ = tts_done_tx.send(TtsTaskEvent::Finished {
-            gen_id,
-            error: tts_error,
-            speaker_failed,
-        });
     }
+}
+
+fn compute_effective_aec_delay_ms(
+    playback_latency_ms: u32,
+    capture_latency_ms: u32,
+    render_occupied_samples: usize,
+) -> i32 {
+    let queued_render_ms =
+        ((render_occupied_samples * 1000) / PLAYBACK_SAMPLE_RATE as usize) as u32;
+    playback_latency_ms
+        .saturating_add(capture_latency_ms)
+        .saturating_sub(queued_render_ms)
+        .clamp(0, 400) as i32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3564,6 +3782,7 @@ fn run_call_capture_dsp(
     ptt_active: Arc<AtomicBool>,
     mode_state: Arc<AtomicU64>,
     speaker: Arc<SpeakerHandle>,
+    assistant_busy: Arc<AtomicBool>,
     interrupt_tx: mpsc::Sender<()>,
     asr_input_tx: mpsc::Sender<AsrInputMsg>,
     on_level: Channel<Response>,
@@ -3604,14 +3823,17 @@ fn run_call_capture_dsp(
     let mut send_buf = Vec::<u8>::with_capacity(2048);
     let mut speech_hangover_frames: u32 = 0; // ~1.8s = 112 * 16ms frames
     let mut barge_in_frames: u32 = 0;
+    let mut no_barge_in_gate = NoBargeInGate::new();
     let mut ptt_was_active = false;
     let mut ptt_post_roll_frames: u32 = 0;
     let mut local_epoch = unpack_call_mode(mode_state.load(Ordering::Acquire)).0;
     let mut was_muted = false;
     let mut last_meter = Instant::now();
 
-    let max_render_backlog = PLAYBACK_SAMPLE_RATE as usize / 4; // 250 ms @ 24 kHz
-    let target_render_backlog = PLAYBACK_SAMPLE_RATE as usize / 16; // ~62 ms @ 24 kHz
+    let (max_render_backlog, target_render_backlog) = PlaybackStream::render_tap_backlog_limits();
+
+    // Flush any startup residue accumulated while APM/VAD initialized before capture started
+    while render_cons.try_pop().is_some() {}
 
     while !cancel.is_cancelled() {
         if capture.read(&mut raw_frame).is_err() {
@@ -3644,6 +3866,7 @@ fn run_call_capture_dsp(
                 ptt_was_active = false;
                 ptt_post_roll_frames = 0;
                 barge_in_frames = 0;
+                no_barge_in_gate.reset();
                 speaker.set_ducked(false);
             }
             was_muted = is_muted;
@@ -3652,12 +3875,16 @@ fn run_call_capture_dsp(
         // Always step Sonora WebRTC APM (AEC3 + NS + AGC2 + HPF) in 10 ms 1:1 render/capture pairs
         // (even during silence and while muted) so AEC3 never hits RenderUnderrun or loses alignment.
         if let Some(ref mut proc) = apm {
-            let delay_ms = (speaker.playback_latency_ms().saturating_add(capture_latency_ms))
-                .clamp(10, 400) as i32;
+            let playback_latency_ms = speaker.playback_latency_ms();
             apm_in_queue.extend_from_slice(&raw_frame);
             while apm_in_queue.len() >= APM_FRAME {
                 render_block_24k.fill(0);
                 let _ = render_cons.pop_slice(&mut render_block_24k);
+                let delay_ms = compute_effective_aec_delay_ms(
+                    playback_latency_ms,
+                    capture_latency_ms,
+                    render_cons.occupied_len(),
+                );
                 let _ = proc.process_render_i16(&render_block_24k, &mut render_out_24k);
                 let _ = proc.set_stream_delay_ms(delay_ms);
 
@@ -3703,10 +3930,26 @@ fn run_call_capture_dsp(
                 ptt_was_active = false;
                 ptt_post_roll_frames = 0;
                 barge_in_frames = 0;
+                no_barge_in_gate.reset();
                 speaker.set_ducked(false);
             }
             let ptt_mode = cur_mode == VoiceInputMode::PushToTalk;
             let speaking = speaker.is_playing();
+            let block_handsfree_input = no_barge_in_gate.should_block(
+                enable_barge_in,
+                ptt_mode,
+                speaking,
+                assistant_busy.load(Ordering::Acquire),
+                speaker.playback_latency_ms(),
+                capture_latency_ms,
+            );
+            if block_handsfree_input {
+                send_buf.clear();
+                pre_roll.clear();
+                speech_hangover_frames = 0;
+                barge_in_frames = 0;
+                speaker.set_ducked(false);
+            }
 
             // Backchannel-tolerant barge-in during assistant playback
             if speaking && enable_barge_in && !ptt_mode {
@@ -3752,6 +3995,10 @@ fn run_call_capture_dsp(
                 } else {
                     false
                 }
+            } else if block_handsfree_input {
+                ptt_was_active = false;
+                ptt_post_roll_frames = 0;
+                false
             } else {
                 ptt_was_active = false;
                 ptt_post_roll_frames = 0;
@@ -3813,7 +4060,11 @@ fn run_call_capture_dsp(
 
             if !speaking && last_meter.elapsed() >= Duration::from_millis(33) {
                 last_meter = Instant::now();
-                let meter = compute_meter_frame(1, is_voice, &vad_frame);
+                let meter = if block_handsfree_input {
+                    silence_meter_frame()
+                } else {
+                    compute_meter_frame(1, is_voice, &vad_frame)
+                };
                 let _ = on_level.send(Response::new(meter.to_vec()));
             }
         }
@@ -4264,6 +4515,26 @@ mod tests {
         speaking_called: Arc<AtomicBool>,
         failed: Arc<AtomicBool>,
         pushed_samples: Arc<AtomicU64>,
+        fail_on_drain: bool,
+        drain_entered: Option<Arc<tokio::sync::Notify>>,
+        drain_release: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    impl MockTtsSink {
+        fn new(
+            speaking_called: Arc<AtomicBool>,
+            failed: Arc<AtomicBool>,
+            pushed_samples: Arc<AtomicU64>,
+        ) -> Self {
+            Self {
+                speaking_called,
+                failed,
+                pushed_samples,
+                fail_on_drain: false,
+                drain_entered: None,
+                drain_release: None,
+            }
+        }
     }
 
     impl LiveTtsSink for MockTtsSink {
@@ -4285,7 +4556,17 @@ mod tests {
         }
 
         fn drain(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
-            Box::pin(async {})
+            Box::pin(async move {
+                if let Some(entered) = &self.drain_entered {
+                    entered.notify_waiters();
+                }
+                if let Some(release) = &self.drain_release {
+                    release.notified().await;
+                }
+                if self.fail_on_drain {
+                    self.failed.store(true, Ordering::Release);
+                }
+            })
         }
     }
 
@@ -4323,11 +4604,11 @@ mod tests {
             let (feed_tx, feed_rx) = mpsc::unbounded_channel::<TtsFeed>();
             let (asr_ctrl_tx, _asr_ctrl_rx) = mpsc::channel::<AsrCtrl>(8);
             let (done_tx, mut done_rx) = mpsc::unbounded_channel::<TtsTaskEvent>();
-            let sink = MockTtsSink {
-                speaking_called: Arc::new(AtomicBool::new(false)),
-                failed: Arc::new(AtomicBool::new(false)),
-                pushed_samples: Arc::new(AtomicU64::new(0)),
-            };
+            let sink = MockTtsSink::new(
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(0)),
+            );
             let cancel = CancellationToken::new();
             let task = tokio::spawn(run_live_tts_session_with(
                 feed_rx,
@@ -4392,11 +4673,11 @@ mod tests {
             let (asr_ctrl_tx2, mut asr_ctrl_rx2) = mpsc::channel::<AsrCtrl>(8);
             let (done_tx2, mut done_rx2) = mpsc::unbounded_channel::<TtsTaskEvent>();
             let speaking2 = Arc::new(AtomicBool::new(false));
-            let sink2 = MockTtsSink {
-                speaking_called: speaking2.clone(),
-                failed: Arc::new(AtomicBool::new(false)),
-                pushed_samples: Arc::new(AtomicU64::new(0)),
-            };
+            let sink2 = MockTtsSink::new(
+                speaking2.clone(),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(0)),
+            );
             let task2 = tokio::spawn(run_live_tts_session_with(
                 feed_rx2,
                 sink2,
@@ -4450,11 +4731,11 @@ mod tests {
             let (feed_tx3, feed_rx3) = mpsc::unbounded_channel::<TtsFeed>();
             let (asr_ctrl_tx3, _asr_ctrl_rx3) = mpsc::channel::<AsrCtrl>(8);
             let (done_tx3, mut done_rx3) = mpsc::unbounded_channel::<TtsTaskEvent>();
-            let sink3 = MockTtsSink {
-                speaking_called: Arc::new(AtomicBool::new(false)),
-                failed: Arc::new(AtomicBool::new(false)),
-                pushed_samples: Arc::new(AtomicU64::new(0)),
-            };
+            let sink3 = MockTtsSink::new(
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(0)),
+            );
             let task3 = tokio::spawn(run_live_tts_session_with(
                 feed_rx3,
                 sink3,
@@ -4486,6 +4767,317 @@ mod tests {
                 .unwrap();
             srv3.abort();
         });
+    }
+
+    #[test]
+    fn live_tts_reports_speaker_failure_during_drain_and_aborts_on_cancel() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let msgpack_str_map = |pairs: &[(&str, &str)]| -> Vec<u8> {
+                let mut out = vec![0x80u8 | (pairs.len() as u8)];
+                for &(k, v) in pairs {
+                    out.push(0xa0 | (k.len() as u8));
+                    out.extend_from_slice(k.as_bytes());
+                    out.push(0xa0 | (v.len() as u8));
+                    out.extend_from_slice(v.as_bytes());
+                }
+                out
+            };
+            let make_audio_frame = || -> Vec<u8> {
+                let mut f = vec![0x82u8];
+                f.push(0xa5);
+                f.extend_from_slice(b"event");
+                f.push(0xa5);
+                f.extend_from_slice(b"audio");
+                f.push(0xa5);
+                f.extend_from_slice(b"audio");
+                f.push(0xc4);
+                f.push(4);
+                f.extend_from_slice(&[1, 0, 2, 0]);
+                f
+            };
+            let finish_stop_frame = msgpack_str_map(&[("event", "finish"), ("reason", "stop")]);
+
+            // Case 1: Speaker fails DURING drain().await after WS already sent finish(stop)
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("ws://{}", listener.local_addr().unwrap());
+            let audio_frame = make_audio_frame();
+            let finish_frame = finish_stop_frame.clone();
+            let srv = tokio::spawn(async move {
+                if let Ok((stream, _)) = listener.accept().await
+                    && let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await
+                {
+                    let _ = ws.send(WsMsg::Binary(audio_frame.into())).await;
+                    let _ = ws.send(WsMsg::Binary(finish_frame.into())).await;
+                    let _ = ws.next().await;
+                }
+            });
+            let (feed_tx, feed_rx) = mpsc::unbounded_channel::<TtsFeed>();
+            let (asr_ctrl_tx, mut asr_ctrl_rx) = mpsc::channel::<AsrCtrl>(8);
+            let (done_tx, mut done_rx) = mpsc::unbounded_channel::<TtsTaskEvent>();
+            let mut sink = MockTtsSink::new(
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(0)),
+            );
+            sink.fail_on_drain = true;
+            let task = tokio::spawn(run_live_tts_session_with(
+                feed_rx,
+                sink,
+                asr_ctrl_tx,
+                done_tx,
+                10,
+                CancellationToken::new(),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+                async move {
+                    let (ws, _) = tokio_tungstenite::connect_async(&url).await.unwrap();
+                    Ok(ws)
+                },
+            ));
+            let _keep_alive = feed_tx;
+            let ev = tokio::time::timeout(Duration::from_secs(2), done_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            match ev {
+                TtsTaskEvent::Finished {
+                    gen_id,
+                    error,
+                    speaker_failed,
+                } => {
+                    assert_eq!(gen_id, 10);
+                    assert!(error.is_none());
+                    assert!(
+                        speaker_failed,
+                        "speaker failure occurring during drain().await must be reported"
+                    );
+                }
+            }
+            assert!(matches!(
+                asr_ctrl_rx.try_recv(),
+                Ok(AsrCtrl::AgentSpeaking(true))
+            ));
+            assert!(matches!(
+                asr_ctrl_rx.try_recv(),
+                Ok(AsrCtrl::AgentSpeaking(false))
+            ));
+            tokio::time::timeout(Duration::from_secs(2), task)
+                .await
+                .unwrap()
+                .unwrap();
+            srv.abort();
+
+            // Case 2: Cancellation mid-drain exits promptly without duplicate AgentSpeaking(false) or Finished
+            let listener2 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url2 = format!("ws://{}", listener2.local_addr().unwrap());
+            let audio_frame2 = make_audio_frame();
+            let finish_frame2 = finish_stop_frame;
+            let srv2 = tokio::spawn(async move {
+                if let Ok((stream, _)) = listener2.accept().await
+                    && let Ok(mut ws) = tokio_tungstenite::accept_async(stream).await
+                {
+                    let _ = ws.send(WsMsg::Binary(audio_frame2.into())).await;
+                    let _ = ws.send(WsMsg::Binary(finish_frame2.into())).await;
+                    let _ = ws.next().await;
+                }
+            });
+            let (feed_tx2, feed_rx2) = mpsc::unbounded_channel::<TtsFeed>();
+            let (asr_ctrl_tx2, mut asr_ctrl_rx2) = mpsc::channel::<AsrCtrl>(8);
+            let (done_tx2, mut done_rx2) = mpsc::unbounded_channel::<TtsTaskEvent>();
+            let drain_entered = Arc::new(tokio::sync::Notify::new());
+            let drain_release = Arc::new(tokio::sync::Notify::new());
+            let mut sink2 = MockTtsSink::new(
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicU64::new(0)),
+            );
+            sink2.drain_entered = Some(drain_entered.clone());
+            sink2.drain_release = Some(drain_release);
+            let cancel2 = CancellationToken::new();
+            let task2 = tokio::spawn(run_live_tts_session_with(
+                feed_rx2,
+                sink2,
+                asr_ctrl_tx2,
+                done_tx2,
+                11,
+                cancel2.clone(),
+                Duration::from_secs(2),
+                Duration::from_secs(2),
+                async move {
+                    let (ws, _) = tokio_tungstenite::connect_async(&url2).await.unwrap();
+                    Ok(ws)
+                },
+            ));
+            let _keep_alive2 = feed_tx2;
+            tokio::time::timeout(Duration::from_secs(2), drain_entered.notified())
+                .await
+                .unwrap();
+            cancel2.cancel();
+            tokio::time::timeout(Duration::from_secs(2), task2)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(
+                asr_ctrl_rx2.try_recv(),
+                Ok(AsrCtrl::AgentSpeaking(true))
+            ));
+            assert!(asr_ctrl_rx2.try_recv().is_err());
+            assert!(done_rx2.try_recv().is_err());
+            srv2.abort();
+        });
+    }
+
+    #[test]
+    fn barge_in_false_blocks_asr_interrupts_and_dsp_echo_tail() {
+        let now = Instant::now();
+        let future_guard = Some(now + Duration::from_millis(250));
+        let expired_guard = Some(now - Duration::from_millis(10));
+
+        // When barge_in is enabled, ASR interrupts are never blocked
+        assert!(!should_block_asr_interrupt(
+            true, true, true, true, future_guard, now
+        ));
+        // When barge_in is disabled, any active playback, turn, TTS, or post-playback guard blocks
+        assert!(should_block_asr_interrupt(
+            false, true, false, false, None, now
+        ));
+        assert!(should_block_asr_interrupt(
+            false, false, true, false, None, now
+        ));
+        assert!(should_block_asr_interrupt(
+            false, false, false, true, None, now
+        ));
+        assert!(should_block_asr_interrupt(
+            false, false, false, false, future_guard, now
+        ));
+        assert!(!should_block_asr_interrupt(
+            false, false, false, false, expired_guard, now
+        ));
+
+        // DSP NoBargeInGate: blocks during busy, speaking, and post-playback acoustic tail
+        let mut gate = NoBargeInGate::new();
+        assert!(!gate.should_block(false, false, false, false, 40, 20));
+        assert!(gate.should_block(false, false, false, true, 40, 20)); // Thinking / ToolRunning
+        assert!(gate.should_block(false, false, true, true, 40, 20)); // Speaking
+
+        // Playback stops: must remain blocked for tail_ms = (40 + 20 + 220) = 280 ms -> 18 frames
+        let mut blocked_tail_frames = 0;
+        for _ in 0..40 {
+            if gate.should_block(false, false, false, false, 40, 20) {
+                blocked_tail_frames += 1;
+            } else {
+                break;
+            }
+        }
+        assert_eq!(blocked_tail_frames, 18);
+        assert!(!gate.should_block(false, false, false, false, 40, 20));
+
+        // Explicit PTT mode and barge_in: true are never blocked by the hands-free no-barge-in gate
+        assert!(!gate.should_block(false, true, true, true, 40, 20));
+        assert!(!gate.should_block(true, false, true, true, 40, 20));
+    }
+
+    #[test]
+    fn effective_aec_delay_subtracts_render_backlog_without_negative_clamp() {
+        assert_eq!(compute_effective_aec_delay_ms(25, 20, 0), 45);
+        assert_eq!(compute_effective_aec_delay_ms(25, 20, 240), 35); // 10 ms queued
+        assert_eq!(compute_effective_aec_delay_ms(25, 20, 960), 5); // 40 ms queued
+        assert_eq!(compute_effective_aec_delay_ms(25, 20, 1500), 0); // 62.5 ms -> clamped to 0, never negative
+        assert_eq!(compute_effective_aec_delay_ms(300, 200, 0), 400); // upper clamp
+    }
+
+    #[test]
+    fn dictation_mic_test_and_transcribe_ownership_prevent_races_and_clobbers() {
+        let mut st = AudioState {
+            snapshot: VoiceSnapshot::default(),
+            mic_test: None,
+            mic_test_starting: None,
+            dictation: None,
+            dictation_starting: None,
+            dictation_transcribe: None,
+            read_aloud: None,
+            read_aloud_starting: None,
+            call: None,
+            call_connecting: None,
+        };
+        let settings = AudioSettings::default();
+
+        // 1. Commit-first dictation allows immediate frame-0 failure to clean up completely
+        let cancel1 = CancellationToken::new();
+        st.dictation_starting = Some((1, cancel1.clone()));
+        assert!(st.is_mic_active());
+        let (_done_tx, done_rx) = watch::channel(false);
+        assert!(st.commit_dictation(
+            ActiveDictation {
+                id: 1,
+                cancel: cancel1,
+                stop_after_frames: Arc::new(AtomicU32::new(u32::MAX)),
+                samples: Arc::new(Mutex::new(Vec::new())),
+                done_rx,
+            },
+            &settings,
+            DictationMode::AutoStop,
+        ));
+        assert_eq!(st.snapshot.mode, VoiceMode::Dictation);
+        assert_eq!(st.snapshot.phase, VoicePhase::Recording);
+        assert!(st.fail_dictation(1, Message::new("error.audio_device")).is_some());
+        assert!(st.dictation.is_none());
+        assert_eq!(st.snapshot.mode, VoiceMode::Idle);
+        assert_eq!(st.snapshot.phase, VoicePhase::Error);
+        assert!(!st.is_mic_active());
+
+        // 2. Cancelled mic test start returns Cancelled (not Busy) and never leaks is_mic_active()
+        st.mic_test_starting = Some(10);
+        assert!(st.is_mic_active());
+        st.mic_test_starting = None; // simulated stop_mic_test during CaptureStream::open
+        assert_eq!(
+            st.commit_mic_test(10, Arc::new(AtomicBool::new(false))),
+            MicTestCommit::Cancelled
+        );
+        assert!(st.mic_test.is_none());
+        assert!(!st.is_mic_active());
+
+        // Committed mic test clears cleanly on immediate capture failure
+        st.mic_test_starting = Some(11);
+        assert_eq!(
+            st.commit_mic_test(11, Arc::new(AtomicBool::new(false))),
+            MicTestCommit::Committed
+        );
+        assert!(st.is_mic_active());
+        assert!(st.clear_mic_test(11));
+        assert!(!st.is_mic_active());
+
+        // 3. Atomic finish_transcribe never clobbers a newly started session after cancel
+        let t_cancel = CancellationToken::new();
+        st.dictation_transcribe = Some((20, t_cancel));
+        st.snapshot.mode = VoiceMode::Dictation;
+        st.snapshot.phase = VoicePhase::Transcribing;
+        // Simulate cancel + brand-new call starting before old transcription finishes
+        st.dictation_transcribe = None;
+        st.snapshot.mode = VoiceMode::Call;
+        st.snapshot.phase = VoicePhase::Listening;
+        st.snapshot.mic_active = true;
+        st.snapshot.error = None;
+        assert!(!st.finish_transcribe(20, Some(Message::new("error.audio_empty"))));
+        assert_eq!(st.snapshot.mode, VoiceMode::Call);
+        assert_eq!(st.snapshot.phase, VoicePhase::Listening);
+        assert!(st.snapshot.mic_active);
+        assert!(st.snapshot.error.is_none());
+
+        // 4. Owned finish_transcribe with error.audio_empty transitions atomically to Error
+        st.dictation_transcribe = Some((21, CancellationToken::new()));
+        st.snapshot.mode = VoiceMode::Dictation;
+        st.snapshot.phase = VoicePhase::Transcribing;
+        st.snapshot.mic_active = false;
+        assert!(st.finish_transcribe(21, Some(Message::new("error.audio_empty"))));
+        assert!(st.dictation_transcribe.is_none());
+        assert_eq!(st.snapshot.mode, VoiceMode::Idle);
+        assert_eq!(st.snapshot.phase, VoicePhase::Error);
+        assert_eq!(st.snapshot.error.as_ref().unwrap().key, "error.audio_empty");
     }
 
     #[test]

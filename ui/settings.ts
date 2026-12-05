@@ -177,6 +177,7 @@ export class SettingsPanel {
   private recordingShortcut = false;
   private audioDevices: AudioDevices | null = null;
   private micTestActive = false;
+  private micTestGen = 0;
   private micVisualizer: AudioVisualizer | null = null;
   private voiceCatalogOpen = false;
   private voiceCatalogScope: "licensed" | "community" | "mine" = "licensed";
@@ -599,12 +600,20 @@ export class SettingsPanel {
   }
 
   onMicTestEnded(error: Message | null) {
+    this.micTestGen += 1;
     this.stopMicTest(false);
     if (error) this.setStatus(messageText(error), true);
   }
 
   private stopMicTest(notifyBackend = true) {
-    if (!this.micTestActive) return;
+    this.micTestGen += 1;
+    const wasStarting = this.activeTasks.has("mic-test");
+    if (!this.micTestActive) {
+      if (notifyBackend && wasStarting) {
+        void invoke("stop_mic_test").catch(() => {});
+      }
+      return;
+    }
     this.micTestActive = false;
     this.micVisualizer?.stop();
     this.micVisualizer = null;
@@ -1862,10 +1871,12 @@ export class SettingsPanel {
       const channel = new Channel<ArrayBuffer>();
       const viz = new AudioVisualizer(canvas, "meter");
       channel.onmessage = (frame) => viz.pushFrame(frame);
+      const gen = ++this.micTestGen;
       await this.runScoped("mic-test", button, async (isCurrent) => {
-        await invoke("start_mic_test", { device, onLevel: channel });
-        if (!isCurrent()) {
-          void invoke("stop_mic_test").catch(() => {});
+        const started = await invoke<boolean>("start_mic_test", { device, onLevel: channel });
+        if (!started || !isCurrent() || this.micTestGen !== gen) {
+          viz.stop();
+          if (started) void invoke("stop_mic_test").catch(() => {});
           return;
         }
         this.micTestActive = true;

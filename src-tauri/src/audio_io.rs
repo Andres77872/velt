@@ -721,6 +721,14 @@ mod platform {
         pub fn has_failed(&self) -> bool {
             self.failed
         }
+
+        pub const fn render_tap_backlog_limits() -> (usize, usize) {
+            // Linux taps pre-buffer alongside pa_simple_write (maxlength = 80 ms, tlength = 40 ms),
+            // so allow the initial burst prefill without truncating early speech reference.
+            let max = (PLAYBACK_SAMPLE_RATE as usize * 120) / 1000; // 120 ms
+            let target = (PLAYBACK_SAMPLE_RATE as usize * 40) / 1000; // 40 ms
+            (max, target)
+        }
     }
 
     impl Drop for PlaybackStream {
@@ -740,6 +748,62 @@ fn step_linear_fade(fade_start: f32, fade_remaining: &mut usize, fade_total: usi
     }
     *fade_remaining -= 1;
     fade_start * (*fade_remaining as f32 / fade_total as f32)
+}
+
+#[cfg(any(target_os = "macos", test))]
+const MACOS_RENDER_TAP_TAIL_SAMPLES: usize = 240; // 10 ms @ 24 kHz
+
+#[cfg(any(target_os = "macos", test))]
+struct MacRenderTapGate {
+    active: bool,
+    tail_samples: usize,
+    tap_frac: f64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl MacRenderTapGate {
+    const fn new() -> Self {
+        Self {
+            active: false,
+            tail_samples: 0,
+            tap_frac: 0.0,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.active = false;
+        self.tail_samples = 0;
+        self.tap_frac = 0.0;
+    }
+
+    fn step<F: FnMut(i16)>(&mut self, rendering_audio: bool, val: f32, step: f64, mut emit: F) {
+        if rendering_audio {
+            if !self.active {
+                self.active = true;
+                self.tap_frac = 0.0;
+            }
+            self.tail_samples = MACOS_RENDER_TAP_TAIL_SAMPLES;
+        }
+        if !self.active {
+            return;
+        }
+        self.tap_frac += step;
+        while self.tap_frac >= 1.0 {
+            self.tap_frac -= 1.0;
+            let sample = (val.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+            emit(sample);
+            if !rendering_audio {
+                if self.tail_samples > 0 {
+                    self.tail_samples -= 1;
+                }
+                if self.tail_samples == 0 {
+                    self.active = false;
+                    self.tap_frac = 0.0;
+                    break;
+                }
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1002,7 +1066,7 @@ mod platform {
             let step = PLAYBACK_SAMPLE_RATE as f64 / out_rate;
             let fade_total = ((out_rate * 0.006) as usize).max(16);
             let mut frac = 0.0f64;
-            let mut tap_frac = 0.0f64;
+            let mut tap_gate = MacRenderTapGate::new();
             let mut curr = 0.0f32;
             let mut next = 0.0f32;
             let mut last_val = 0.0f32;
@@ -1022,6 +1086,8 @@ mod platform {
                             if last_val.abs() > 1e-5 {
                                 fade_start = last_val;
                                 fade_remaining = fade_total;
+                            } else {
+                                tap_gate.reset();
                             }
                         }
                         let is_paused = paused_cb.load(Ordering::Acquire);
@@ -1032,7 +1098,8 @@ mod platform {
                         was_paused = is_paused;
 
                         for frame in data.chunks_mut(channels.max(1)) {
-                            let val = if fade_remaining > 0 {
+                            let was_fading = fade_remaining > 0;
+                            let val = if was_fading {
                                 step_linear_fade(fade_start, &mut fade_remaining, fade_total)
                             } else if is_paused {
                                 0.0
@@ -1052,14 +1119,18 @@ mod platform {
                             for slot in frame.iter_mut() {
                                 *slot = val;
                             }
-                            // Tap exact rendered audio at 24 kHz DAC playout cadence for AEC3
-                            tap_frac += step;
-                            while tap_frac >= 1.0 {
-                                tap_frac -= 1.0;
-                                if let Some(ref mut prod) = render_tap {
-                                    let s = (val.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+                            // Tap exact rendered audio at 24 kHz DAC playout cadence ONLY while
+                            // active audio is playing (plus a 10 ms tail) so idle silence never
+                            // builds an acausal backlog ahead of TTS onset for AEC3.
+                            let rendering_audio = was_fading
+                                || (!is_paused
+                                    && (!consumer.is_empty()
+                                        || curr.abs() > 1e-6
+                                        || next.abs() > 1e-6));
+                            if let Some(ref mut prod) = render_tap {
+                                tap_gate.step(rendering_audio, val, step, |s| {
                                     let _ = prod.try_push(s);
-                                }
+                                });
                             }
                         }
                     },
@@ -1152,6 +1223,13 @@ mod platform {
         pub fn has_failed(&self) -> bool {
             self.failed.load(Ordering::Relaxed)
         }
+
+        pub const fn render_tap_backlog_limits() -> (usize, usize) {
+            // macOS taps right at CoreAudio DAC playout; keep standing backlog strictly causal.
+            let max = (PLAYBACK_SAMPLE_RATE as usize * 40) / 1000; // 40 ms (960 samples)
+            let target = (PLAYBACK_SAMPLE_RATE as usize * 10) / 1000; // 10 ms (240 samples = 1 APM frame)
+            (max, target)
+        }
     }
 
     #[cfg(test)]
@@ -1204,5 +1282,59 @@ mod common_tests {
         assert_eq!(remaining, 0);
         assert_eq!(prev, 0.0);
         assert_eq!(step_linear_fade(start, &mut remaining, total), 0.0);
+    }
+
+    #[test]
+    fn macos_render_tap_omits_idle_silence_and_flushes_short_tail() {
+        let mut gate = MacRenderTapGate::new();
+        let step = PLAYBACK_SAMPLE_RATE as f64 / 48_000.0; // 0.5 (48 kHz -> 24 kHz)
+        let mut tapped = Vec::<i16>::new();
+
+        // 500 ms of idle silence before TTS starts must push ZERO samples
+        for _ in 0..24_000 {
+            gate.step(false, 0.0, step, |s| tapped.push(s));
+        }
+        assert!(tapped.is_empty());
+
+        // 40 ms of active audio @ 48 kHz = 1,920 frames -> 960 samples @ 24 kHz
+        for _ in 0..1_920 {
+            gate.step(true, 0.5, step, |s| tapped.push(s));
+        }
+        assert_eq!(tapped.len(), 960);
+        assert!(tapped.iter().all(|&s| s > 15_000));
+
+        // Returning to silence flushes exactly MACOS_RENDER_TAP_TAIL_SAMPLES (10 ms) and stops
+        tapped.clear();
+        for _ in 0..24_000 {
+            gate.step(false, 0.0, step, |s| tapped.push(s));
+        }
+        assert_eq!(tapped.len(), MACOS_RENDER_TAP_TAIL_SAMPLES);
+        assert!(tapped.iter().all(|&s| s == 0));
+
+        // Reset clears active tail cleanly
+        gate.step(true, 0.5, step, |_| {});
+        gate.reset();
+        tapped.clear();
+        for _ in 0..1_000 {
+            gate.step(false, 0.0, step, |s| tapped.push(s));
+        }
+        assert!(tapped.is_empty());
+    }
+
+    #[test]
+    fn platform_render_tap_backlog_limits_stay_causal() {
+        let (max_samples, target_samples) = PlaybackStream::render_tap_backlog_limits();
+        assert!(target_samples >= 240); // >= 10 ms (1 RENDER_APM_FRAME)
+        assert!(max_samples > target_samples);
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(max_samples, 960); // 40 ms
+            assert_eq!(target_samples, 240); // 10 ms
+        }
+        #[cfg(target_os = "linux")]
+        {
+            assert_eq!(max_samples, 2_880); // 120 ms (preserves 80 ms PA burst prefill)
+            assert_eq!(target_samples, 960); // 40 ms
+        }
     }
 }
