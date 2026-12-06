@@ -455,7 +455,7 @@
   "update.windows_guide_cmd_heading": "Upgrade with PowerShell",
   "update.windows_guide_meta": "Installed v{current} · Available v{next} · Windows",
   "update.windows_guide_step_install_nsis": "Download the Windows installer (_setup.exe) from GitHub Releases and run it to update Velt in place.",
-  "update.windows_guide_step_install_portable": "Download the Windows portable .zip from GitHub Releases and replace your extracted Velt folder.",
+  "update.windows_guide_step_install_portable": "Download the Windows portable executable (_portable.exe) or .zip from GitHub Releases and replace your Velt executable (keep your velt-data folder intact).",
   "update.windows_guide_step_install_quick": "Run the command above in PowerShell, or download the Windows installer from GitHub Releases.",
   "update.windows_guide_step_relaunch": "Quit Velt from the system tray and reopen it to finish switching to v{version}.",
   "update.windows_guide_step_smartscreen": "If Windows SmartScreen warns about an unrecognized app, click \"More info\" and then \"Run anyway\".",

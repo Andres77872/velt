@@ -55,7 +55,7 @@ stateDiagram-v2
 | macOS: other path | `MacOsApp` | `NotifyOnly` | `update.reason_unsigned_macos` | `curl -sSL .../scripts/install.sh \| bash` |
 | Windows: sibling `uninstall.exe` exists | `WindowsNsis` | `NotifyOnly` | `update.reason_unsigned_windows` | `None` |
 | Windows: exe == `%LOCALAPPDATA%\Programs\Velt\velt.exe` (no `uninstall.exe`) | `WindowsQuickInstall` | `NotifyOnly` | `update.reason_unsigned_windows` | `irm .../scripts/install.ps1 \| iex` |
-| Windows: other path | `WindowsPortable` | `NotifyOnly` | `update.reason_unsigned_windows` | `None` |
+| Windows: portable mode (`--features portable`, `--portable`, or sibling `velt.portable`) or other path | `WindowsPortable` | `NotifyOnly` | `update.reason_unsigned_windows` | `None` |
 
 ### How Self-Update vs. Manual Guidance Works
 
@@ -75,7 +75,7 @@ Defined in [`.github/workflows/release.yml`](../../../.github/workflows/release.
 1. **`prepare` (`ubuntu-22.04`, `contents: write`):** Runs `./scripts/check.sh --core-only`, computes the next patch tag `vX.Y.(Z+1)` (or validates `release_as > latest`), and pushes an annotated git tag.
 2. **`build-linux` (`ubuntu-22.04`):** Runs `cargo test --locked -p velt`, builds `.deb` and `.AppImage` (`NO_STRIP=true`, `APPIMAGE_EXTRACT_AND_RUN=1`), and packages portable `.tar.gz` via `scripts/package-tar.sh`.
 3. **`build-macos` (`macos-latest`, `arm64` + `amd64`):** Runs host tests on `arm64`, builds unsigned `.dmg` + `Velt.app`, asserts `NSMicrophoneUsageDescription` via `plutil`, and packages `.tar.gz` via `scripts/package-tar.sh`.
-4. **`build-windows` (`windows-latest`, `amd64`):** Runs `cargo test --locked --workspace`, builds unsigned NSIS `_setup.exe` (`installMode: currentUser`, `embedBootstrapper`), and packages portable `.zip` via `scripts/package-zip.ps1`.
+4. **`build-windows` (`windows-latest`, `amd64`):** Runs `cargo test --locked --workspace` and `cargo test --locked -p velt --features portable`, builds unsigned NSIS `_setup.exe` (`installMode: currentUser`, `embedBootstrapper`), packages standard `.zip` via `scripts/package-zip.ps1` (consumed by `scripts/install.ps1`), then builds and collects the standalone portable executable `_portable.exe` (`--no-bundle --features portable`).
 5. **`publish` (`ubuntu-latest`, `contents: write`):**
    - Generates `velt_${VERSION}_checksums.txt` (`LC_ALL=C sha256sum velt_*`).
    - Generates `latest.json` (`{ version, tag, pub_date, notes, release_url }`) using `gh api repos/.../releases/generate-notes`.
@@ -87,7 +87,7 @@ Never rename or drop these assets without updating `crates/velt-core/src/update/
 
 - `velt_${VER}_linux_amd64.deb`, `velt_${VER}_linux_amd64.AppImage`, `velt_${VER}_linux_amd64.tar.gz`
 - `velt_${VER}_darwin_arm64.dmg`, `velt_${VER}_darwin_arm64.tar.gz`, `velt_${VER}_darwin_amd64.dmg`, `velt_${VER}_darwin_amd64.tar.gz`
-- `velt_${VER}_windows_amd64_setup.exe`, `velt_${VER}_windows_amd64.zip`
+- `velt_${VER}_windows_amd64_setup.exe`, `velt_${VER}_windows_amd64_portable.exe`, `velt_${VER}_windows_amd64.zip`
 - `velt_${VER}_checksums.txt`, `latest.json`
 
 ---

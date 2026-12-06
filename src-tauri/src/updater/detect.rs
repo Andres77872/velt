@@ -24,7 +24,11 @@ pub(super) struct DetectedInstall {
     pub(super) endpoint_override: Option<String>,
 }
 
-pub(super) fn detect_install(handle: &AppHandle, current_binary: Option<&Path>) -> DetectedInstall {
+pub(super) fn detect_install(
+    handle: &AppHandle,
+    current_binary: Option<&Path>,
+    portable_mode: bool,
+) -> DetectedInstall {
     #[cfg(debug_assertions)]
     {
         let endpoint_override = std::env::var("VELT_UPDATE_ENDPOINT")
@@ -44,7 +48,11 @@ pub(super) fn detect_install(handle: &AppHandle, current_binary: Option<&Path>) 
             #[cfg(target_os = "windows")]
             {
                 (
-                    InstallKind::WindowsNsis,
+                    if portable_mode {
+                        InstallKind::WindowsPortable
+                    } else {
+                        InstallKind::WindowsNsis
+                    },
                     UpdateCapability::NotifyOnly,
                     Some(Message::new("update.reason_unsigned_windows")),
                     false,
@@ -67,7 +75,7 @@ pub(super) fn detect_install(handle: &AppHandle, current_binary: Option<&Path>) 
                 false,
             )
         };
-        let _ = (handle, current_binary);
+        let _ = (handle, current_binary, portable_mode);
         DetectedInstall {
             kind,
             capability,
@@ -82,21 +90,22 @@ pub(super) fn detect_install(handle: &AppHandle, current_binary: Option<&Path>) 
     {
         #[cfg(target_os = "linux")]
         {
+            let _ = portable_mode;
             detect_linux_install(handle, current_binary)
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = handle;
+            let _ = (handle, portable_mode);
             detect_macos_install(current_binary)
         }
         #[cfg(target_os = "windows")]
         {
             let _ = handle;
-            detect_windows_install(current_binary)
+            detect_windows_install(current_binary, portable_mode)
         }
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
-            let _ = (handle, current_binary);
+            let _ = (handle, current_binary, portable_mode);
             DetectedInstall {
                 kind: InstallKind::Other,
                 capability: UpdateCapability::NotifyOnly,
@@ -248,7 +257,7 @@ fn classify_macos_path(exe_str: &str) -> DetectedInstall {
 }
 
 #[cfg(all(not(debug_assertions), target_os = "windows"))]
-fn detect_windows_install(current_binary: Option<&Path>) -> DetectedInstall {
+fn detect_windows_install(current_binary: Option<&Path>, portable_mode: bool) -> DetectedInstall {
     use std::fs;
 
     let exe = current_binary
@@ -272,12 +281,18 @@ fn detect_windows_install(current_binary: Option<&Path>) -> DetectedInstall {
     } else {
         false
     };
-    classify_windows_install(has_uninstaller, is_quick_install)
+    classify_windows_install(has_uninstaller, is_quick_install, portable_mode)
 }
 
 #[cfg(any(test, all(not(debug_assertions), target_os = "windows")))]
-fn classify_windows_install(has_uninstaller: bool, is_quick_install: bool) -> DetectedInstall {
-    let (kind, allow_manual_install_cmd) = if has_uninstaller {
+fn classify_windows_install(
+    has_uninstaller: bool,
+    is_quick_install: bool,
+    portable_mode: bool,
+) -> DetectedInstall {
+    let (kind, allow_manual_install_cmd) = if portable_mode {
+        (InstallKind::WindowsPortable, false)
+    } else if has_uninstaller {
         (InstallKind::WindowsNsis, false)
     } else if is_quick_install {
         (InstallKind::WindowsQuickInstall, true)
@@ -300,7 +315,7 @@ mod tests {
 
     #[test]
     fn windows_installs_are_notify_only_and_classified_by_layout() {
-        let nsis = classify_windows_install(true, false);
+        let nsis = classify_windows_install(true, false, false);
         assert_eq!(nsis.kind, InstallKind::WindowsNsis);
         assert_eq!(nsis.capability, UpdateCapability::NotifyOnly);
         assert_eq!(
@@ -311,11 +326,11 @@ mod tests {
         assert!(!nsis.allow_manual_install_cmd);
 
         // Uninstaller presence takes precedence even if installed into the quick-install directory.
-        let nsis_in_quick_dir = classify_windows_install(true, true);
+        let nsis_in_quick_dir = classify_windows_install(true, true, false);
         assert_eq!(nsis_in_quick_dir.kind, InstallKind::WindowsNsis);
         assert!(!nsis_in_quick_dir.allow_manual_install_cmd);
 
-        let quick = classify_windows_install(false, true);
+        let quick = classify_windows_install(false, true, false);
         assert_eq!(quick.kind, InstallKind::WindowsQuickInstall);
         assert_eq!(quick.capability, UpdateCapability::NotifyOnly);
         assert_eq!(
@@ -325,7 +340,7 @@ mod tests {
         assert!(quick.target.is_none());
         assert!(quick.allow_manual_install_cmd);
 
-        let portable = classify_windows_install(false, false);
+        let portable = classify_windows_install(false, false, false);
         assert_eq!(portable.kind, InstallKind::WindowsPortable);
         assert_eq!(portable.capability, UpdateCapability::NotifyOnly);
         assert_eq!(
@@ -334,6 +349,12 @@ mod tests {
         );
         assert!(portable.target.is_none());
         assert!(!portable.allow_manual_install_cmd);
+
+        // Explicit portable mode takes precedence over layout heuristics.
+        let explicit_portable = classify_windows_install(true, true, true);
+        assert_eq!(explicit_portable.kind, InstallKind::WindowsPortable);
+        assert_eq!(explicit_portable.capability, UpdateCapability::NotifyOnly);
+        assert!(!explicit_portable.allow_manual_install_cmd);
     }
 
     #[test]

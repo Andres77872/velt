@@ -42,11 +42,11 @@ pub struct UpdaterService {
 }
 
 impl UpdaterService {
-    pub fn new(handle: &AppHandle, assistant: Arc<Assistant>) -> Arc<Self> {
+    pub fn new(handle: &AppHandle, assistant: Arc<Assistant>, portable_mode: bool) -> Arc<Self> {
         // Cache the starting binary path at startup before any in-place upgrade rename can occur.
         let current_binary = tauri::process::current_binary(&handle.env()).ok();
         let current_version = handle.package_info().version.to_string();
-        let detected = detect_install(handle, current_binary.as_deref());
+        let detected = detect_install(handle, current_binary.as_deref(), portable_mode);
         let last_checked_at = assistant.config.update_settings().last_checked_at;
 
         Arc::new(Self {

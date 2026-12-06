@@ -2,6 +2,7 @@ mod audio;
 mod audio_io;
 mod commands;
 mod desktop;
+mod portable;
 mod state;
 mod tray;
 mod updater;
@@ -24,14 +25,23 @@ fn activation_token(args: &[String]) -> Option<String> {
 }
 
 pub fn run() {
-    let context = tauri::generate_context!();
-    if std::env::args()
-        .nth(1)
+    let args: Vec<String> = std::env::args().collect();
+    let mut context = tauri::generate_context!();
+    if args
+        .get(1)
         .is_some_and(|arg| matches!(arg.as_str(), "--version" | "-V" | "version"))
     {
         println!("velt v{}", context.package_info().version);
         return;
     }
+
+    let portable_mode = match portable::configure(&mut context, &args) {
+        Ok(enabled) => enabled,
+        Err(message) => {
+            portable::report_startup_error(&message);
+            std::process::exit(1);
+        }
+    };
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
@@ -40,7 +50,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
             let config = Config::open(
                 app.path().app_config_dir()?.join("settings.json"),
@@ -53,7 +63,7 @@ pub fn run() {
             let assistant = Arc::new(Assistant::new(config, Skills::new(library), move |event| {
                 let _ = events.emit_to("main", "assistant-event", event);
             })?);
-            let updater = UpdaterService::new(&handle, Arc::clone(&assistant));
+            let updater = UpdaterService::new(&handle, Arc::clone(&assistant), portable_mode);
             let audio = Arc::new(AudioService::new(Arc::clone(&assistant))?);
             app.manage(assistant);
             app.manage(Arc::clone(&updater));
@@ -64,8 +74,7 @@ pub fn run() {
             }
             let _ = tray::init(&handle, language);
             updater.start_background(handle.clone());
-            let args: Vec<String> = std::env::args().collect();
-            if !args.iter().any(|arg| arg == "--background") {
+            if !args.iter().skip(1).any(|arg| arg == "--background") {
                 desktop::reveal(
                     &handle,
                     activation_token(&args).or_else(|| std::env::var("XDG_ACTIVATION_TOKEN").ok()),
@@ -151,7 +160,11 @@ pub fn run() {
         ])
         .run(context);
     if let Err(error) = result {
-        eprintln!("Velt could not start: {error}");
+        if portable::is_webview_runtime_missing(&error) {
+            eprintln!("Velt could not start: {error}");
+        } else {
+            portable::report_startup_error(&error.to_string());
+        }
         std::process::exit(1);
     }
 }

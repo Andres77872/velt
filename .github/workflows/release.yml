@@ -352,7 +352,13 @@ jobs:
         run: npm ci --silent
 
       - name: Run Windows workspace tests
-        run: cargo test --locked --workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo test --locked --workspace
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p velt --features portable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build Windows bundle (NSIS)
         env:
@@ -362,10 +368,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $cfg = Join-Path $env:RUNNER_TEMP 'tauri-version.json'
           @{ version = $env:VERSION } | ConvertTo-Json -Compress | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
-          npm run tauri -- build --ci --bundles nsis --config $cfg
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis --config $cfg
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Collect Windows release files (_setup.exe and .zip)
+      - name: Collect standard Windows release files (_setup.exe and .zip)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         shell: pwsh
@@ -380,12 +386,37 @@ jobs:
 
           Copy-Item -LiteralPath $nsis.FullName -Destination "release-assets/velt_$($env:VERSION)_windows_amd64_setup.exe"
 
+          # Package `.zip` from the standard binary before building the `--features portable` executable.
           & ./scripts/package-zip.ps1 `
             -Arch amd64 `
             -Version $env:VERSION `
             -Binary 'target/release/velt.exe' `
             -OutDir 'release-assets'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+      - name: Build and collect Windows portable executable (_portable.exe)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cfg = Join-Path $env:RUNNER_TEMP 'tauri-version.json'
+          @{ version = $env:VERSION } | ConvertTo-Json -Compress | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
+          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle --features portable --config $cfg
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $portableSrc = 'target/release/velt.exe'
+          if (-not (Test-Path -LiteralPath $portableSrc -PathType Leaf)) {
+            throw 'ERROR: Portable velt.exe not found under target/release'
+          }
+
+          $portableDst = "release-assets/velt_$($env:VERSION)_windows_amd64_portable.exe"
+          Copy-Item -LiteralPath $portableSrc -Destination $portableDst -Force
+
+          $verInfo = (Get-Item -LiteralPath $portableDst).VersionInfo
+          if ($verInfo.ProductVersion -notmatch [regex]::Escape($env:VERSION)) {
+            throw "ERROR: Expected ProductVersion $($env:VERSION) in $portableDst, got '$($verInfo.ProductVersion)'"
+          }
 
           Get-ChildItem -Path release-assets | Format-Table Name, Length -AutoSize
 

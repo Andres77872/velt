@@ -76,7 +76,8 @@ Download the latest package for your platform from **GitHub Releases**:
 #### Windows (10/11, `amd64`)
 
 - **Installer (`_setup.exe` — Recommended):** Run `velt_<version>_windows_amd64_setup.exe`. Installs for the current user without administrator privileges, adds a Start Menu shortcut, and installs Microsoft Edge WebView2 automatically if needed.
-- **Portable archive (`.zip`):** Extract `velt_<version>_windows_amd64.zip` anywhere and run `velt.exe`.
+- **Portable executable (`_portable.exe`):** Place `velt_<version>_windows_amd64_portable.exe` in any writable folder (or USB drive) and run it directly—no installation or extraction needed. Settings, skills, and WebView2 cache stay in a `velt-data\` folder next to the `.exe` (API keys use Windows Credential Manager or session-only memory; requires Microsoft Edge WebView2, preinstalled on Windows 11 and most Windows 10 systems).
+- **Archive (`.zip`):** Extract `velt_<version>_windows_amd64.zip` anywhere and run `velt.exe` (uses your standard Windows user profile directories, or pass `--portable` / create an empty `velt.portable` file beside `velt.exe` to use `velt-data\`).
 
 > **Windows SmartScreen notice:** Releases are currently unsigned. On first launch, Windows Defender SmartScreen may warn about an unrecognized app—click **More info** and then **Run anyway**.
 
@@ -112,7 +113,7 @@ npm ci
 ```
 
 ```powershell
-.\scripts\build.ps1       # Windows (NSIS installer + portable .zip)
+.\scripts\build.ps1       # Windows (NSIS installer + .zip + portable .exe)
 ```
 
 Or target specific bundles:
@@ -127,7 +128,8 @@ Or target specific bundles:
 
 ```powershell
 .\scripts\build.ps1 -Bundles nsis       # Windows NSIS installer
-.\scripts\build.ps1 -Bundles zip        # Windows portable .zip
+.\scripts\build.ps1 -Bundles portable   # Windows standalone portable .exe
+.\scripts\build.ps1 -Bundles zip        # Windows .zip archive
 .\scripts\build.ps1 -NoBundle           # Release binary only (target\release\velt.exe)
 ```
 
@@ -201,4 +203,5 @@ Built packages are placed under `target/release/bundle/`.
 - **Data locations:**
   - Settings: OS application config directory (`$XDG_CONFIG_HOME/io.velt.desktop/settings.json` on Linux, `~/Library/Application Support/io.velt.desktop/settings.json` on macOS, `%APPDATA%\io.velt.desktop\settings.json` on Windows).
   - Skills: `$XDG_DATA_HOME/io.velt.desktop/skills/` (default `~/.local/share/io.velt.desktop/skills/`) on Linux, `~/Library/Application Support/io.velt.desktop/skills/` on macOS, `%LOCALAPPDATA%\io.velt.desktop\skills\` on Windows.
+  - Portable executable (`_portable.exe`, or `--portable` / sibling `velt.portable`): stores `settings.json`, `skills\`, and WebView2 data in `velt-data\` next to the executable.
   - API keys: OS credential store (Secret Service / macOS Keychain / Windows Credential Manager) unless set to session-only.

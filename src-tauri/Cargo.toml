@@ -10,6 +10,7 @@ name = "velt_lib"
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]
+portable = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
