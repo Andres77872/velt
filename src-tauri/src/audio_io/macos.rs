@@ -1,4 +1,4 @@
-use super::macos_tap::{MacRenderTapGate, step_linear_fade};
+use super::render_tap::{RenderTapGate, step_linear_fade};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ringbuf::{
     HeapRb,
@@ -262,7 +262,7 @@ impl PlaybackStream {
         let step = PLAYBACK_SAMPLE_RATE as f64 / out_rate;
         let fade_total = ((out_rate * 0.006) as usize).max(16);
         let mut frac = 0.0f64;
-        let mut tap_gate = MacRenderTapGate::new();
+        let mut tap_gate = RenderTapGate::new();
         let mut curr = 0.0f32;
         let mut next = 0.0f32;
         let mut last_val = 0.0f32;

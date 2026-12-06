@@ -27,3 +27,26 @@ pub(crate) async fn worker<T: Send + 'static>(
         .await
         .map_err(|_| Error::message("error.worker"))?
 }
+
+/// Runs a blocking native dialog operation. On Windows, `rfd` initializes COM as
+/// `COINIT_APARTMENTTHREADED` on the calling thread; isolating dialogs on a dedicated short-lived
+/// OS thread avoids polluting Tokio's blocking pool across WASAPI / COM calls.
+pub(crate) async fn dialog_worker<T: Send + 'static>(
+    operation: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    #[cfg(target_os = "windows")]
+    {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("velt-dialog".into())
+            .spawn(move || {
+                let _ = tx.send(operation());
+            })
+            .map_err(|_| Error::message("error.worker"))?;
+        rx.await.map_err(|_| Error::message("error.worker"))?
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        worker(operation).await
+    }
+}

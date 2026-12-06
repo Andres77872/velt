@@ -6,9 +6,19 @@ import type { AvailableUpdate, Settings } from "../types";
 import { showAppMessage } from "./app_message";
 import type { AppMessageAction, AppMessageBlock } from "./app_message";
 
-export function isMacOsManualUpdate(): boolean {
+export function isWindowsManualUpdate(): boolean {
   const snap = appState.updateSnapshot;
-  return snap.install_kind === "mac_os_app" && snap.capability === "notify_only";
+  return (
+    snap.install_kind === "windows_nsis"
+    || snap.install_kind === "windows_quick_install"
+    || snap.install_kind === "windows_portable"
+  ) && snap.capability === "notify_only";
+}
+
+export function isManualUpgradeWarning(): boolean {
+  const snap = appState.updateSnapshot;
+  return (snap.install_kind === "mac_os_app" && snap.capability === "notify_only")
+    || isWindowsManualUpdate();
 }
 
 function activeManualUpdate(): AvailableUpdate | null {
@@ -25,14 +35,14 @@ export function renderUpdateChrome() {
   const bannerText = required("#update-banner-text");
   const cta = required<HTMLButtonElement>("#update-banner-cta");
   const st = appState.updateSnapshot.state;
-  const macManual = isMacOsManualUpdate();
+  const manualWarn = isManualUpgradeWarning();
 
   const readyUpdate = st.status === "ready_to_restart" ? st.update : null;
   const availableUpdate = st.status === "available" && !st.update.skipped ? st.update : null;
   const hasIndicator = Boolean(readyUpdate || availableUpdate);
 
   settingsBtn.classList.toggle("has-update", hasIndicator);
-  settingsBtn.classList.toggle("has-update-warn", Boolean(availableUpdate && macManual));
+  settingsBtn.classList.toggle("has-update-warn", Boolean(availableUpdate && manualWarn));
   const baseHint = t("app.settings_hint", { shortcut: primaryShortcut(",") });
   if (hasIndicator) {
     settingsBtn.setAttribute("aria-label", t("update.settings_badge"));
@@ -54,10 +64,13 @@ export function renderUpdateChrome() {
   } else if (availableUpdate) {
     const key = `available:${availableUpdate.version}`;
     banner.hidden = appState.dismissedUpdateKey === key;
-    if (macManual) {
+    if (manualWarn) {
       banner.dataset.tone = "warning";
       bannerIcon.innerHTML = icon("triangle-alert");
-      bannerText.textContent = t("update.macos_available_short", { version: availableUpdate.version });
+      bannerText.textContent = t(
+        isWindowsManualUpdate() ? "update.windows_available_short" : "update.macos_available_short",
+        { version: availableUpdate.version },
+      );
       cta.textContent = t("update.how_to_upgrade");
       cta.dataset.action = "update-guide";
       cta.dataset.id = availableUpdate.version;
@@ -82,7 +95,7 @@ export function dismissUpdateBanner() {
   renderUpdateChrome();
 }
 
-export async function showMacOsUpgradeMessage(
+export async function showManualUpgradeMessage(
   onSettings: (settings: Settings) => void,
   onStatus?: (message: string) => void,
 ): Promise<boolean> {
@@ -90,16 +103,19 @@ export async function showMacOsUpgradeMessage(
   if (!update) return false;
 
   const snap = appState.updateSnapshot;
-  const summary = snap.capability_reason?.key === "update.reason_move_to_apps"
-    ? t("update.macos_guide_move_summary")
-    : t("update.macos_guide_summary");
+  const isWindows = isWindowsManualUpdate();
+  const summary = isWindows
+    ? t("update.windows_guide_summary")
+    : snap.capability_reason?.key === "update.reason_move_to_apps"
+      ? t("update.macos_guide_move_summary")
+      : t("update.macos_guide_summary");
 
   const blocks: AppMessageBlock[] = [];
   if (update.manual_command) {
     blocks.push({
       kind: "command",
-      heading: t("update.macos_guide_cmd_heading"),
-      label: "Terminal",
+      heading: t(isWindows ? "update.windows_guide_cmd_heading" : "update.macos_guide_cmd_heading"),
+      label: isWindows ? "PowerShell" : "Terminal",
       command: update.manual_command,
       copyLabel: t("app.copy"),
       onCopy: async (command) => {
@@ -107,14 +123,31 @@ export async function showMacOsUpgradeMessage(
       },
     });
   }
-  blocks.push({
-    kind: "steps",
-    heading: t("update.macos_guide_steps_heading"),
-    items: [
-      t("update.macos_guide_step_install"),
-      t("update.macos_guide_step_relaunch", { version: update.version }),
-    ],
-  });
+  if (isWindows) {
+    const installStep = snap.install_kind === "windows_quick_install"
+      ? t("update.windows_guide_step_install_quick")
+      : snap.install_kind === "windows_portable"
+        ? t("update.windows_guide_step_install_portable")
+        : t("update.windows_guide_step_install_nsis");
+    blocks.push({
+      kind: "steps",
+      heading: t("update.windows_guide_steps_heading"),
+      items: [
+        installStep,
+        t("update.windows_guide_step_smartscreen"),
+        t("update.windows_guide_step_relaunch", { version: update.version }),
+      ],
+    });
+  } else {
+    blocks.push({
+      kind: "steps",
+      heading: t("update.macos_guide_steps_heading"),
+      items: [
+        t("update.macos_guide_step_install"),
+        t("update.macos_guide_step_relaunch", { version: update.version }),
+      ],
+    });
+  }
   if (update.notes.trim()) {
     blocks.push({
       kind: "details",
@@ -148,10 +181,10 @@ export async function showMacOsUpgradeMessage(
   });
 
   await showAppMessage({
-    id: "macos-upgrade-guide",
+    id: isWindows ? "windows-upgrade-guide" : "macos-upgrade-guide",
     tone: "warning",
-    title: t("update.macos_guide_title", { version: update.version }),
-    subtitle: t("update.macos_guide_meta", {
+    title: t(isWindows ? "update.windows_guide_title" : "update.macos_guide_title", { version: update.version }),
+    subtitle: t(isWindows ? "update.windows_guide_meta" : "update.macos_guide_meta", {
       current: snap.current_version,
       next: update.version,
     }),

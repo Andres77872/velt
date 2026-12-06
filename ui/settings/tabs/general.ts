@@ -3,6 +3,7 @@ import { captureShortcut, displayShortcut, escape, formatBytes, icon, isMac, req
 import { messageText, t } from "../../lib/i18n";
 import type { Language, TextKey } from "../../lib/i18n";
 import { renderSanitizedNotes } from "../../lib/markdown";
+import { isManualUpgradeWarning } from "../../shell/updates";
 import { appState } from "../../state/store";
 import type { Appearance, AvailableUpdate, InstallKind } from "../../types";
 import { discardEdits } from "../context";
@@ -20,6 +21,9 @@ const installKindKeys: Record<InstallKind, TextKey> = {
   linux_quick_install: "update.install_quick",
   linux_portable: "update.install_portable",
   mac_os_app: "update.install_macos",
+  windows_nsis: "update.install_windows_nsis",
+  windows_quick_install: "update.install_windows_quick",
+  windows_portable: "update.install_windows_portable",
   development: "update.install_dev",
   other: "update.install_other",
 };
@@ -109,11 +113,11 @@ export class GeneralTab {
       : null;
     const notesWasOpen = Boolean(section.querySelector<HTMLDetailsElement>(".release-notes")?.open);
     const snap = appState.updateSnapshot;
-    const isMacManual = snap.install_kind === "mac_os_app" && snap.capability === "notify_only";
+    const isManualWarn = isManualUpgradeWarning();
     const installLabel = t(installKindKeys[snap.install_kind]);
     const meta = t("update.version_meta", { version: snap.current_version, install: installLabel });
     const reason = snap.capability_reason
-      ? isMacManual
+      ? isManualWarn
         ? `<div class="update-notice" data-tone="warning">${icon("triangle-alert")}<span>${escape(messageText(snap.capability_reason))}</span></div>`
         : `<p class="muted">${escape(messageText(snap.capability_reason))}</p>`
       : "";
@@ -153,7 +157,7 @@ export class GeneralTab {
         : `<button type="button" class="quiet" data-settings="update-skip" data-id="${escape(st.update.version)}">${escape(t("update.skip", { version: st.update.version }))}</button>`;
       if (canSelf) {
         actionsHtml = `<button type="button" class="primary" data-settings="update-install">${icon("download")}<span>${escape(t("update.install"))}</span></button>${renderManualActions(st.update, "quiet")}${skipBtn}`;
-      } else if (isMacManual) {
+      } else if (isManualWarn) {
         const guideBtn = `<button type="button" class="primary" data-settings="update-guide">${icon("info")}<span>${escape(t("update.how_to_upgrade"))}</span></button>`;
         actionsHtml = `${guideBtn}${renderManualActions(st.update, "secondary")}${skipBtn}`;
       } else {
@@ -187,7 +191,7 @@ export class GeneralTab {
         : `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
       if (st.fallback_update) {
         notesUpdate = st.fallback_update;
-        const guideBtn = isMacManual
+        const guideBtn = isManualWarn
           ? `<button type="button" class="quiet" data-settings="update-guide">${icon("info")}<span>${escape(t("update.how_to_upgrade"))}</span></button>`
           : "";
         actionsHtml = `${checkBtn}${guideBtn}${renderManualActions(st.fallback_update, "quiet")}`;

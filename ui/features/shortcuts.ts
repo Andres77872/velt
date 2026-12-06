@@ -1,3 +1,4 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { ipc } from "../ipc/commands";
 import { confirmAction, MODIFIER_CODES, required } from "../lib/dom";
 import { t } from "../lib/i18n";
@@ -193,6 +194,20 @@ export function createShortcuts(
 
     document.addEventListener("keydown", (event) => {
       if (event.isComposing) return;
+      if (isTauri() && !ctx.isRecordingShortcut()) {
+        const lowerKey = event.key.toLowerCase();
+        const isReload = event.key === "F5"
+          || ((event.ctrlKey || event.metaKey) && !event.altKey && lowerKey === "r");
+        const isPrint = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && lowerKey === "p";
+        const isCaretBrowsing = event.key === "F7" && !event.ctrlKey && !event.metaKey && !event.altKey;
+        const isHistoryNav = event.altKey && !event.ctrlKey && !event.metaKey
+          && (event.key === "ArrowLeft" || event.key === "ArrowRight");
+        if (isReload || isPrint || isCaretBrowsing || isHistoryNav) {
+          // Suppress browser/WebView2 defaults that would discard the temporary session or open print/caret chrome.
+          event.preventDefault();
+          return;
+        }
+      }
       const openDialogs = document.querySelectorAll("dialog[open]");
       if (openDialogs.length) {
         if (

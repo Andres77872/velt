@@ -1,9 +1,6 @@
-use super::ClipboardProbe;
+use super::{ClipboardImage, ClipboardProbe};
 use gtk::glib::prelude::ObjectExt;
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
-};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::AppHandle;
 
 const TEXT_TARGETS: [&str; 5] = [
@@ -17,11 +14,6 @@ const TEXT_TARGETS: [&str; 5] = [
 /// Bumped by GtkClipboard's `owner-change` signal, connected on the first probe.
 static CLIPBOARD_CHANGES: AtomicU64 = AtomicU64::new(0);
 static WATCHING_CLIPBOARD: AtomicBool = AtomicBool::new(false);
-
-pub enum ClipboardImage {
-    Encoded(Vec<u8>),
-    File(PathBuf),
-}
 
 async fn gtk_request<T: Send + 'static>(
     app: &AppHandle,

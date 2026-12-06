@@ -70,6 +70,9 @@ export type InstallKind =
   | "linux_quick_install"
   | "linux_portable"
   | "mac_os_app"
+  | "windows_nsis"
+  | "windows_quick_install"
+  | "windows_portable"
   | "development"
   | "other";
 

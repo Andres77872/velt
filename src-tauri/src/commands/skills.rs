@@ -1,4 +1,4 @@
-use crate::state::{Managed, worker};
+use crate::state::{Managed, dialog_worker, worker};
 use tauri::{AppHandle, State};
 use tauri_plugin_dialog::DialogExt;
 use velt_core::{
@@ -47,7 +47,7 @@ pub(crate) async fn import_skill(
     app: State<'_, Managed>,
 ) -> Result<Option<String>> {
     let app = app.inner().clone();
-    worker(move || {
+    dialog_worker(move || {
         let selected = handle
             .dialog()
             .file()
@@ -72,7 +72,7 @@ pub(crate) async fn skill_reference(
     name: String,
 ) -> Result<Vec<SkillSummary>> {
     let app = app.inner().clone();
-    worker(move || {
+    dialog_worker(move || {
         let selected = handle
             .dialog()
             .file()
@@ -99,7 +99,7 @@ pub(crate) async fn export_skill(
     name: String,
 ) -> Result<()> {
     let app = app.inner().clone();
-    worker(move || {
+    dialog_worker(move || {
         let selected = handle
             .dialog()
             .file()

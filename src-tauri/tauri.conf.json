@@ -35,11 +35,22 @@
     "category": "Utility",
     "shortDescription": "Keyboard-first desktop assistant",
     "longDescription": "Keyboard-first desktop assistant for short conversations, screenshots, skills, and cited web answers.",
-    "targets": ["deb", "appimage", "dmg"],
+    "targets": ["deb", "appimage", "dmg", "nsis"],
     "icon": ["icons/icon.png", "icons/icon.icns", "icons/icon.ico"],
     "macOS": {
       "minimumSystemVersion": "13.0",
       "entitlements": "Entitlements.plist"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["English", "Spanish"],
+        "displayLanguageSelector": false
+      }
     },
     "linux": {
       "deb": {

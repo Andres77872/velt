@@ -4,9 +4,25 @@ mod clipboard;
 mod pasteboard;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(target_os = "windows")]
+mod win_clipboard;
 
 #[cfg(target_os = "linux")]
-pub use clipboard::{ClipboardImage, read_clipboard_image, read_clipboard_text};
+pub use clipboard::{read_clipboard_image, read_clipboard_text};
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub enum ClipboardImage {
+    Encoded(Vec<u8>),
+    File(std::path::PathBuf),
+}
+
+#[cfg(target_os = "windows")]
+pub async fn read_clipboard_image(_app: &AppHandle) -> Option<ClipboardImage> {
+    tauri::async_runtime::spawn_blocking(win_clipboard::read_clipboard_image)
+        .await
+        .ok()
+        .flatten()
+}
 
 use serde::Serialize;
 use std::{str::FromStr, sync::Mutex};
@@ -42,7 +58,14 @@ pub async fn clipboard_probe(app: &AppHandle) -> ClipboardProbe {
             .await
             .unwrap_or_default()
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(win_clipboard::probe)
+            .await
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = app;
         ClipboardProbe::default()
@@ -187,6 +210,16 @@ pub fn reveal(app: &AppHandle, token: Option<String>) {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+        #[cfg(target_os = "windows")]
+        if let Ok(hwnd) = window.hwnd() {
+            // Re-assert foreground activation so global shortcuts and tray clicks reliably raise
+            // Velt above other Windows apps.
+            unsafe {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                    windows::Win32::Foundation::HWND(hwnd.0),
+                );
+            }
+        }
         let _ = window.emit("panel-revealed", ());
     });
 }

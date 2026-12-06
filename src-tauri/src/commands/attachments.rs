@@ -1,4 +1,4 @@
-use crate::state::{Managed, worker};
+use crate::state::{Managed, dialog_worker, worker};
 use std::path::Path;
 use tauri::{
     AppHandle, State,
@@ -15,7 +15,7 @@ use velt_core::{
 #[tauri::command]
 pub(crate) async fn attach_file(handle: AppHandle, app: State<'_, Managed>) -> Result<Snapshot> {
     let app = app.inner().clone();
-    worker(move || {
+    dialog_worker(move || {
         let language = app.config.language();
         let selected = handle
             .dialog()
@@ -65,7 +65,7 @@ pub(crate) async fn clipboard_image(
     handle: AppHandle,
     app: State<'_, Managed>,
 ) -> Result<Snapshot> {
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     if let Some(item) = crate::desktop::read_clipboard_image(&handle).await {
         let app = app.inner().clone();
         return worker(move || {

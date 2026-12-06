@@ -41,7 +41,16 @@ pub(super) fn detect_install(handle: &AppHandle, current_binary: Option<&Path>) 
                     true,
                 )
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(target_os = "windows")]
+            {
+                (
+                    InstallKind::WindowsNsis,
+                    UpdateCapability::NotifyOnly,
+                    Some(Message::new("update.reason_unsigned_windows")),
+                    false,
+                )
+            }
+            #[cfg(not(any(target_os = "macos", target_os = "windows")))]
             {
                 (
                     InstallKind::Development,
@@ -80,7 +89,12 @@ pub(super) fn detect_install(handle: &AppHandle, current_binary: Option<&Path>) 
             let _ = handle;
             detect_macos_install(current_binary)
         }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        #[cfg(target_os = "windows")]
+        {
+            let _ = handle;
+            detect_windows_install(current_binary)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
             let _ = (handle, current_binary);
             DetectedInstall {
@@ -233,9 +247,94 @@ fn classify_macos_path(exe_str: &str) -> DetectedInstall {
     }
 }
 
+#[cfg(all(not(debug_assertions), target_os = "windows"))]
+fn detect_windows_install(current_binary: Option<&Path>) -> DetectedInstall {
+    use std::fs;
+
+    let exe = current_binary
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_exe().ok());
+    let exe_dir = exe.as_deref().and_then(Path::parent);
+    // Tauri's NSIS bundler writes `uninstall.exe` directly beside `velt.exe`.
+    let has_uninstaller = exe_dir.is_some_and(|dir| dir.join("uninstall.exe").is_file());
+    let is_quick_install = if let (Some(exe_path), Some(local_app_data)) =
+        (&exe, std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+    {
+        let quick_exe = local_app_data.join("Programs").join("Velt").join("velt.exe");
+        let matches_canonical = fs::canonicalize(exe_path)
+            .ok()
+            .zip(fs::canonicalize(&quick_exe).ok())
+            .is_some_and(|(a, b)| a == b);
+        matches_canonical
+            || exe_path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&quick_exe.to_string_lossy())
+    } else {
+        false
+    };
+    classify_windows_install(has_uninstaller, is_quick_install)
+}
+
+#[cfg(any(test, all(not(debug_assertions), target_os = "windows")))]
+fn classify_windows_install(has_uninstaller: bool, is_quick_install: bool) -> DetectedInstall {
+    let (kind, allow_manual_install_cmd) = if has_uninstaller {
+        (InstallKind::WindowsNsis, false)
+    } else if is_quick_install {
+        (InstallKind::WindowsQuickInstall, true)
+    } else {
+        (InstallKind::WindowsPortable, false)
+    };
+    DetectedInstall {
+        kind,
+        capability: UpdateCapability::NotifyOnly,
+        reason: Some(Message::new("update.reason_unsigned_windows")),
+        target: None,
+        allow_manual_install_cmd,
+        endpoint_override: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_installs_are_notify_only_and_classified_by_layout() {
+        let nsis = classify_windows_install(true, false);
+        assert_eq!(nsis.kind, InstallKind::WindowsNsis);
+        assert_eq!(nsis.capability, UpdateCapability::NotifyOnly);
+        assert_eq!(
+            nsis.reason.as_ref().map(|m| m.key),
+            Some("update.reason_unsigned_windows")
+        );
+        assert!(nsis.target.is_none());
+        assert!(!nsis.allow_manual_install_cmd);
+
+        // Uninstaller presence takes precedence even if installed into the quick-install directory.
+        let nsis_in_quick_dir = classify_windows_install(true, true);
+        assert_eq!(nsis_in_quick_dir.kind, InstallKind::WindowsNsis);
+        assert!(!nsis_in_quick_dir.allow_manual_install_cmd);
+
+        let quick = classify_windows_install(false, true);
+        assert_eq!(quick.kind, InstallKind::WindowsQuickInstall);
+        assert_eq!(quick.capability, UpdateCapability::NotifyOnly);
+        assert_eq!(
+            quick.reason.as_ref().map(|m| m.key),
+            Some("update.reason_unsigned_windows")
+        );
+        assert!(quick.target.is_none());
+        assert!(quick.allow_manual_install_cmd);
+
+        let portable = classify_windows_install(false, false);
+        assert_eq!(portable.kind, InstallKind::WindowsPortable);
+        assert_eq!(portable.capability, UpdateCapability::NotifyOnly);
+        assert_eq!(
+            portable.reason.as_ref().map(|m| m.key),
+            Some("update.reason_unsigned_windows")
+        );
+        assert!(portable.target.is_none());
+        assert!(!portable.allow_manual_install_cmd);
+    }
 
     #[test]
     fn macos_installs_are_always_notify_only_with_manual_command() {

@@ -1,4 +1,4 @@
-pub(super) const MACOS_RENDER_TAP_TAIL_SAMPLES: usize = 240; // 10 ms @ 24 kHz
+pub(super) const RENDER_TAP_TAIL_SAMPLES: usize = 240; // 10 ms @ 24 kHz
 
 pub(super) fn step_linear_fade(fade_start: f32, fade_remaining: &mut usize, fade_total: usize) -> f32 {
     if *fade_remaining == 0 || fade_total == 0 {
@@ -8,13 +8,13 @@ pub(super) fn step_linear_fade(fade_start: f32, fade_remaining: &mut usize, fade
     fade_start * (*fade_remaining as f32 / fade_total as f32)
 }
 
-pub(super) struct MacRenderTapGate {
+pub(super) struct RenderTapGate {
     active: bool,
     tail_samples: usize,
     tap_frac: f64,
 }
 
-impl MacRenderTapGate {
+impl RenderTapGate {
     pub(super) const fn new() -> Self {
         Self {
             active: false,
@@ -41,7 +41,7 @@ impl MacRenderTapGate {
                 self.active = true;
                 self.tap_frac = 0.0;
             }
-            self.tail_samples = MACOS_RENDER_TAP_TAIL_SAMPLES;
+            self.tail_samples = RENDER_TAP_TAIL_SAMPLES;
         }
         if !self.active {
             return;

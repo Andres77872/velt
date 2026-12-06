@@ -471,6 +471,26 @@ fn skill_delete_and_reference_removal_are_symlink_safe_and_clean_state() {
     assert_eq!(after.summary.references, vec!["beta.md"]);
 
     // Disable, delete, clean config state, and recreate -> must start enabled.
+    let export_dir = root.path().join("exports");
+    fs::create_dir(&export_dir).unwrap();
+    skills.export("api-audit", &export_dir).unwrap();
+    assert_eq!(
+        fs::read_to_string(export_dir.join("api-audit/SKILL.md")).unwrap(),
+        markdown
+    );
+    assert_eq!(
+        fs::read_to_string(export_dir.join("api-audit/references/beta.md")).unwrap(),
+        "# Beta"
+    );
+    assert!(skills.export("api-audit", &export_dir).is_err());
+
+    // Windows reserved device names and NTFS-illegal reference chars are rejected portably.
+    let reserved_skill = "---\nname: con\ndescription: Invalid on Windows.\n---\n\nBody.\n";
+    assert!(skills.save(reserved_skill, None, true).is_err());
+    let reserved_ref = root.path().join("nul.md");
+    fs::write(&reserved_ref, "# Invalid").unwrap();
+    assert!(skills.add_reference("api-audit", &reserved_ref).is_err());
+
     config.set_skill_enabled("api-audit", false).unwrap();
     assert!(!config.skill_enabled("api-audit"));
     skills.delete("api-audit").unwrap();
@@ -502,10 +522,7 @@ fn clipboard_image_uri_and_file_validation_reject_non_images_and_symlinks() {
     let txt_path = root.path().join("note.txt");
     fs::write(&txt_path, "not an image").unwrap();
 
-    let uri = format!(
-        "file://{}",
-        img_path.to_str().unwrap().replace(' ', "%20")
-    );
+    let uri = url::Url::from_file_path(&img_path).unwrap().to_string();
     let parsed = attachments::file_uri_to_path(&uri).unwrap();
     assert_eq!(parsed, img_path);
     assert!(attachments::is_image_path(&parsed));

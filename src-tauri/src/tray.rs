@@ -122,6 +122,22 @@ pub(crate) fn init(app: &AppHandle, language: Language) -> tauri::Result<()> {
             }
             _ => {}
         });
+    #[cfg(target_os = "windows")]
+    {
+        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+        builder = builder
+            .show_menu_on_left_click(false)
+            .on_tray_icon_event(|tray, event| {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    desktop::reveal(tray.app_handle(), None);
+                }
+            });
+    }
     if let Some(icon) = app.default_window_icon() {
         builder = builder.icon(icon.clone());
     }

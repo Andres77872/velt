@@ -13,9 +13,10 @@ use velt_core::{
     session::Assistant,
     update::{
         AvailableUpdate, CHECK_INTERVAL_SECS, DownloadCancel, DownloadOutcome, INSTALL_COMMAND,
-        InstallKind, LATEST_RELEASE_URL, UpdateCapability, UpdateClient, UpdateSnapshot,
-        UpdateStatus, asset_download_url, checksums_filename, install_appimage_bytes,
-        install_quick_archive_bytes, is_check_due, is_update_available, validate_release_url,
+        INSTALL_COMMAND_WINDOWS, InstallKind, LATEST_RELEASE_URL, UpdateCapability, UpdateClient,
+        UpdateSnapshot, UpdateStatus, asset_download_url, checksums_filename,
+        install_appimage_bytes, install_quick_archive_bytes, is_check_due, is_update_available,
+        validate_release_url,
     },
 };
 
@@ -514,6 +515,9 @@ impl UpdaterService {
             InstallKind::LinuxQuickInstall => Some(INSTALL_COMMAND.to_owned()),
             InstallKind::MacOsApp if self.detected.allow_manual_install_cmd => {
                 Some(INSTALL_COMMAND.to_owned())
+            }
+            InstallKind::WindowsQuickInstall if self.detected.allow_manual_install_cmd => {
+                Some(INSTALL_COMMAND_WINDOWS.to_owned())
             }
             InstallKind::LinuxDeb => {
                 Some(format!("sudo apt install ./velt_{version}_linux_amd64.deb"))

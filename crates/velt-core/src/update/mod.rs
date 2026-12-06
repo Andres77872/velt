@@ -24,6 +24,8 @@ pub const LATEST_MANIFEST_URL: &str =
 pub const LATEST_RELEASE_URL: &str = "https://github.com/Andres77872/velt/releases/latest";
 pub const INSTALL_COMMAND: &str =
     "curl -sSL https://raw.githubusercontent.com/Andres77872/velt/master/scripts/install.sh | bash";
+pub const INSTALL_COMMAND_WINDOWS: &str =
+    "irm https://raw.githubusercontent.com/Andres77872/velt/master/scripts/install.ps1 | iex";
 
 pub const CHECK_INTERVAL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
@@ -59,6 +61,9 @@ pub enum InstallKind {
     LinuxQuickInstall,
     LinuxPortable,
     MacOsApp,
+    WindowsNsis,
+    WindowsQuickInstall,
+    WindowsPortable,
     Development,
     Other,
 }

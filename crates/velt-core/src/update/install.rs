@@ -38,9 +38,11 @@ pub fn install_quick_archive_bytes(
     fs::write(&archive_path, archive_bytes).map_err(|_| Error::message("error.update_install"))?;
 
     // Inspect archive entries before extracting to reject path traversal.
+    // Run with `current_dir` and relative names so Windows `tar` never mistakes `C:\...` for a remote host.
     let listing = Command::new("tar")
+        .current_dir(work.path())
         .arg("-tzf")
-        .arg(&archive_path)
+        .arg("velt.tar.gz")
         .output()
         .map_err(|_| Error::message("error.update_install"))?;
     if !listing.status.success() {
@@ -57,10 +59,11 @@ pub fn install_quick_archive_bytes(
     let extract_dir = work.path().join("extract");
     fs::create_dir(&extract_dir).map_err(|_| Error::message("error.update_install"))?;
     let status = Command::new("tar")
+        .current_dir(work.path())
         .arg("-xzf")
-        .arg(&archive_path)
+        .arg("velt.tar.gz")
         .arg("-C")
-        .arg(&extract_dir)
+        .arg("extract")
         .status()
         .map_err(|_| Error::message("error.update_install"))?;
     if !status.success() {

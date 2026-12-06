@@ -322,8 +322,80 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
 
+  build-windows:
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag }}
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-amd64
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22.12.0'
+          cache: 'npm'
+          cache-dependency-path: package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci --silent
+
+      - name: Run Windows workspace tests
+        run: cargo test --locked --workspace
+
+      - name: Build Windows bundle (NSIS)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cfg = Join-Path $env:RUNNER_TEMP 'tauri-version.json'
+          @{ version = $env:VERSION } | ConvertTo-Json -Compress | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
+          npm run tauri -- build --ci --bundles nsis --config $cfg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Collect Windows release files (_setup.exe and .zip)
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+
+          $nsis = Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.exe' -File | Select-Object -First 1
+          if (-not $nsis) {
+            throw 'ERROR: NSIS .exe bundle not found under target/release/bundle/nsis'
+          }
+
+          Copy-Item -LiteralPath $nsis.FullName -Destination "release-assets/velt_$($env:VERSION)_windows_amd64_setup.exe"
+
+          & ./scripts/package-zip.ps1 `
+            -Arch amd64 `
+            -Version $env:VERSION `
+            -Binary 'target/release/velt.exe' `
+            -OutDir 'release-assets'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Get-ChildItem -Path release-assets | Format-Table Name, Length -AutoSize
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
+          path: release-assets/*
+          if-no-files-found: error
+
   publish:
-    needs: [ prepare, build-linux, build-macos ]
+    needs: [ prepare, build-linux, build-macos, build-windows ]
     runs-on: ubuntu-latest
     permissions:
       contents: write

@@ -42,6 +42,12 @@ export function isMac(): boolean {
   return /mac/i.test(platform);
 }
 
+export function isWindows(): boolean {
+  const uaData = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData;
+  const platform = uaData?.platform ?? navigator.platform ?? "";
+  return /win/i.test(platform);
+}
+
 export function primaryShortcut(key: string): string {
   return `${isMac() ? "Cmd" : "Ctrl"}+${key}`;
 }
@@ -101,9 +107,10 @@ export function displayShortcut(description: string) {
   const keys = gtk ? [...(gtk[1].match(/[\w-]+/g) ?? []), gtk[2]] : description.split("+");
   if (keys.length < 2 || keys.some((key) => !/^[\w-]+$/u.test(key.trim()))) return description;
   const mac = isMac();
+  const win = isWindows();
   const names: Record<string, string> = {
     control: "Ctrl", ctrl: "Ctrl", alt: mac ? "Option" : "Alt", option: "Option",
-    shift: t("key.shift"), super: mac ? "Cmd" : "Super", command: "Cmd", cmd: "Cmd",
+    shift: t("key.shift"), super: mac ? "Cmd" : win ? "Win" : "Super", command: "Cmd", cmd: "Cmd",
     primary: mac ? "Cmd" : "Ctrl", commandorcontrol: mac ? "Cmd" : "Ctrl", space: t("key.space"),
   };
   return keys.map((key) => names[key.trim().toLowerCase()] ?? key.trim()).join(" + ");

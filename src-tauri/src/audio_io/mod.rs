@@ -2,18 +2,22 @@
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(any(target_os = "macos", test))]
-mod macos_tap;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod render_tap;
+#[cfg(target_os = "windows")]
+mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::{CaptureStream, PlaybackStream, list_devices};
 #[cfg(target_os = "macos")]
 pub use macos::{CaptureStream, PlaybackStream, list_devices};
+#[cfg(target_os = "windows")]
+pub use windows::{CaptureStream, PlaybackStream, list_devices};
 
 #[cfg(test)]
 mod common_tests {
     use super::PlaybackStream;
-    use super::macos_tap::{MACOS_RENDER_TAP_TAIL_SAMPLES, MacRenderTapGate, step_linear_fade};
+    use super::render_tap::{RENDER_TAP_TAIL_SAMPLES, RenderTapGate, step_linear_fade};
     use velt_core::audio::PLAYBACK_SAMPLE_RATE;
 
     #[test]
@@ -35,8 +39,8 @@ mod common_tests {
     }
 
     #[test]
-    fn macos_render_tap_omits_idle_silence_and_flushes_short_tail() {
-        let mut gate = MacRenderTapGate::new();
+    fn render_tap_omits_idle_silence_and_flushes_short_tail() {
+        let mut gate = RenderTapGate::new();
         let step = PLAYBACK_SAMPLE_RATE as f64 / 48_000.0; // 0.5 (48 kHz -> 24 kHz)
         let mut tapped = Vec::<i16>::new();
 
@@ -53,12 +57,12 @@ mod common_tests {
         assert_eq!(tapped.len(), 960);
         assert!(tapped.iter().all(|&s| s > 15_000));
 
-        // Returning to silence flushes exactly MACOS_RENDER_TAP_TAIL_SAMPLES (10 ms) and stops
+        // Returning to silence flushes exactly RENDER_TAP_TAIL_SAMPLES (10 ms) and stops
         tapped.clear();
         for _ in 0..24_000 {
             gate.step(false, 0.0, step, |s| tapped.push(s));
         }
-        assert_eq!(tapped.len(), MACOS_RENDER_TAP_TAIL_SAMPLES);
+        assert_eq!(tapped.len(), RENDER_TAP_TAIL_SAMPLES);
         assert!(tapped.iter().all(|&s| s == 0));
 
         // Reset clears active tail cleanly
@@ -76,7 +80,7 @@ mod common_tests {
         let (max_samples, target_samples) = PlaybackStream::render_tap_backlog_limits();
         assert!(target_samples >= 240); // >= 10 ms (1 RENDER_APM_FRAME)
         assert!(max_samples > target_samples);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         {
             assert_eq!(max_samples, 960); // 40 ms
             assert_eq!(target_samples, 240); // 10 ms

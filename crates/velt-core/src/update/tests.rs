@@ -125,10 +125,11 @@ fn atomic_appimage_and_quick_archive_install_work_safely() {
     fs::write(pkg.join("velt.svg"), b"<svg/>").unwrap();
     let archive = root.path().join("velt_0.1.2_linux_amd64.tar.gz");
     let status = Command::new("tar")
+        .current_dir(root.path())
         .arg("-C")
-        .arg(&stage)
+        .arg("stage")
         .arg("-czf")
-        .arg(&archive)
+        .arg("velt_0.1.2_linux_amd64.tar.gz")
         .arg("velt_0.1.2_linux_amd64")
         .status()
         .unwrap();
@@ -153,7 +154,17 @@ fn atomic_appimage_and_quick_archive_install_work_safely() {
     assert!(stamp.contains(&sha256_hex(b"new-velt-binary")));
     let desktop =
         fs::read_to_string(data_home.join("applications/io.velt.desktop.desktop")).unwrap();
-    assert!(desktop.contains(&format!("Exec={} --show", target_bin.display())));
+    let target_str = target_bin.display().to_string();
+    let expected_exec = if target_str
+        .chars()
+        .any(|c| c.is_whitespace() || c == '"' || c == '\'' || c == '\\')
+    {
+        let escaped = target_str.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("Exec=\"{escaped}\" --show")
+    } else {
+        format!("Exec={target_str} --show")
+    };
+    assert!(desktop.contains(&expected_exec));
     assert_eq!(
         fs::read(data_home.join("icons/hicolor/scalable/apps/velt.svg")).unwrap(),
         b"<svg/>"

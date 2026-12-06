@@ -21,7 +21,7 @@ import { setStatus, task } from "./shell/status";
 import { mountAppShell } from "./shell/template";
 import { applyAppearance } from "./shell/theme";
 import {
-  confirmRestartForUpdate, isMacOsManualUpdate, renderUpdateChrome, showMacOsUpgradeMessage,
+  confirmRestartForUpdate, isManualUpgradeWarning, renderUpdateChrome, showManualUpgradeMessage,
 } from "./shell/updates";
 import { appState, currentProfile } from "./state/store";
 import type { UpdateSnapshot } from "./types";
@@ -39,7 +39,7 @@ const ctx: AppContext = {
   },
   showUpdates() {
     popovers.showPopup(null);
-    if (isMacOsManualUpdate()) {
+    if (isManualUpgradeWarning()) {
       void ctx.showUpdateGuide();
       return;
     }
@@ -47,7 +47,7 @@ const ctx: AppContext = {
   },
   async showUpdateGuide() {
     popovers.showPopup(null);
-    const shown = await showMacOsUpgradeMessage(
+    const shown = await showManualUpgradeMessage(
       (value) => composer.setSettings(value),
       (msg) => setStatus(msg),
     );
@@ -255,7 +255,7 @@ async function initialize() {
     onUpdateState: (snapshot) => ctx.applyUpdateState(snapshot),
     onRequestRestart: (version) => ctx.confirmRestartForUpdate(version),
     onShowUpdateGuide: async (onStatus) => {
-      await showMacOsUpgradeMessage((value) => composer.setSettings(value), onStatus);
+      await showManualUpgradeMessage((value) => composer.setSettings(value), onStatus);
     },
   });
 

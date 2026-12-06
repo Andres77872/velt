@@ -32,8 +32,31 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut staging = tempfile::NamedTempFile::new_in(parent).map_err(|_| failed())?;
     staging.write_all(bytes).map_err(|_| failed())?;
     staging.as_file().sync_all().map_err(|_| failed())?;
-    staging.persist(path).map_err(|_| failed())?;
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        // Windows Defender or Search Indexer can transiently lock newly written files
+        // during MoveFileExW; retry briefly on access/sharing violations.
+        for attempt in 0..4u32 {
+            match staging.persist(path) {
+                Ok(_) => return Ok(()),
+                Err(err) => {
+                    let retryable = err.error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(err.error.raw_os_error(), Some(5 | 32));
+                    if !retryable || attempt == 3 {
+                        return Err(failed());
+                    }
+                    staging = err.file;
+                    std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt + 1)));
+                }
+            }
+        }
+        return Err(failed());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        staging.persist(path).map_err(|_| failed())?;
+        Ok(())
+    }
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {

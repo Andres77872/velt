@@ -231,26 +231,22 @@ impl Skills {
         let _guard = self.access.lock().unwrap();
         let markdown = self.read_main(name)?;
         let destination = directory.join(name);
-        fs::create_dir(&destination).map_err(|_| Error::message("error.export_exists"))?;
+        if destination.try_exists().unwrap_or(true) {
+            return Err(Error::message("error.export_exists"));
+        }
         let staging =
             tempfile::tempdir_in(directory).map_err(|_| Error::message("error.export_prepare"))?;
-        let result = (|| {
-            atomic_write(&staging.path().join("SKILL.md"), markdown.as_bytes())?;
-            for filename in self.references(name) {
-                let source = self.root.join(name).join("references").join(&filename);
-                let text = read_text(&source, MAX_REFERENCE)?;
-                atomic_write(
-                    &staging.path().join("references").join(filename),
-                    text.as_bytes(),
-                )?;
-            }
-            fs::rename(staging.path(), &destination)
-                .map_err(|_| Error::message("error.export_finish"))
-        })();
-        if result.is_err() {
-            let _ = fs::remove_dir(destination);
+        atomic_write(&staging.path().join("SKILL.md"), markdown.as_bytes())?;
+        for filename in self.references(name) {
+            let source = self.root.join(name).join("references").join(&filename);
+            let text = read_text(&source, MAX_REFERENCE)?;
+            atomic_write(
+                &staging.path().join("references").join(filename),
+                text.as_bytes(),
+            )?;
         }
-        result
+        fs::rename(staging.path(), &destination)
+            .map_err(|_| Error::message("error.export_finish"))
     }
 
     fn summary(&self, meta: Metadata, markdown: &str, enabled: bool) -> SkillSummary {
@@ -336,9 +332,39 @@ fn manifest(markdown: &str) -> Result<(Metadata, &str)> {
     Err(invalid())
 }
 
+fn is_windows_reserved_stem(stem: &str) -> bool {
+    let lower = stem.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
 fn verify_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name.len() > 64
+        || is_windows_reserved_stem(name)
         || name.split('-').any(|part| {
             part.is_empty()
                 || !part
@@ -352,11 +378,15 @@ fn verify_name(name: &str) -> Result<()> {
 }
 
 fn verify_reference_name(name: &str) -> Result<()> {
+    let stem = name.strip_suffix(".md").unwrap_or("");
+    let base_stem = stem.split('.').next().unwrap_or("");
     if !name.ends_with(".md")
+        || stem.is_empty()
         || name.starts_with('.')
         || name.len() > 96
-        || name.contains(['/', '\\'])
+        || name.contains(['/', '\\', '<', '>', ':', '"', '|', '?', '*'])
         || name.chars().any(char::is_control)
+        || is_windows_reserved_stem(base_stem)
     {
         return Err(Error::message("error.reference_name"));
     }

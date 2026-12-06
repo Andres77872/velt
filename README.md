@@ -10,7 +10,7 @@ Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick c
 - **Cited web search:** Use hosted OpenAI/Anthropic web search or connect **Brave Search**, **Serper.dev**, **Exa**, or **Tavily** for tool-driven web answers with clickable citations.
 - **Reusable skills:** Create, edit, and import `SKILL.md` prompts with optional Markdown reference files and activate them per turn.
 - **Voice Mode (Fish Audio):** Opt-in dictation (`transcribe-2-pro`), per-reply Read-Aloud, and low-latency hands-free or push-to-talk Voice Calls (`transcribe-stream-2` + `s3-pro`, `drama-3`, or `s3-pro-free`) with local WebRTC echo cancellation (`sonora`), neural VAD (`earshot`), and automatic same-language replies.
-- **Secure local credentials:** API keys are stored in your OS credential store (Secret Service on Linux, Keychain on macOS) or kept in memory for the current session only.
+- **Secure local credentials:** API keys are stored in your OS credential store (Secret Service on Linux, Keychain on macOS, Windows Credential Manager on Windows) or kept in memory for the current session only.
 - **Bilingual UI:** Switch between **English** and **Español** directly from Settings.
 
 ---
@@ -21,14 +21,23 @@ Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick c
 
 Install or upgrade to the latest GitHub release:
 
+**Linux & macOS:**
+
 ```bash
 curl -sSL https://raw.githubusercontent.com/Andres77872/velt/master/scripts/install.sh | bash
+```
+
+**Windows (10/11, `amd64` — PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/Andres77872/velt/master/scripts/install.ps1 | iex
 ```
 
 This downloads the latest release archive from GitHub Releases, verifies its SHA-256 checksum, and installs:
 
 - **Linux (`amd64`):** `~/.local/bin/velt` along with the desktop entry and icons under `~/.local/share/`.
 - **macOS (`arm64` & `amd64`):** `Velt.app` in `/Applications` (or `~/Applications` if `/Applications` is not writable) and a CLI symlink at `~/.local/bin/velt`.
+- **Windows (`amd64`):** `%LOCALAPPDATA%\Programs\Velt\velt.exe`, a Start Menu shortcut, and a user `PATH` entry.
 
 Re-run the same command at any time to check for updates—if GitHub has a newer version it upgrades automatically; if you are already up to date (or on a newer version), it does nothing.
 
@@ -64,11 +73,19 @@ Download the latest package for your platform from **GitHub Releases**:
 - **Disk image (`.dmg`):** Open `velt_<version>_darwin_<arch>.dmg` and drag **Velt** into **Applications**.
 - **Archive (`.tar.gz`):** Extract `velt_<version>_darwin_<arch>.tar.gz` and open `Velt.app`.
 
+#### Windows (10/11, `amd64`)
+
+- **Installer (`_setup.exe` — Recommended):** Run `velt_<version>_windows_amd64_setup.exe`. Installs for the current user without administrator privileges, adds a Start Menu shortcut, and installs Microsoft Edge WebView2 automatically if needed.
+- **Portable archive (`.zip`):** Extract `velt_<version>_windows_amd64.zip` anywhere and run `velt.exe`.
+
+> **Windows SmartScreen notice:** Releases are currently unsigned. On first launch, Windows Defender SmartScreen may warn about an unrecognized app—click **More info** and then **Run anyway**.
+
 ### Build from source
 
 **Prerequisites:** Rust 1.95+ and Node.js 22.12+.
 
 - **macOS:** Install Xcode Command Line Tools (`xcode-select --install`).
+- **Windows:** Install **Visual Studio Build Tools** with the *Desktop development with C++* workload (WebView2 is preinstalled on Windows 11 and most Windows 10 systems).
 - **Ubuntu / Debian:** Install the desktop development libraries:
   ```sh
   sudo apt install build-essential curl file \
@@ -80,13 +97,22 @@ Download the latest package for your platform from **GitHub Releases**:
 
 ```sh
 npm ci
-./scripts/dev.sh
+./scripts/dev.sh          # Linux / macOS
+```
+
+```powershell
+npm ci
+.\scripts\dev.ps1         # Windows (PowerShell)
 ```
 
 **Build release bundles locally:**
 
 ```sh
-./scripts/build.sh
+./scripts/build.sh        # Linux / macOS
+```
+
+```powershell
+.\scripts\build.ps1       # Windows (NSIS installer + portable .zip)
 ```
 
 Or target specific bundles:
@@ -99,6 +125,12 @@ Or target specific bundles:
 ./scripts/build.sh --no-bundle          # Release binary only (target/release/velt)
 ```
 
+```powershell
+.\scripts\build.ps1 -Bundles nsis       # Windows NSIS installer
+.\scripts\build.ps1 -Bundles zip        # Windows portable .zip
+.\scripts\build.ps1 -NoBundle           # Release binary only (target\release\velt.exe)
+```
+
 Built packages are placed under `target/release/bundle/`.
 
 ---
@@ -107,7 +139,7 @@ Built packages are placed under `target/release/bundle/`.
 
 ### 1. Connect a model
 
-1. Open **Settings** (`Ctrl+,` on Linux or `Cmd+,` on macOS) and go to **Connections**.
+1. Open **Settings** (`Ctrl+,` on Linux/Windows or `Cmd+,` on macOS) and go to **Connections**.
 2. Choose **OpenAI**, **Anthropic**, **OpenRouter**, or **OpenAI-compatible**.
 3. Enter your API key (saved to the OS credential store by default, or enable **Use for this session** to keep it in memory until you quit).
 4. Click **Load models** to browse and filter available models, or type a model ID manually.
@@ -121,12 +153,12 @@ Built packages are placed under `target/release/bundle/`.
 | Start hidden in tray | `velt --background` |
 | Send message / New line | `Enter` / `Shift+Enter` |
 | Dismiss menu, stop voice, or hide panel | `Escape` (closes menus/dialogs → stops dictation/speech/call → hides panel) |
-| Start / finish dictation | `Ctrl+Shift+V` (Linux) / `Cmd+Shift+V` (macOS) (configurable in **Settings → Voice**) |
-| Start / end Voice Call | `Ctrl+Shift+L` (Linux) / `Cmd+Shift+L` (macOS) |
-| Mute / unmute mic (in call) | `Ctrl+Shift+M` (Linux) / `Cmd+Shift+M` (macOS) |
-| Interrupt assistant speech (in call) | `Ctrl+.` (Linux) / `Cmd+.` (macOS), or speak to barge in |
+| Start / finish dictation | `Ctrl+Shift+V` (Linux/Windows) / `Cmd+Shift+V` (macOS) (configurable in **Settings → Voice**) |
+| Start / end Voice Call | `Ctrl+Shift+L` (Linux/Windows) / `Cmd+Shift+L` (macOS) |
+| Mute / unmute mic (in call) | `Ctrl+Shift+M` (Linux/Windows) / `Cmd+Shift+M` (macOS) |
+| Interrupt assistant speech (in call) | `Ctrl+.` (Linux/Windows) / `Cmd+.` (macOS), or speak to barge in |
 | Push-to-Talk (when PTT enabled) | Hold `Space` while in Voice Call |
-| Open Settings | `Ctrl+,` (Linux) / `Cmd+,` (macOS) |
+| Open Settings | `Ctrl+,` (Linux/Windows) / `Cmd+,` (macOS) |
 | Zoom in / out / reset | `Ctrl`/`Cmd` + `+` / `-` / `0` |
 
 > On Wayland desktops where global shortcuts must be configured in system settings, **Settings → General** shows the current binding status and instructions for binding `velt --show`.
@@ -167,6 +199,6 @@ Built packages are placed under `target/release/bundle/`.
 - Switch between **English** and **Español** in **Settings → General → Interface language**.
 - Conversations live in memory for the current session; use **Stop**, **Retry**, **Copy**, or **New chat** inside the panel, and **Quit** to end the session.
 - **Data locations:**
-  - Settings: OS application config directory (`$XDG_CONFIG_HOME/io.velt.desktop/settings.json` on Linux, `~/Library/Application Support/io.velt.desktop/settings.json` on macOS).
-  - Skills: `$XDG_DATA_HOME/io.velt.desktop/skills/` (default `~/.local/share/io.velt.desktop/skills/`) on Linux, `~/Library/Application Support/io.velt.desktop/skills/` on macOS.
-  - API keys: OS credential store (Secret Service / macOS Keychain) unless set to session-only.
+  - Settings: OS application config directory (`$XDG_CONFIG_HOME/io.velt.desktop/settings.json` on Linux, `~/Library/Application Support/io.velt.desktop/settings.json` on macOS, `%APPDATA%\io.velt.desktop\settings.json` on Windows).
+  - Skills: `$XDG_DATA_HOME/io.velt.desktop/skills/` (default `~/.local/share/io.velt.desktop/skills/`) on Linux, `~/Library/Application Support/io.velt.desktop/skills/` on macOS, `%LOCALAPPDATA%\io.velt.desktop\skills\` on Windows.
+  - API keys: OS credential store (Secret Service / macOS Keychain / Windows Credential Manager) unless set to session-only.
