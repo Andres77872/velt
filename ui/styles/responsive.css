@@ -58,7 +58,7 @@
   .panel[data-state="chat"] .composer-wrap { position: relative; background: none; }
   .feed { padding-bottom: 12px; scroll-padding-bottom: 12px; }
   .latest { bottom: 10px; }
-  .panel:not([data-state="ready"]):not([data-state="setup"]) .foot { display: none; }
+  .panel:not([data-state="ready"]):not([data-state="setup"]):not([data-state="launcher"]) .foot { display: none; }
   .composer textarea, .panel[data-state="ready"] .composer textarea, .panel[data-state="setup"] .composer textarea { min-height: 36px; max-height: 54px; font-size: 14px; padding: 6px 10px 3px; }
   .composer-actions { min-height: 36px; padding: 3px 6px; flex-wrap: nowrap; }
   .attachments { max-height: 44px; padding: 4px 6px 2px; }

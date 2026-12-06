@@ -103,17 +103,17 @@ pub(crate) fn init(app: &AppHandle, language: Language) -> tauri::Result<()> {
         .menu(&menu)
         .tooltip("Velt")
         .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => desktop::reveal(app, None),
+            "show" => desktop::reveal(app, None, desktop::Opening::Panel),
             "stop-mic" => {
                 app.state::<ManagedAudio>().shutdown(app);
                 sync_tray_menu(app);
             }
             "update-view" => {
-                desktop::reveal(app, None);
+                desktop::reveal(app, None, desktop::Opening::Panel);
                 let _ = app.emit_to("main", "open-settings-updates", ());
             }
             "update-restart" => {
-                desktop::reveal(app, None);
+                desktop::reveal(app, None, desktop::Opening::Panel);
                 let _ = app.emit_to("main", "request-update-restart", ());
             }
             "quit" => {
@@ -134,7 +134,7 @@ pub(crate) fn init(app: &AppHandle, language: Language) -> tauri::Result<()> {
                     ..
                 } = event
                 {
-                    desktop::reveal(tray.app_handle(), None);
+                    desktop::reveal(tray.app_handle(), None, desktop::Opening::Panel);
                 }
             });
     }

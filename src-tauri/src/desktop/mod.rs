@@ -4,6 +4,8 @@ mod clipboard;
 mod pasteboard;
 #[cfg(target_os = "linux")]
 mod portal;
+#[cfg(feature = "spike")]
+pub mod spike;
 #[cfg(target_os = "windows")]
 mod win_clipboard;
 
@@ -25,8 +27,15 @@ pub async fn read_clipboard_image(_app: &AppHandle) -> Option<ClipboardImage> {
 }
 
 use serde::Serialize;
-use std::{str::FromStr, sync::Mutex};
-use tauri::{AppHandle, Emitter, Manager};
+use std::{
+    str::FromStr,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+use tauri::{AppHandle, Emitter, Listener, Manager, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use velt_core::locale::Message;
 
@@ -132,7 +141,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
                     if event.state() == ShortcutState::Pressed {
-                        reveal(app, None);
+                        reveal(app, None, Opening::Quick);
                     }
                 })
                 .build(),
@@ -192,40 +201,106 @@ pub fn bind(app: &AppHandle, requested: String) {
     });
 }
 
-pub fn reveal(app: &AppHandle, token: Option<String>) {
+/// What a reveal opens. The global shortcut asks for the quick input, which is the one-row
+/// launcher while the session is empty. Opening the app itself (the tray, a launch) asks for the
+/// full panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Opening {
+    Quick,
+    Panel,
+}
+
+impl Opening {
+    /// `velt --show` is what a desktop keyboard shortcut runs where Velt cannot register its own,
+    /// so it stands in for the global shortcut. Any other launch opens the panel.
+    pub fn from_launch_args(args: &[String]) -> Self {
+        if args.iter().skip(1).any(|arg| arg == "--show") {
+            Self::Quick
+        } else {
+            Self::Panel
+        }
+    }
+}
+
+/// How long a hidden window waits for the page to put it back into its panel shape before it is
+/// shown anyway. The page answers within a few milliseconds; one that is still loading never does.
+const PANEL_READY_TIMEOUT: Duration = Duration::from_millis(50);
+
+pub fn reveal(app: &AppHandle, token: Option<String>, opening: Opening) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
         let Some(window) = handle.get_webview_window("main") else {
             return;
         };
-        #[cfg(target_os = "linux")]
-        if let Some(token) = token.as_deref()
-            && let Ok(gtk_window) = window.gtk_window()
-        {
-            use gtk::prelude::GtkWindowExt;
-            gtk_window.set_startup_id(token);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = token;
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        #[cfg(target_os = "windows")]
-        if let Ok(hwnd) = window.hwnd() {
-            // Re-assert foreground activation so global shortcuts and tray clicks reliably raise
-            // Velt above other Windows apps.
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
-                    windows::Win32::Foundation::HWND(hwnd.0),
-                );
+        match opening {
+            Opening::Quick => {
+                present(&window, token.as_deref());
+                let _ = window.emit("panel-revealed", opening);
+            }
+            Opening::Panel if window.is_visible().unwrap_or(true) => {
+                let _ = window.emit("panel-revealed", opening);
+                present(&window, token.as_deref());
+            }
+            // A window hidden with an empty session waits in its launcher shape. The page grows it
+            // back and answers "panel-ready"; showing it only then keeps the launcher's size, and
+            // the place the window manager would give a window of that size, off the screen.
+            Opening::Panel => {
+                let shown = Arc::new(AtomicBool::new(false));
+                let show = move || {
+                    if shown.swap(true, Ordering::SeqCst) {
+                        return;
+                    }
+                    let (app, token) = (handle.clone(), token.clone());
+                    let _ = handle.run_on_main_thread(move || {
+                        if let Some(window) = app.get_webview_window("main") {
+                            present(&window, token.as_deref());
+                        }
+                    });
+                };
+                let on_ready = show.clone();
+                let ready = window.once("panel-ready", move |_| on_ready());
+                let _ = window.emit("panel-revealed", opening);
+                let listener = window.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(PANEL_READY_TIMEOUT);
+                    listener.unlisten(ready);
+                    show();
+                });
             }
         }
-        let _ = window.emit("panel-revealed", ());
     });
+}
+
+/// Shows the window and gives it focus. Runs on the main thread.
+fn present(window: &WebviewWindow, token: Option<&str>) {
+    #[cfg(target_os = "linux")]
+    if let Some(token) = token
+        && let Ok(gtk_window) = window.gtk_window()
+    {
+        use gtk::prelude::GtkWindowExt;
+        gtk_window.set_startup_id(token);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        // Re-assert foreground activation so global shortcuts and tray clicks reliably raise
+        // Velt above other Windows apps.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                windows::Win32::Foundation::HWND(hwnd.0),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::Opening;
     use std::str::FromStr;
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
     use velt_core::config::DEFAULT_SHORTCUT;
@@ -237,5 +312,19 @@ mod tests {
             parsed,
             Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space)
         );
+    }
+
+    #[test]
+    fn only_a_show_launch_asks_for_the_quick_input() {
+        let launch = |args: &[&str]| {
+            Opening::from_launch_args(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(launch(&["velt"]), Opening::Panel);
+        assert_eq!(launch(&["velt", "--background"]), Opening::Panel);
+        assert_eq!(launch(&["velt", "--activation-token=abc"]), Opening::Panel);
+        assert_eq!(launch(&["velt", "--show"]), Opening::Quick);
+        assert_eq!(launch(&["velt", "--show", "--activation-token=abc"]), Opening::Quick);
+        // The program name is not an argument.
+        assert_eq!(launch(&["--show"]), Opening::Panel);
     }
 }

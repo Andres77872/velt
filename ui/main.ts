@@ -10,7 +10,7 @@ import { createVoiceChrome } from "./features/voice/chrome";
 import { createDictation } from "./features/voice/dictation";
 import { createReadAloud } from "./features/voice/read_aloud";
 import { ipc } from "./ipc/commands";
-import { subscribeDesktopEvents } from "./ipc/events";
+import { announcePanelReady, subscribeDesktopEvents } from "./ipc/events";
 import { errorText, required, setBeforeModal } from "./lib/dom";
 import { localizeMarkup, setLanguage, t } from "./lib/i18n";
 import { SettingsPanel } from "./settings/panel";
@@ -165,6 +165,7 @@ observeDock(dom.panelRoot, required(".composer-wrap"), (height) => {
   launcher.onDockHeight(height);
   feed.onDockResize();
 });
+window.addEventListener("resize", () => launcher.onViewportResize());
 
 let probeTimer = 0;
 /** Clipboard type check (never its contents) on reveal and focus, for the offer chip and the @ menu. */
@@ -219,12 +220,15 @@ async function initialize() {
       composer.renderShortcut();
       panel?.syncShortcut();
     },
-    onPanelRevealed: () => {
+    onPanelRevealed: (opening) => {
       if (!document.querySelector("dialog[open]")) dom.question.focus();
       probeClipboardSoon();
+      // Only the global shortcut asks for the quick input; the tray and a launch ask for the panel.
+      // A hidden window is shown once this answer arrives, so it never appears launcher-sized.
+      if (opening === "panel") void launcher.openPanel().finally(() => announcePanelReady().catch(() => {}));
       void ipc.getSession().then((value) => {
         composer.setSession(value);
-        if (launcher.eligible()) void launcher.enter();
+        if (opening === "quick" && launcher.eligible()) void launcher.enter();
       }).catch(() => {});
     },
     onDragHover: (active) => attachments.setDropActive(active),

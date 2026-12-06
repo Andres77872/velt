@@ -242,6 +242,9 @@ export interface Shortcut {
   detail: Message;
 }
 
+/** What a reveal asks for: the quick input (global shortcut) or the full panel (tray, launch). */
+export type Opening = "quick" | "panel";
+
 export interface Citation {
   id: string;
   title: string;

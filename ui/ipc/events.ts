@@ -1,6 +1,6 @@
-import { listen } from "@tauri-apps/api/event";
+import { emit, listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import type { Event, Shortcut, UpdateSnapshot, VoiceEvent } from "../types";
+import type { Event, Opening, Shortcut, UpdateSnapshot, VoiceEvent } from "../types";
 
 export interface DesktopEventHandlers {
   onAssistantEvent: (event: Event) => void;
@@ -9,9 +9,14 @@ export interface DesktopEventHandlers {
   onOpenSettingsUpdates: () => void;
   onRequestUpdateRestart: () => void;
   onShortcutStatus: (shortcut: Shortcut) => void;
-  onPanelRevealed: () => void;
+  onPanelRevealed: (opening: Opening) => void;
   onDragHover: (active: boolean) => void;
   onDragDrop: (paths: string[]) => void;
+}
+
+/** Answers a "panel-revealed" that asked for the panel: a hidden window is shown once this arrives. */
+export function announcePanelReady(): Promise<void> {
+  return emit("panel-ready");
 }
 
 export async function subscribeDesktopEvents(handlers: DesktopEventHandlers): Promise<void> {
@@ -21,7 +26,7 @@ export async function subscribeDesktopEvents(handlers: DesktopEventHandlers): Pr
   await listen("open-settings-updates", () => handlers.onOpenSettingsUpdates());
   await listen("request-update-restart", () => handlers.onRequestUpdateRestart());
   await listen<Shortcut>("shortcut-status", ({ payload }) => handlers.onShortcutStatus(payload));
-  await listen("panel-revealed", () => handlers.onPanelRevealed());
+  await listen<Opening>("panel-revealed", ({ payload }) => handlers.onPanelRevealed(payload));
   await getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload;
     if (document.querySelector("dialog[open]")) {

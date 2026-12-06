@@ -45,7 +45,11 @@ pub fn run() {
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            desktop::reveal(app, activation_token(&args));
+            desktop::reveal(
+                app,
+                activation_token(&args),
+                desktop::Opening::from_launch_args(&args),
+            );
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -74,10 +78,13 @@ pub fn run() {
             }
             let _ = tray::init(&handle, language);
             updater.start_background(handle.clone());
+            #[cfg(feature = "spike")]
+            desktop::spike::start(&handle);
             if !args.iter().skip(1).any(|arg| arg == "--background") {
                 desktop::reveal(
                     &handle,
                     activation_token(&args).or_else(|| std::env::var("XDG_ACTIVATION_TOKEN").ok()),
+                    desktop::Opening::from_launch_args(&args),
                 );
             }
             Ok(())

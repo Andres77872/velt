@@ -11,6 +11,8 @@ name = "velt_lib"
 [features]
 custom-protocol = ["tauri/custom-protocol"]
 portable = []
+# Phase 0 measurement harness (docs/fast_view). Throwaway; never enabled in a release build.
+spike = []
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

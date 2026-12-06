@@ -48,12 +48,17 @@ button.suggestion:hover:not(:disabled) { color: var(--text); border-color: var(-
 .panel[data-state="launcher"] .panel-keys, .panel:not([data-state="launcher"]) .launcher-keys { display: none; }
 
 /* Launcher: the global shortcut opens the same window as one row (field, tools, model, mic, send) and a
-   footer. ui/shell/launcher.ts sizes the window to the dock; sending grows it back into the panel. */
+   footer. ui/shell/launcher.ts sizes the window to the dock; sending grows it back into the panel.
+   The dock is measured while the window is hidden and still panel-sized, so its height must not depend
+   on the window's: the field and the attachment strip get limits without viewport units here, and the
+   short-window rules in responsive.css must not change the dock (they would always apply: the launcher
+   is a short window). */
 .panel[data-state="launcher"] .bar, .panel[data-state="launcher"] .setup, .panel[data-state="launcher"] .suggestions { display: none; }
 .panel[data-state="launcher"] .composer-wrap { flex: 0 0 auto; padding: 10px 10px 8px; }
 .panel[data-state="launcher"] .composer { display: flex; flex-wrap: wrap; align-items: center; }
 .panel[data-state="launcher"] .composer > .attachments, .panel[data-state="launcher"] .composer > .dictation-bar { flex: 1 0 100%; }
-.panel[data-state="launcher"] .composer textarea { flex: 1 1 200px; width: auto; min-width: 0; min-height: 48px; padding: 12px 6px 12px 15px; font-size: 18px; line-height: 24px; }
+.panel[data-state="launcher"] .composer textarea { flex: 1 1 200px; width: auto; min-width: 0; min-height: 48px; max-height: 140px; padding: 12px 6px 12px 15px; font-size: 18px; line-height: 24px; }
+.panel[data-state="launcher"] .attachments { max-height: 100px; padding: 9px 9px 0; }
 .panel[data-state="launcher"] .composer-actions { flex: 0 0 auto; min-height: 48px; padding: 6px 7px; }
 .panel[data-state="launcher"] .foot { margin-top: 7px; padding-inline: 4px; }
 
