@@ -1,7 +1,7 @@
-/* Velt design system · Variant C (Polished) tokens.
-   Source of truth: docs/design-system/tokens/tokens.json (copied from tokens/tokens.css without the
-   gallery-only `polished` theme names). Dark by default; light under prefers-color-scheme: light, or force
-   either with <html data-theme="dark|light"> (General → Appearance). */
+/* Velt design system · Variant C (Polished) tokens (canonical runtime source of truth).
+   Token roles, contrast ratios, and usage rules: docs/design-system/foundations.md.
+   Dark by default; light under prefers-color-scheme: light, or force either with
+   <html data-theme="dark|light"> (General → Appearance). */
 
 @font-face { font-family: "Geist"; src: url("../assets/fonts/geist-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 @font-face { font-family: "Geist Mono"; src: url("../assets/fonts/geist-mono-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
