@@ -257,13 +257,11 @@ async fn run_live_tts_session_with<S, Fut>(
                 Ok(fish::TtsLiveFrame::Audio(_)) => {}
                 Ok(fish::TtsLiveFrame::Finished) => break,
                 Ok(fish::TtsLiveFrame::Error(msg)) => {
-                    tts_error = Some(Message::new(
-                        if msg.to_ascii_lowercase().contains("reference not found") {
-                            "error.voice_not_found"
-                        } else {
-                            "error.provider_stream"
-                        },
-                    ));
+                    tts_error = Some(Message::new(if fish::is_voice_not_found_error(&msg) {
+                        "error.voice_not_found"
+                    } else {
+                        "error.provider_stream"
+                    }));
                     break;
                 }
                 Err(_) => {

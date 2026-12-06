@@ -1,22 +1,24 @@
 import {
-  ArrowDown, ArrowUp, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, CircleDot,
-  Clipboard, Copy, Download, ExternalLink, FileText, Globe, Hand, Image, Keyboard, LoaderCircle,
-  Maximize2, Mic, MicOff, Paperclip, Pause, Play, Plus, RefreshCw, RotateCcw, Settings2,
-  Sparkles, Square, Terminal, Timer, Trash2, TriangleAlert, Volume2, VolumeX, X,
+  ArrowDown, ArrowUp, ArrowUpRight, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, CircleDot,
+  Clipboard, ClipboardPaste, Copy, CornerDownRight, Download, ExternalLink, FileText, Globe, Hand, Image, Info,
+  Keyboard, KeyRound, LoaderCircle, Maximize2, Mic, MicOff, Monitor, Moon, Paperclip, Pause, Play, Plug,
+  Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Square, Sun, Terminal, Timer, Trash2, TriangleAlert,
+  Volume2, VolumeX, X,
   createElement,
 } from "lucide";
 import { messageText, t } from "./i18n";
 import type { Message } from "./i18n";
-import type { DictationMode, DictationShortcut } from "../types";
+import type { DictationMode, DictationShortcut, Shortcut } from "../types";
 
 const glyphs = {
-  "arrow-down": ArrowDown, "arrow-up": ArrowUp, "audio-lines": AudioLines, "book-open": BookOpen,
-  check: Check, "chevron-down": ChevronDown, "circle-alert": CircleAlert, "circle-dot": CircleDot,
-  clipboard: Clipboard, copy: Copy, download: Download, "external-link": ExternalLink,
-  "file-text": FileText, globe: Globe, hand: Hand, image: Image, keyboard: Keyboard,
-  "loader-circle": LoaderCircle, "maximize-2": Maximize2, mic: Mic, "mic-off": MicOff,
-  paperclip: Paperclip, pause: Pause, play: Play, plus: Plus, "refresh-cw": RefreshCw,
-  "rotate-ccw": RotateCcw, "settings-2": Settings2, sparkles: Sparkles, square: Square,
+  "arrow-down": ArrowDown, "arrow-up": ArrowUp, "arrow-up-right": ArrowUpRight, "audio-lines": AudioLines,
+  "book-open": BookOpen, check: Check, "chevron-down": ChevronDown, "circle-alert": CircleAlert,
+  "circle-dot": CircleDot, clipboard: Clipboard, "clipboard-paste": ClipboardPaste, copy: Copy,
+  "corner-down-right": CornerDownRight, download: Download, "external-link": ExternalLink,
+  "file-text": FileText, globe: Globe, hand: Hand, image: Image, info: Info, keyboard: Keyboard, "key-round": KeyRound,
+  "loader-circle": LoaderCircle, "maximize-2": Maximize2, mic: Mic, "mic-off": MicOff, monitor: Monitor,
+  moon: Moon, paperclip: Paperclip, pause: Pause, play: Play, plug: Plug, plus: Plus, "refresh-cw": RefreshCw,
+  "rotate-ccw": RotateCcw, "settings-2": Settings2, sparkles: Sparkles, square: Square, sun: Sun,
   terminal: Terminal, timer: Timer, "trash-2": Trash2, "triangle-alert": TriangleAlert,
   "volume-2": Volume2, "volume-x": VolumeX, x: X,
 };
@@ -28,7 +30,9 @@ const iconMarkup = Object.fromEntries(Object.entries(glyphs).map(([name, glyph])
   return [name, svg.outerHTML];
 }));
 
-export function icon(name: keyof typeof glyphs): string {
+export type IconName = keyof typeof glyphs;
+
+export function icon(name: IconName): string {
   return iconMarkup[name];
 }
 
@@ -45,6 +49,8 @@ export function primaryShortcut(key: string): string {
 export function displayDictationShortcut(shortcut: DictationShortcut): string {
   const mac = isMac();
   switch (shortcut) {
+    case "primary_shift_space":
+      return `${mac ? "Cmd" : "Ctrl"}+${t("key.shift")}+${t("key.space")}`;
     case "primary_shift_v":
       return `${mac ? "Cmd" : "Ctrl"}+${t("key.shift")}+V`;
     case "ctrl_space":
@@ -101,6 +107,65 @@ export function displayShortcut(description: string) {
     primary: mac ? "Cmd" : "Ctrl", commandorcontrol: mac ? "Cmd" : "Ctrl", space: t("key.space"),
   };
   return keys.map((key) => names[key.trim().toLowerCase()] ?? key.trim()).join(" + ");
+}
+
+const chordModifiers: Record<string, string> = {
+  control: "ctrl", ctrl: "ctrl", alt: "alt", option: "alt", shift: "shift",
+  super: "meta", meta: "meta", logo: "meta", cmd: "meta", command: "meta",
+};
+const primaryModifiers = new Set(["primary", "commandorcontrol", "commandorctrl", "cmdorctrl", "cmdorcontrol"]);
+
+/**
+ * A shortcut as `ctrl+alt+shift+meta+key`, modifiers in that order, so spellings of one chord compare
+ * equal: `Ctrl+Shift+Space`, `Control+Shift+KeyV`, the portal's `CTRL+SHIFT+space` or GTK's
+ * `<Control><Shift>space`. Null when the text is not a chord.
+ */
+export function shortcutChord(description: string): string | null {
+  const gtk = description.match(/((?:<[\w-]+>)+)([\w-]+)$/u);
+  const parts = gtk ? [...(gtk[1].match(/[\w-]+/g) ?? []), gtk[2]] : description.split("+").map((part) => part.trim());
+  if (parts.some((part) => !/^[\w-]+$/u.test(part))) return null;
+  const key = parts.pop()?.toLowerCase().replace(/^(?:key|digit)(\w)$/u, "$1");
+  if (!key || Object.hasOwn(chordModifiers, key) || primaryModifiers.has(key)) return null;
+  const mods = new Set<string>();
+  for (const part of parts) {
+    const name = part.toLowerCase();
+    const mod = primaryModifiers.has(name) ? (isMac() ? "meta" : "ctrl") : chordModifiers[name];
+    if (!mod) return null;
+    mods.add(mod);
+  }
+  return [...["ctrl", "alt", "shift", "meta"].filter((mod) => mods.has(mod)), key].join("+");
+}
+
+/** The chord a dictation shortcut is pressed with, as `shortcutChord` writes it. Null for a lone modifier key. */
+function dictationChord(shortcut: DictationShortcut): string | null {
+  const primary = isMac() ? "Cmd" : "Ctrl";
+  switch (shortcut) {
+    case "primary_shift_space":
+      return shortcutChord(`${primary}+Shift+Space`);
+    case "primary_shift_v":
+      return shortcutChord(`${primary}+Shift+V`);
+    case "ctrl_space":
+      return shortcutChord("Ctrl+Space");
+    case "alt_space":
+      return shortcutChord("Alt+Space");
+    case "f8":
+      return shortcutChord("F8");
+    case "right_ctrl":
+      return null;
+  }
+}
+
+/**
+ * The global shortcut, when it is the same chord as the dictation shortcut. The desktop takes a global
+ * shortcut before the panel sees the key, so that dictation shortcut never fires. Compares the
+ * binding the desktop reports, or the requested one when there is none or it can't be read.
+ */
+export function dictationShortcutConflict(dictation: DictationShortcut, global: Shortcut): string | null {
+  const chord = dictationChord(dictation);
+  if (!chord) return null;
+  const effective = global.effective && shortcutChord(global.effective) ? global.effective : null;
+  const bound = effective ?? global.requested;
+  return shortcutChord(bound) === chord ? bound : null;
 }
 
 export const MODIFIER_CODES = new Set([
@@ -165,15 +230,32 @@ export function errorText(error: unknown) {
   return error instanceof Error ? error.message : t("app.operation_failed");
 }
 
+/** Renders a key sequence as keycaps; every key is escaped. */
+export function keycaps(keys: string[]): string {
+  return `<span class="keys">${keys.map((key) => `<kbd>${escape(key)}</kbd>`).join("")}</span>`;
+}
+
+let beforeModal: (() => Promise<void>) | undefined;
+
+/** Registers work that must finish before any modal dialog opens (the launcher grows to the panel size). */
+export function setBeforeModal(hook: () => Promise<void>) {
+  beforeModal = hook;
+}
+
+export async function prepareModal() {
+  await beforeModal?.().catch(() => {});
+}
+
 let confirmationId = 0;
 
-export function confirmAction(
+export async function confirmAction(
   title: string,
   detail: string,
   action: string,
   danger = false,
 ): Promise<boolean> {
   const trigger = document.activeElement;
+  await prepareModal();
   const uid = ++confirmationId;
   const dialog = document.createElement("dialog");
   dialog.className = "confirmation";

@@ -56,7 +56,7 @@ jobs:
         run: npm ci --silent
 
       - name: Run checks and core tests
-        run: ./scripts/check.sh
+        run: ./scripts/check.sh --core-only
 
       - name: Configure git identity
         run: |
@@ -186,6 +186,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci --silent
 
+      - name: Run Linux desktop host tests
+        run: cargo test --locked -p velt
+
       - name: Build Linux bundles (.deb and .AppImage)
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
@@ -266,6 +269,10 @@ jobs:
 
       - name: Install frontend dependencies
         run: npm ci --silent
+
+      - name: Run macOS desktop host tests
+        if: matrix.arch == 'arm64'
+        run: cargo test --locked -p velt
 
       - name: Build macOS bundles (.dmg and .app)
         env:

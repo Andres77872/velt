@@ -9,7 +9,7 @@ use super::{
 use crate::{
     Error, Result,
     attachments::Content,
-    config::{Provider, SearchProvider},
+    config::{Profile, Provider, SearchProvider, Secret},
     locale::Message,
     provider::{self, Evidence, Input, Reply, Signal, Tool, ToolChoice, evidence_json},
     search,
@@ -27,22 +27,50 @@ impl Assistant {
         });
         let app = self.clone();
         tokio::spawn(async move {
-            let work = tokio::time::timeout(ATTEMPT_TIME, app.work(&job));
+            let work = tokio::time::timeout(ATTEMPT_TIME, async {
+                let key = app.inference_key(&job.frozen.profile).await?;
+                let done = app.work(&job, secret_str(&key)).await?;
+                Ok::<_, Error>((done, key))
+            });
             let result = tokio::select! {
                 _ = job.token.cancelled() => return,
                 result = work => result.unwrap_or_else(|_| Err(Error::message("error.turn_timeout"))),
             };
+            let (result, key) = match result {
+                Ok((done, key)) => (Ok(done), key),
+                Err(error) => (Err(error), None),
+            };
+            // Follow-up suggestions are opt-in, skipped for spoken turns, and never hold up
+            // the answer: they run on their own task after the turn is complete.
+            let follow_up_answer = match &result {
+                Ok((reply, _)) if !job.frozen.voice_mode && app.config.follow_ups() => {
+                    Some(prefix(&reply.text, MAX_ANSWER).to_owned())
+                }
+                _ => None,
+            };
             app.finish(&job.id, result);
+            if let Some(answer) = follow_up_answer {
+                tokio::spawn(app.suggest_follow_ups(
+                    job.id,
+                    job.frozen.profile,
+                    key,
+                    job.frozen.input.question,
+                    answer,
+                ));
+            }
         });
         snapshot
     }
 
-    async fn work(self: &Arc<Self>, job: &Job) -> Result<(Reply, Replay)> {
+    async fn inference_key(self: &Arc<Self>, profile: &Profile) -> Result<Option<Secret>> {
         let app = self.clone();
-        let profile = job.frozen.profile.clone();
-        let key = tokio::task::spawn_blocking(move || app.config.inference_key(&profile))
+        let profile = profile.clone();
+        tokio::task::spawn_blocking(move || app.config.inference_key(&profile))
             .await
-            .map_err(|_| Error::message("error.credential_access"))??;
+            .map_err(|_| Error::message("error.credential_access"))?
+    }
+
+    async fn work(self: &Arc<Self>, job: &Job, key: Option<&str>) -> Result<(Reply, Replay)> {
         let mut input = job.frozen.input.clone();
         let history = self.history_for(job, &input)?;
         let profile = &job.frozen.profile;
@@ -58,7 +86,7 @@ impl Assistant {
         let mut reply = self
             .request(
                 job,
-                secret_str(&key),
+                key,
                 &messages,
                 tools,
                 ToolChoice::Auto,
@@ -89,7 +117,13 @@ impl Assistant {
                 let (tool, call) = validate_call(tools, &reply.calls)?;
                 let output = match tool {
                     Tool::ReadAttachment => {
-                        let excerpt = read_attachment(&input, call)?;
+                        let (name, excerpt) = read_attachment(&input, call)?;
+                        self.step(
+                            &job.id,
+                            "read_attachment",
+                            Message::new("steps.read_attachment").with("name", name),
+                            None,
+                        );
                         input.retained_excerpt = excerpt.clone();
                         excerpt
                     }
@@ -101,6 +135,18 @@ impl Assistant {
                             .search_provider
                             .ok_or_else(|| Error::message("error.tool_unavailable"))?;
                         input.evidence = self.retrieve(&job.id, provider, &args.query).await?;
+                        let count = input.evidence.len();
+                        self.step(
+                            &job.id,
+                            "read_sources",
+                            Message::new(if count == 1 {
+                                "steps.read_sources_one"
+                            } else {
+                                "steps.read_sources_many"
+                            })
+                            .with("count", count),
+                            None,
+                        );
                         evidence_json(&input.evidence)
                     }
                     Tool::HostedSearch => return Err(Error::message("error.tool_unavailable")),
@@ -120,7 +166,7 @@ impl Assistant {
             reply = self
                 .request(
                     job,
-                    secret_str(&key),
+                    key,
                     &messages,
                     continuation_tools,
                     choice,
@@ -221,9 +267,12 @@ impl Assistant {
         provider: SearchProvider,
         query: &str,
     ) -> Result<Vec<Evidence>> {
-        self.status(
+        self.progress(
             id,
             Message::new("turn.search_external").with("provider", provider.name()),
+            "search_external",
+            Message::new("steps.searched_with").with("provider", provider.name()),
+            search::validate_query(query).ok(),
         );
         let app = self.clone();
         let key = tokio::task::spawn_blocking(move || app.config.search_key(provider))
@@ -242,7 +291,15 @@ impl Assistant {
         retry_empty: &mut bool,
     ) -> Result<Reply> {
         let profile = &job.frozen.profile;
-        self.status(&job.id, Message::new("turn.waiting"));
+        self.progress(
+            &job.id,
+            Message::new("turn.waiting"),
+            "waiting",
+            Message::new("steps.model_responded"),
+            None,
+        );
+        // The first text of an attempt, or the first after a hosted search, opens a step.
+        let mut writing = false;
         let reply = provider::infer_with_voice(
             &self.client,
             profile,
@@ -253,12 +310,25 @@ impl Assistant {
             job.frozen.voice_mode,
             job.frozen.expressive_cues,
             |signal| match signal {
-                Signal::Text(text) => self.delta(&job.id, text),
+                Signal::Text(text) => {
+                    if !writing && !text.is_empty() {
+                        writing = true;
+                        self.step(&job.id, "writing", Message::new("steps.wrote"), None);
+                    }
+                    self.delta(&job.id, text)
+                }
                 Signal::Searching => {
+                    writing = false;
                     let _ = self.lifecycle.send(TurnLifecycle::ToolStarted {
                         id: job.id.clone(),
                     });
-                    self.status(&job.id, Message::new("turn.search_web"));
+                    self.progress(
+                        &job.id,
+                        Message::new("turn.search_web"),
+                        "search_web",
+                        Message::new("steps.searched"),
+                        None,
+                    );
                 }
             },
         )
@@ -270,7 +340,13 @@ impl Assistant {
             && !reply.search_failed
         {
             *retry_empty = false;
-            self.status(&job.id, Message::new("turn.retry_empty"));
+            self.progress(
+                &job.id,
+                Message::new("turn.retry_empty"),
+                "retry_empty",
+                Message::new("steps.retried"),
+                None,
+            );
             let mut fallback = profile.clone();
             fallback.stream = false;
             return provider::infer_with_voice(
@@ -318,9 +394,29 @@ impl Assistant {
         });
     }
 
-    fn status(&self, id: &str, message: Message) {
+    /// Sets the live status and opens the matching step in one snapshot.
+    fn progress(
+        &self,
+        id: &str,
+        status: Message,
+        key: &'static str,
+        label: Message,
+        detail: Option<String>,
+    ) {
         self.update(id, |state| {
-            state.turns.last_mut().unwrap().status = Some(message)
+            let turn = state.turns.last_mut().unwrap();
+            turn.status = Some(status);
+            turn.open_step(key, label, detail);
+        });
+    }
+
+    fn step(&self, id: &str, key: &'static str, label: Message, detail: Option<String>) {
+        self.update(id, |state| {
+            state
+                .turns
+                .last_mut()
+                .unwrap()
+                .open_step(key, label, detail)
         });
     }
 
@@ -358,6 +454,7 @@ impl Assistant {
         self.update(id, |state| {
             state.active = None;
             let turn = state.turns.last_mut().unwrap();
+            turn.close_steps();
             match result {
                 Ok((reply, replay)) => {
                     turn.state = "complete";

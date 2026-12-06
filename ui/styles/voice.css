@@ -1,4 +1,5 @@
-.voice-pill { display: inline-flex; align-items: center; gap: 7px; max-width: min(260px, 44vw); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--control-subtle); background: var(--selected); color: var(--text); font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Title-bar pill mirrors the call or dictation phase. */
+.voice-pill { display: inline-flex; align-items: center; gap: 7px; max-width: min(260px, 44%); padding: 3px 10px; border-radius: var(--radius-pill); border: 1px solid var(--control-subtle); background: var(--selected); color: var(--text); font: var(--text-label); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .voice-pill > span:last-child { overflow: hidden; text-overflow: ellipsis; }
 .voice-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: pulse 1.15s infinite alternate; }
 .voice-dot.recording, .voice-pill[data-phase="recording"] .voice-dot { background: var(--bad); }
@@ -8,59 +9,75 @@
 .voice-pill[data-phase="speaking"] { border-color: var(--accent); color: var(--accent); }
 .voice-pill[data-phase="thinking"] .voice-dot, .voice-pill[data-phase="tool_running"] .voice-dot, .voice-pill[data-phase="transcribing"] .voice-dot { background: var(--muted); }
 
-.voice-caption { font-size: 12px; line-height: 1.45; font-style: italic; color: var(--muted); padding: 4px 10px 6px; overflow-wrap: anywhere; }
+/* Live caption: kept for dictation previews; calls show the transcript as turns instead. */
+.voice-caption { font: var(--text-caption); line-height: 1.45; font-style: italic; color: var(--muted); padding: var(--space-4) 10px var(--space-6); overflow-wrap: anywhere; }
 .voice-caption.final { font-style: normal; color: var(--text); }
 
-.voice-dock { background: var(--layer); border: 1px solid var(--control); border-radius: 13px; padding: 10px 12px; display: grid; gap: 10px; }
+/* Voice dock: replaces the composer during a call; same glass surface. */
+.voice-dock {
+  display: grid;
+  gap: var(--space-8);
+  padding: 10px 12px;
+  background: var(--glass);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-20);
+  box-shadow: var(--shadow-raised);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  transition: border-color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+}
 .voice-dock[data-phase="speaking"] { border-color: var(--accent); }
 .voice-dock[data-phase="muted"] { border-color: var(--warn); }
-.voice-dock.ptt-held { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
-.voice-dock-top { display: flex; align-items: center; gap: 12px; min-height: 36px; }
-.voice-dock-meta { display: grid; gap: 2px; min-width: 0; }
-.voice-dock-meta strong { font-size: 14px; font-weight: 650; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.voice-dock-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.voice-dock-controls .secondary { min-height: 34px; font-size: 13px; }
-.voice-dock-controls .secondary[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); background: var(--bar); }
+.voice-dock.ptt-held { border-color: var(--accent); box-shadow: var(--shadow-raised), inset 0 0 0 1px var(--accent); }
+.voice-dock .attachments { padding: 0; }
+.voice-dock-top { display: flex; align-items: center; gap: var(--space-12); min-height: 36px; }
+.voice-orb { display: grid; place-items: center; flex: 0 0 auto; width: 64px; height: 36px; border-radius: var(--radius-pill); background: var(--selected); color: var(--accent); }
+.voice-dock[data-phase="muted"] .voice-orb { color: var(--warn); }
+.voice-dock-meta { display: grid; gap: 1px; min-width: 0; }
+.voice-dock-meta strong { font-size: 14px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-dock-meta small { font: var(--text-caption); }
+.voice-dock-time { margin-left: auto; color: var(--muted); font: 500 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.voice-dock-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
+.voice-dock-controls .secondary { min-height: 32px; }
+.voice-dock-controls .secondary[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); background: transparent; }
 .voice-dock-controls .voice-ptt-hold-btn { touch-action: none; user-select: none; }
 .voice-dock-controls .voice-ptt-hold-btn[aria-pressed="true"],
 .voice-dock-controls .voice-ptt-hold-btn.ptt-active { border-color: var(--accent); color: var(--accent); background: var(--selected); }
-.voice-end-btn { margin-inline-start: auto; min-height: 34px; padding: 6px 11px; }
-.voice-canvas { display: block; width: 120px; height: 32px; flex: 0 0 auto; color: var(--accent); border-color: var(--border); }
-.voice-dock[data-phase="muted"] .voice-canvas { color: var(--warn); }
+.voice-dock-controls .mode-toggle button { min-height: 26px; }
+button.voice-end-btn { margin-inline-start: auto; min-height: 32px; padding: 5px 12px; }
+.voice-canvas { display: block; width: 48px; height: 22px; flex: 0 0 auto; color: inherit; border-color: var(--border); }
 
-.dictation-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 47px; padding: 6px 10px; border-top: 1px solid var(--border); }
-.dictation-bar.transcribing { justify-content: flex-start; }
+/* Dictation bar: replaces the toolbar while recording or transcribing. */
+.dictation-bar { display: flex; align-items: center; gap: 9px; min-height: 47px; padding: var(--space-4) 10px; border-top: 1px solid var(--border); }
 .dictation-bar.transcribing .dictation-actions { margin-inline-start: auto; }
 .dictation-left { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }
 .dictation-spinner { display: inline-grid; place-items: center; color: var(--accent); }
 .dictation-spinner svg { width: 15px; height: 15px; animation: spin .9s linear infinite; }
-.dictation-timer { font-size: 13px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--text); min-width: 36px; }
-.dictation-canvas { flex: 1 1 80px; width: auto; min-width: 56px; max-width: 240px; height: 28px; color: var(--bad); }
-.dictation-hint { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 0 1 auto; }
+.dictation-timer { font: 600 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--text); min-width: 36px; }
+.dictation-canvas { flex: 0 1 96px; width: auto; min-width: 40px; max-width: 160px; height: 24px; color: var(--bad); }
+.dictation-hint { flex: 1 1 auto; font: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .dictation-hint.cancel-text { color: var(--warn); font-weight: 600; }
-.dictation-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
-.dictation-actions .primary { min-height: 34px; padding: 5px 10px; }
+.dictation-actions { display: inline-flex; align-items: center; gap: var(--space-4); flex-shrink: 0; margin-inline-start: auto; }
+.dictation-actions .primary, .dictation-actions .quiet { min-height: 32px; }
 
-.ptt-inline { display: flex; align-items: center; gap: 8px; flex: 1 1 0; min-width: 0; padding-inline: 4px 6px; }
+.ptt-inline { display: flex; align-items: center; gap: var(--space-8); flex: 1 1 0; min-width: 0; padding-inline: 4px 6px; }
 .ptt-inline .dictation-canvas { max-width: 140px; flex: 0 1 110px; }
 
-.mic-button { color: var(--muted); touch-action: none; user-select: none; }
-.mic-button:hover:not(:disabled) { color: var(--text); }
-.mic-button[data-dictation-mode="push_to_talk"]:hover:not(:disabled),
-.mic-button[data-dictation-mode="hybrid"]:hover:not(:disabled) { color: var(--accent); }
-.mic-button.ptt-active { background: var(--error-surface); border-color: var(--bad); color: var(--bad); box-shadow: 0 0 0 2px color-mix(in srgb, var(--bad) 28%, transparent); }
-.mic-button.ptt-active:hover:not(:disabled) { background: var(--error-surface); color: var(--bad); }
-.mic-button.ptt-cancel { background: var(--bar); border-color: var(--warn); color: var(--warn); }
-.mic-button.ptt-cancel:hover:not(:disabled) { background: var(--bar); color: var(--warn); }
+button.mic-button { color: var(--muted); touch-action: none; user-select: none; }
+button.mic-button:hover:not(:disabled) { color: var(--text); }
+button.mic-button[data-dictation-mode="push_to_talk"]:hover:not(:disabled),
+button.mic-button[data-dictation-mode="hybrid"]:hover:not(:disabled) { color: var(--accent); }
+button.mic-button.ptt-active { background: var(--error-surface); border-color: var(--bad); color: var(--bad); box-shadow: 0 0 0 2px color-mix(in srgb, var(--bad) 28%, transparent); }
+button.mic-button.ptt-active:hover:not(:disabled) { background: var(--error-surface); color: var(--bad); }
+button.mic-button.ptt-cancel { background: var(--bar); border-color: var(--warn); color: var(--warn); }
+button.mic-button.ptt-cancel:hover:not(:disabled) { background: var(--bar); color: var(--warn); }
 
-.foot-mode-button { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 1px 6px; border: 1px solid var(--border); border-radius: 6px; background: var(--bar); color: var(--muted); font-size: 11px; line-height: 1.3; }
-.foot-mode-button:hover:not(:disabled) { color: var(--text); border-color: var(--control); background: var(--raised-hover); }
+button.foot-mode-button { display: inline-flex; align-items: center; gap: var(--space-4); min-height: 24px; padding: 1px 7px; border: 1px solid var(--control-subtle); border-radius: var(--radius-6); background: transparent; color: var(--muted); font: var(--text-caption); }
+button.foot-mode-button:hover:not(:disabled) { color: var(--text); border-color: var(--control); background: var(--raised-hover); }
 .foot-mode-button svg { width: 12px; height: 12px; }
 .dictation-mode-popover { width: min(304px, calc(100vw - 24px)); }
-.dictation-mode-popover .row { gap: 6px; }
+.dictation-mode-popover .row { gap: var(--space-6); }
 .dictation-mode-popover .row svg { width: 14px; height: 14px; color: var(--accent); }
-.voice-call-button { padding-inline: 9px; }
 .listen-pause { padding: 5px 7px; }
 .reply-actions button[aria-pressed="true"] { color: var(--accent); background: var(--selected); }
 .reply-actions button[aria-busy="true"] svg { animation: spin .9s linear infinite; }
-@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }

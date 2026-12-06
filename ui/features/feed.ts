@@ -4,8 +4,22 @@ import { syncAnswerBlocks } from "../lib/markdown";
 import {
   appState, CONNECTION_ERROR_KEYS, currentProfile, ROUTE_ERROR_KEYS, SKILL_ERROR_KEYS, TOOLS_ERROR_KEYS,
 } from "../state/store";
-import type { Event, Turn } from "../types";
+import type { Citation, Event, Step, Turn } from "../types";
 import type { AppContext } from "./context";
+
+/** The feed follows new text only while the reader is this close to the live edge. */
+const FOLLOW_DISTANCE = 64;
+/** The pinned question sits this far below the top of the feed. */
+const PIN_OFFSET = 12;
+
+const STEP_ICONS: Record<string, Parameters<typeof icon>[0]> = {
+  search_web: "globe",
+  search_external: "globe",
+  read_sources: "file-text",
+  read_attachment: "paperclip",
+  retry_empty: "rotate-ccw",
+};
+const RECEIPT_KEYS = new Set(["search_web", "search_external", "read_sources", "read_attachment"]);
 
 function recoveryButtonMarkup(turn: Turn): string {
   const key = turn.status?.key;
@@ -25,6 +39,42 @@ function recoveryButtonMarkup(turn: Turn): string {
   return "";
 }
 
+function formatSeconds(ms: number) {
+  return (Math.max(0, ms) / 1000).toFixed(1);
+}
+
+function formatDuration(ms: number) {
+  const total = Math.max(1, Math.round(ms / 1000));
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+}
+
+function sourceHost(url: string) {
+  try {
+    const parsed = new URL(url);
+    return { host: parsed.hostname.replace(/^www\./, ""), path: parsed.pathname === "/" ? "" : parsed.pathname };
+  } catch {
+    return { host: url, path: "" };
+  }
+}
+
+function favMarkup(url: string) {
+  const letter = sourceHost(url).host.charAt(0) || "·";
+  return `<span class="fav" aria-hidden="true">${escape(letter)}</span>`;
+}
+
+function sentContextMarkup(turn: Turn) {
+  const items: string[] = [];
+  if (turn.voice_mode) {
+    const label = turn.spoken_ms ? t("voice.spoken", { duration: formatDuration(turn.spoken_ms) }) : t("voice.spoken_plain");
+    items.push(`<span>${icon("mic")}${escape(label)}</span>`);
+  }
+  for (const name of turn.attachments) items.push(`<span>${icon("paperclip")}${escape(name)}</span>`);
+  if (turn.skill) {
+    items.push(`<span${turn.skill_revision ? ` title="${escape(turn.skill_revision)}"` : ""}>${icon("book-open")}${escape(turn.skill)}</span>`);
+  }
+  return items.length ? `<div class="sent-context">${items.join("")}</div>` : "";
+}
+
 function createTurnShell(turn: Turn): HTMLElement {
   const article = document.createElement("article");
   article.className = "turn";
@@ -33,30 +83,65 @@ function createTurnShell(turn: Turn): HTMLElement {
   article.innerHTML = `
     <div class="user-message">
       <div class="question-text" id="question-${escape(turn.id)}">${escape(turn.question)}</div>
-      ${turn.attachments.length || turn.skill ? `<div class="sent-context">${turn.attachments.map((name) =>
-        `<span>${icon("paperclip")}${escape(name)}</span>`).join("")}${turn.skill ?
-          `<span${turn.skill_revision ? ` title="${escape(turn.skill_revision)}"` : ""}>${icon("book-open")}${escape(turn.skill)}</span>` : ""}</div>` : ""}
+      ${sentContextMarkup(turn)}
     </div>
     <div class="reply" role="group" aria-label="${escape(t("app.answer"))}">
+      <div class="steps-slot"></div>
       <div class="answer"></div>
       <div class="turn-feedback-slot"></div>
-      <div class="sources-slot"></div>
-      <div class="reply-actions"></div>
+      <div class="speaking-slot"></div>
+      <div class="answer-bar"><div class="sources-slot"></div><div class="reply-actions"></div></div>
+      <div class="src-panel-slot"></div>
+      <div class="followups-slot"></div>
     </div>`;
   return article;
+}
+
+function totalMs(steps: Step[]) {
+  if (!steps.length) return 0;
+  const end = steps.reduce((latest, step) => Math.max(latest, step.ended_ms ?? Date.now()), 0);
+  return end - steps[0].started_ms;
+}
+
+function stepsSummary(turn: Turn, steps: Step[]) {
+  if (turn.state === "running") {
+    const active = [...steps].reverse().find((step) => step.ended_ms == null) ?? steps.at(-1)!;
+    const count = t(steps.length === 1 ? "steps.running_one" : "steps.running_many", {
+      count: steps.length, seconds: formatSeconds(totalMs(steps)),
+    });
+    const label = active.key === "writing" && active.ended_ms == null ? t("steps.writing") : messageText(active.label);
+    return `<span class="steps-title shimmer">${escape(label)}</span><span class="steps-sum">${escape(count)}</span>${icon("chevron-down").replace("<svg", '<svg class="steps-caret"')}`;
+  }
+  const receipt = steps.filter((step) => RECEIPT_KEYS.has(step.key)).map((step) => messageText(step.label)).join(" · ");
+  return `<span class="steps-title">${escape(t("steps.worked_for", { seconds: formatSeconds(totalMs(steps)) }))}</span><span class="steps-sum">${escape(receipt)}</span>${icon("chevron-down").replace("<svg", '<svg class="steps-caret"')}`;
+}
+
+function stepListMarkup(turn: Turn, steps: Step[]) {
+  return steps.map((step) => {
+    const busy = turn.state === "running" && step.ended_ms == null;
+    const glyph = busy ? icon("loader-circle").replace("<svg", '<svg class="spin"') : icon(STEP_ICONS[step.key] ?? "check");
+    const meta = step.detail ? `“${step.detail}”` : step.ended_ms != null && step.key === "writing"
+      ? `${formatSeconds(step.ended_ms - step.started_ms)} s` : "";
+    const label = busy && step.key === "writing" ? t("steps.writing") : messageText(step.label);
+    return `<li${busy ? ' class="is-busy"' : ""}>${glyph}<span${busy ? ' class="shimmer"' : ""}>${escape(label)}</span>${meta ? `<span class="step-meta">${escape(meta)}</span>` : ""}</li>`;
+  }).join("");
 }
 
 export function createFeed(ctx: AppContext) {
   let frame = 0;
   let lastStreamRender = 0;
   let streamTimer = 0;
+  let stepsTimer = 0;
+  let pinned: HTMLElement | null = null;
+  let cardTimer = 0;
+  let cardFor: HTMLAnchorElement | null = null;
 
   function scrollDistance() {
     return ctx.dom.feed.scrollHeight - ctx.dom.feed.scrollTop - ctx.dom.feed.clientHeight;
   }
 
   function isFollowing() {
-    return scrollDistance() < 44;
+    return scrollDistance() < FOLLOW_DISTANCE;
   }
 
   function updateLatestButton() {
@@ -66,8 +151,9 @@ export function createFeed(ctx: AppContext) {
       return;
     }
     const distance = scrollDistance();
-    if (distance > 64) latest.hidden = false;
+    if (distance > FOLLOW_DISTANCE) latest.hidden = false;
     else if (distance < 32) latest.hidden = true;
+    required(".latest-dot", latest).hidden = appState.session.turns.at(-1)?.state !== "running";
   }
 
   function revealLatest() {
@@ -75,10 +161,39 @@ export function createFeed(ctx: AppContext) {
     required("#latest").hidden = true;
   }
 
+  /** Reserve the room below a new question so its answer grows into empty space and the feed holds still. */
+  function reserveRoom() {
+    if (!pinned?.isConnected) return;
+    const feed = ctx.dom.feed;
+    const margin = parseFloat(getComputedStyle(pinned).marginBottom) || 0;
+    const room = feed.clientHeight - (parseFloat(getComputedStyle(feed).paddingBottom) || 0) - PIN_OFFSET - margin;
+    pinned.style.minHeight = `${Math.max(0, Math.floor(room))}px`;
+  }
+
+  function pin(row: HTMLElement) {
+    if (pinned && pinned !== row) pinned.style.minHeight = "";
+    pinned = row;
+    reserveRoom();
+  }
+
+  /** The dock's height changed (banners, chips): keep the pinned question's room and the live edge. */
+  function onDockResize() {
+    const follow = isFollowing();
+    reserveRoom();
+    if (follow && appState.session.turns.length) revealLatest();
+  }
+
   function syncReadAloudButtons() {
     const { voice } = appState;
     for (const row of ctx.dom.feed.querySelectorAll<HTMLElement>(".turn")) {
       const turnId = row.id.replace(/^turn-/, "");
+      const speaking = voice.mode === "call" && voice.turn_id === turnId && voice.phase === "speaking";
+      const speakingSlot = row.querySelector<HTMLElement>(".speaking-slot");
+      if (speakingSlot && (speakingSlot.childElementCount > 0) !== speaking) {
+        speakingSlot.innerHTML = speaking
+          ? `<div class="speaking" role="status"><span class="speaking-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>${escape(t("voice.speaking_interrupt"))}</span></div>`
+          : "";
+      }
       const listenBtn = row.querySelector<HTMLButtonElement>('[data-action="listen"]');
       const pauseBtn = row.querySelector<HTMLButtonElement>('[data-action="listen-pause"]');
       if (!listenBtn) continue;
@@ -86,16 +201,19 @@ export function createFeed(ctx: AppContext) {
       if (!isActive) {
         listenBtn.setAttribute("aria-pressed", "false");
         listenBtn.removeAttribute("aria-busy");
+        listenBtn.title = t("voice.listen");
         listenBtn.innerHTML = `${icon("volume-2")}<span>${escape(t("voice.listen"))}</span>`;
         if (pauseBtn) pauseBtn.hidden = true;
       } else if (voice.phase === "loading") {
         listenBtn.setAttribute("aria-pressed", "true");
         listenBtn.setAttribute("aria-busy", "true");
+        listenBtn.title = t("voice.loading");
         listenBtn.innerHTML = `${icon("loader-circle")}<span>${escape(t("voice.loading"))}</span>`;
         if (pauseBtn) pauseBtn.hidden = true;
       } else {
         listenBtn.setAttribute("aria-pressed", "true");
         listenBtn.removeAttribute("aria-busy");
+        listenBtn.title = t("voice.stop_speaking");
         listenBtn.innerHTML = `${icon("square")}<span>${escape(t("voice.stop_speaking"))}</span>`;
         if (pauseBtn) {
           const paused = voice.phase === "paused";
@@ -108,23 +226,102 @@ export function createFeed(ctx: AppContext) {
     }
   }
 
+  /** Steps keep one `details` node per turn; the reader's own toggle wins over the automatic open/close. */
+  function patchSteps(article: HTMLElement, turn: Turn, relabel: boolean) {
+    const slot = required(".steps-slot", article);
+    const steps = turn.steps ?? [];
+    if (!steps.length || turn.state === "failed" || turn.state === "stopped") {
+      slot.replaceChildren();
+      return;
+    }
+    let details = slot.querySelector<HTMLDetailsElement>("details.steps");
+    if (!details) {
+      details = document.createElement("details");
+      details.className = "steps";
+      details.innerHTML = '<summary></summary><ol class="step-list"></ol>';
+      required("summary", details).addEventListener("click", () => { details!.dataset.touched = "true"; });
+      slot.append(details);
+    }
+    const summary = required("summary", details);
+    const summaryMarkup = stepsSummary(turn, steps);
+    if (relabel || summary.dataset.markup !== summaryMarkup) {
+      summary.innerHTML = summaryMarkup;
+      summary.dataset.markup = summaryMarkup;
+    }
+    const list = required(".step-list", details);
+    const listMarkup = stepListMarkup(turn, steps);
+    if (relabel || list.dataset.markup !== listMarkup) {
+      list.innerHTML = listMarkup;
+      list.dataset.markup = listMarkup;
+    }
+    if (details.dataset.touched !== "true") details.open = turn.state === "running";
+  }
+
+  function patchSources(article: HTMLElement, turn: Turn, relabel: boolean) {
+    const pillSlot = required(".sources-slot", article);
+    const panelSlot = required(".src-panel-slot", article);
+    const complete = turn.state !== "running";
+    const sourcesKey = `${complete}|${turn.search_service ?? ""}|${turn.citations.map((s) => `${s.id}:${s.title}:${s.url}:${s.snippet ?? ""}`).join(";")}|${relabel ? Date.now() : ""}`;
+    if (pillSlot.dataset.key === sourcesKey) return;
+    const wasOpen = pillSlot.querySelector(".src-pill")?.getAttribute("aria-expanded") === "true";
+    pillSlot.dataset.key = sourcesKey;
+    if (!complete || !turn.citations.length) {
+      pillSlot.replaceChildren();
+      panelSlot.replaceChildren();
+      return;
+    }
+    const count = turn.citations.length;
+    const label = t(count === 1 ? "app.sources_count_one" : "app.sources_count_many", { count });
+    const title = turn.search_service ? t("app.sources_from", { provider: turn.search_service }) : t("app.sources");
+    const panelId = `src-panel-${turn.id}`;
+    pillSlot.innerHTML = `<button type="button" class="src-pill" data-feed="sources" aria-expanded="${wasOpen}" aria-controls="${escape(panelId)}" title="${escape(title)}">
+      <span class="favs" aria-hidden="true">${turn.citations.slice(0, 3).map((source) => favMarkup(source.url)).join("")}</span>
+      <span>${escape(label)}</span>${icon("chevron-down").replace("<svg", '<svg class="src-pill-caret"')}</button>`;
+    panelSlot.innerHTML = `<ol class="src-panel" id="${escape(panelId)}" aria-label="${escape(title)}"${wasOpen ? "" : " hidden"}>${turn.citations.map((source, index) => {
+      const { host, path } = sourceHost(source.url);
+      return `<li><a href="${escape(source.url)}" data-action="citation" data-turn="${escape(turn.id)}" data-id="${escape(source.id)}">
+        ${favMarkup(source.url)}<span class="src-panel-body"><span class="src-panel-top"><span class="src-n">${index + 1}</span><strong>${escape(source.title)}</strong></span>
+        <span class="src-panel-host">${escape(host + path)}</span>${source.snippet ? `<span class="src-panel-snippet">${escape(source.snippet)}</span>` : ""}</span>${icon("arrow-up-right").replace("<svg", '<svg class="src-out"')}</a></li>`;
+    }).join("")}</ol>`;
+  }
+
+  function patchFollowUps(article: HTMLElement, turn: Turn, last: boolean, relabel: boolean) {
+    const slot = required(".followups-slot", article);
+    const items = last && turn.state === "complete" && appState.voice.mode !== "call" ? (turn.follow_ups ?? []) : [];
+    const markup = items.length ? `<div class="followups"><p class="followups-h">${escape(t("app.related"))}</p>${items.map((item) =>
+      `<button type="button" class="followup" data-feed="followup">${icon("corner-down-right")}<span>${escape(item)}</span></button>`).join("")}</div>` : "";
+    if (relabel || slot.dataset.markup !== markup) {
+      slot.innerHTML = markup;
+      slot.dataset.markup = markup;
+    }
+  }
+
   function patchTurn(article: HTMLElement, turn: Turn, last: boolean, relabel: boolean) {
     const prevState = article.dataset.state;
-    if (!relabel && prevState === "complete" && turn.state === "complete") {
+    if (!relabel && prevState === "complete" && turn.state === "complete" && article.dataset.followUps === String(turn.follow_ups?.length ?? 0)) {
       const recovery = article.querySelector<HTMLElement>(".recovery-actions");
       if (recovery) recovery.hidden = !last;
+      patchFollowUps(article, turn, last, false);
       return;
     }
     article.dataset.state = turn.state;
+    article.dataset.followUps = String(turn.follow_ups?.length ?? 0);
     required(".reply", article).setAttribute("aria-label", t("app.answer"));
+    if (relabel) {
+      const context = article.querySelector(".sent-context");
+      const fresh = sentContextMarkup(turn);
+      if (context) context.outerHTML = fresh;
+    }
 
+    patchSteps(article, turn, relabel);
     const answer = required(".answer", article);
     syncAnswerBlocks(answer, turn, turn.state === "running", relabel);
 
     const feedbackSlot = required(".turn-feedback-slot", article);
     const failed = turn.state === "failed";
     const recoverable = failed || turn.state === "stopped";
-    const feedbackMarkup = turn.status ? `<div class="turn-feedback${failed ? " failure" : ""}">
+    const hasLiveSteps = turn.state === "running" && Boolean(turn.steps?.length);
+    const feedbackMarkup = turn.status && !hasLiveSteps ? `<div class="turn-feedback${failed ? " failure" : ""}">
       <div class="turn-status"${turn.state === "running" && turn.status.key === "turn.waiting" && turn.answer ? " hidden" : ""}>
         ${failed ? icon("circle-alert") : turn.state === "running" ? '<span class="pulse" aria-hidden="true"></span>' : ""}
         <span>${escape(messageText(turn.status))}</span>
@@ -140,59 +337,88 @@ export function createFeed(ctx: AppContext) {
       feedbackSlot.dataset.markup = feedbackMarkup;
     }
 
-    const sourcesSlot = required(".sources-slot", article);
-    const sourcesKey = `${turn.search_service ?? ""}|${turn.citations.map((s) => `${s.id}:${s.title}:${s.url}`).join(";")}|${relabel ? Date.now() : ""}`;
-    if (sourcesSlot.dataset.key !== sourcesKey) {
-      const wasOpen = Boolean(sourcesSlot.querySelector("details.sources[open]"));
-      sourcesSlot.innerHTML = turn.citations.length ? `<details class="sources"${wasOpen ? " open" : ""}><summary>
-        ${escape(turn.search_service ? t("app.sources_from", { provider: turn.search_service }) : t("app.sources"))} (${turn.citations.length})
-        </summary><ul class="source-list">
-        ${turn.citations.map((source) =>
-          `<li><a href="${escape(source.url)}" data-action="citation" data-turn="${escape(turn.id)}" data-id="${escape(source.id)}">
-            <span>${escape(source.id)}</span> ${escape(source.title)}${icon("external-link")}</a></li>`).join("")}</ul></details>` : "";
-      sourcesSlot.dataset.key = sourcesKey;
-    }
+    patchSources(article, turn, relabel);
 
     const actionsSlot = required(".reply-actions", article);
     const showCopy = Boolean(turn.answer && turn.state !== "running");
     const existingCopy = actionsSlot.querySelector<HTMLButtonElement>('[data-action="copy"]');
     if (showCopy && (!existingCopy || relabel)) {
-      actionsSlot.innerHTML = `<button type="button" class="quiet" data-action="copy" data-id="${escape(turn.id)}">${icon("copy")}<span>${escape(t("app.copy"))}</span></button>
-        <button type="button" class="quiet" data-action="listen" data-id="${escape(turn.id)}" aria-pressed="false">${icon("volume-2")}<span>${escape(t("voice.listen"))}</span></button>
+      actionsSlot.innerHTML = `<button type="button" class="quiet" data-action="copy" data-id="${escape(turn.id)}" title="${escape(t("app.copy"))}">${icon("copy")}<span>${escape(t("app.copy"))}</span></button>
+        <button type="button" class="quiet" data-action="listen" data-id="${escape(turn.id)}" aria-pressed="false" title="${escape(t("voice.listen"))}">${icon("volume-2")}<span>${escape(t("voice.listen"))}</span></button>
         <button type="button" class="quiet listen-pause" data-action="listen-pause" data-id="${escape(turn.id)}" aria-label="${escape(t("voice.pause"))}" hidden>${icon("pause")}</button>`;
       syncReadAloudButtons();
     } else if (!showCopy && existingCopy) {
       actionsSlot.replaceChildren();
     }
+    patchFollowUps(article, turn, last, relabel);
+  }
+
+  function panelState(empty: boolean, ready: boolean) {
+    if (!empty) return "chat";
+    if (appState.launcher && ready) return "launcher";
+    return ready || !appState.bootstrapped ? "ready" : "setup";
   }
 
   function renderFeed(follow = isFollowing(), relabel = false) {
     const top = ctx.dom.feed.scrollTop;
     const empty = appState.session.turns.length === 0;
     const ready = Boolean(currentProfile());
-    ctx.dom.panelRoot.classList.toggle("ready", empty && (ready || !appState.bootstrapped));
-    required("#setup").hidden = !appState.bootstrapped || !empty || ready;
+    const state = panelState(empty, ready);
+    ctx.dom.panelRoot.dataset.state = state;
+    ctx.dom.panelRoot.classList.toggle("ready", state === "ready");
+    required("#setup").hidden = state !== "setup";
     ctx.dom.feedWrap.hidden = empty;
     if (empty) {
       ctx.dom.feed.replaceChildren();
       required("#latest").hidden = true;
+      hideCard();
+      pinned = null;
+      syncStepsTimer();
       return;
     }
     const ids = new Set(appState.session.turns.map((turn) => `turn-${turn.id}`));
     for (const row of [...ctx.dom.feed.children]) if (!ids.has(row.id)) row.remove();
+    let created: HTMLElement | null = null;
     for (const turn of appState.session.turns) {
       let row = document.getElementById(`turn-${turn.id}`);
       const last = turn === appState.session.turns.at(-1);
       if (!row) {
         row = createTurnShell(turn);
         ctx.dom.feed.append(row);
+        if (last) created = row;
       }
       patchTurn(row, turn, last, relabel);
+    }
+    if (created && appState.session.turns.at(-1)?.state === "running") {
+      pin(created);
+      follow = true;
     }
     if (follow) revealLatest();
     else {
       ctx.dom.feed.scrollTop = top;
       updateLatestButton();
+    }
+    syncStepsTimer();
+  }
+
+  /** While a turn with steps runs, tick its "N steps · T s" summary once a second. */
+  function syncStepsTimer() {
+    const running = appState.session.turns.at(-1);
+    const live = running?.state === "running" && Boolean(running.steps?.length);
+    if (live && !stepsTimer) {
+      stepsTimer = window.setInterval(() => {
+        const turn = appState.session.turns.at(-1);
+        const row = turn && document.getElementById(`turn-${turn.id}`);
+        if (!turn || !row || turn.state !== "running") {
+          window.clearInterval(stepsTimer);
+          stepsTimer = 0;
+          return;
+        }
+        patchSteps(row, turn, false);
+      }, 1000);
+    } else if (!live && stepsTimer) {
+      window.clearInterval(stepsTimer);
+      stepsTimer = 0;
     }
   }
 
@@ -204,7 +430,7 @@ export function createFeed(ctx: AppContext) {
     if (turn?.state !== "running") return;
     const row = document.getElementById(`turn-${turn.id}`);
     const answer = row?.querySelector<HTMLElement>(".answer");
-    if (answer) syncAnswerBlocks(answer, turn, true);
+    if (answer) syncAnswerBlocks(answer, turn, true, false, true);
     const status = row?.querySelector<HTMLElement>(".turn-status");
     if (status && turn.status?.key === "turn.waiting" && turn.answer) status.hidden = true;
     if (follow) revealLatest();
@@ -239,8 +465,113 @@ export function createFeed(ctx: AppContext) {
     scheduleFeed();
   }
 
+  // ---- Citation preview: one shared tooltip, a sibling of the feed, never inside the link.
+  function findCitation(link: HTMLAnchorElement): Citation | undefined {
+    const turn = appState.session.turns.find((entry) => entry.id === link.dataset.turn);
+    return turn?.citations.find((source) => source.id === link.dataset.id);
+  }
+
+  function hideCard() {
+    window.clearTimeout(cardTimer);
+    const card = required("#cite-card");
+    card.hidden = true;
+    if (cardFor) {
+      cardFor.classList.remove("is-active");
+      cardFor.removeAttribute("aria-describedby");
+    }
+    cardFor = null;
+  }
+
+  function hideCardSoon() {
+    window.clearTimeout(cardTimer);
+    cardTimer = window.setTimeout(hideCard, 160);
+  }
+
+  function showCard(link: HTMLAnchorElement) {
+    window.clearTimeout(cardTimer);
+    if (cardFor === link) return;
+    const source = findCitation(link);
+    if (!source) return;
+    hideCard();
+    const card = required("#cite-card");
+    const { host } = sourceHost(source.url);
+    card.innerHTML = `<span class="cite-card-head">${favMarkup(source.url)}<span>${escape(host)}</span></span>
+      <strong>${escape(source.title)}</strong>${source.snippet ? `<span class="cite-card-snippet">${escape(source.snippet)}</span>` : ""}`;
+    card.hidden = false;
+    const wrap = ctx.dom.feedWrap.getBoundingClientRect();
+    const rect = link.getBoundingClientRect();
+    const width = card.offsetWidth;
+    const height = card.offsetHeight;
+    const left = Math.max(12, Math.min(rect.left - wrap.left - 40, wrap.width - width - 12));
+    const dockTop = ctx.dom.feedWrap.clientHeight - (parseFloat(getComputedStyle(ctx.dom.panelRoot).getPropertyValue("--dock-h")) || 0);
+    const below = rect.bottom - wrap.top + 8;
+    const top = below + height > dockTop && rect.top - wrap.top - height - 8 > 0 ? rect.top - wrap.top - height - 8 : below;
+    card.style.left = `${Math.round(left)}px`;
+    card.style.top = `${Math.round(top)}px`;
+    link.classList.add("is-active");
+    link.setAttribute("aria-describedby", "cite-card");
+    cardFor = link;
+  }
+
+  function citationFrom(target: EventTarget | null) {
+    return target instanceof Element ? target.closest<HTMLAnchorElement>("a.citation") : null;
+  }
+
   function bind() {
-    ctx.dom.feed.addEventListener("scroll", updateLatestButton);
+    ctx.dom.feed.addEventListener("scroll", () => {
+      updateLatestButton();
+      if (cardFor) hideCard();
+    });
+    window.addEventListener("resize", () => {
+      reserveRoom();
+      hideCard();
+    });
+    ctx.dom.feed.addEventListener("click", (event) => {
+      const target = (event.target as HTMLElement).closest<HTMLElement>("[data-feed]");
+      if (!target) return;
+      if (target.dataset.feed === "sources") {
+        const open = target.getAttribute("aria-expanded") !== "true";
+        target.setAttribute("aria-expanded", String(open));
+        const panel = document.getElementById(target.getAttribute("aria-controls") ?? "");
+        if (panel) panel.hidden = !open;
+      }
+      if (target.dataset.feed === "followup") {
+        const text = target.textContent?.trim() ?? "";
+        const field = ctx.dom.question;
+        field.value = field.value.trim() ? `${field.value.replace(/\s+$/, "")}\n${text}` : text;
+        field.focus();
+        field.setSelectionRange(field.value.length, field.value.length);
+        ctx.sizeQuestion();
+        ctx.updateSend();
+        ctx.updateNewChatButton();
+        ctx.saveDraftSoon();
+      }
+    });
+    const card = required("#cite-card");
+    ctx.dom.feed.addEventListener("pointerover", (event) => {
+      const link = citationFrom(event.target);
+      if (link) showCard(link);
+    });
+    ctx.dom.feed.addEventListener("pointerout", (event) => {
+      if (citationFrom(event.target) && !citationFrom(event.relatedTarget)) hideCardSoon();
+    });
+    ctx.dom.feed.addEventListener("focusin", (event) => {
+      const link = citationFrom(event.target);
+      if (link) showCard(link);
+      else if (cardFor) hideCard();
+    });
+    ctx.dom.feed.addEventListener("focusout", (event) => {
+      if (citationFrom(event.target) && !citationFrom(event.relatedTarget)) hideCardSoon();
+    });
+    card.addEventListener("pointerenter", () => window.clearTimeout(cardTimer));
+    card.addEventListener("pointerleave", hideCardSoon);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && cardFor) {
+        event.preventDefault();
+        event.stopPropagation();
+        hideCard();
+      }
+    }, true);
   }
 
   return {
@@ -249,6 +580,7 @@ export function createFeed(ctx: AppContext) {
     syncReadAloudButtons,
     renderFeed,
     onAssistantEvent,
+    onDockResize,
     bind,
   };
 }

@@ -40,7 +40,7 @@ export class ToolsTab {
       <form data-form="tools" class="stack">
         <div class="tool-row"><div><strong>${escape(t("tools.web_search"))}</strong>
           <p class="muted">${escape(t("tools.agent_search"))}</p></div>
-          <label class="check"><input type="checkbox" name="web_search" ${active.tools.web_search ? "checked" : ""}> ${escape(t("tools.allow_search"))}</label></div>
+          <label class="check"><input type="checkbox" role="switch" name="web_search" ${active.tools.web_search ? "checked" : ""}> ${escape(t("tools.allow_search"))}</label></div>
         <label>${escape(t("tools.search_provider"))}
           <select name="search_provider" aria-describedby="search-route-detail">
             <option value="">${escape(t("tools.route_automatic"))}</option>
@@ -49,7 +49,7 @@ export class ToolsTab {
         </label>
         <p id="search-route-detail" class="muted" role="status"></p>
         <div class="tool-row"><div><strong>${escape(t("tools.read"))}</strong><p class="muted">${escape(t(active.capabilities.functions ? "tools.read_range" : "tools.functions_required"))}</p></div>
-          <label class="check"><input type="checkbox" name="read_attachment" ${active.tools.read_attachment ? "checked" : ""}> ${escape(t("tools.allow_read"))}</label></div>
+          <label class="check"><input type="checkbox" role="switch" name="read_attachment" ${active.tools.read_attachment ? "checked" : ""}> ${escape(t("tools.allow_read"))}</label></div>
         <div class="form-actions"><button type="submit" class="primary">${escape(t("tools.save"))}</button></div>
       </form>` : `<p class="muted">${escape(t("tools.no_connection"))}</p>`;
     this.updateSearchRouteDetails();

@@ -32,7 +32,8 @@ struct ReadArgs {
     end_line: usize,
 }
 
-pub(super) fn read_attachment(input: &Input, call: &Call) -> Result<String> {
+/// Returns the attachment's name and the requested lines.
+pub(super) fn read_attachment(input: &Input, call: &Call) -> Result<(String, String)> {
     let args: ReadArgs = serde_json::from_value(call.args.clone())
         .map_err(|_| Error::message("error.line_range"))?;
     if args.start_line == 0
@@ -41,14 +42,14 @@ pub(super) fn read_attachment(input: &Input, call: &Call) -> Result<String> {
     {
         return Err(Error::message("error.line_limit"));
     }
-    let text = input
+    let (name, text) = input
         .attachments
         .iter()
         .find_map(|file| {
             if file.id == args.attachment_id
                 && let Content::Text(text) = &file.content
             {
-                Some(text)
+                Some((&file.name, text))
             } else {
                 None
             }
@@ -60,5 +61,5 @@ pub(super) fn read_attachment(input: &Input, call: &Call) -> Result<String> {
         .take(args.end_line - args.start_line + 1)
         .collect::<Vec<_>>()
         .join("\n");
-    Ok(prefix(&text, 16 * 1024).to_owned())
+    Ok((name.clone(), prefix(&text, 16 * 1024).to_owned()))
 }

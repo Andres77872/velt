@@ -17,6 +17,8 @@ const TAVILY_URL: &str = "https://api.tavily.com/search";
 const MAX_RESULTS: usize = 5;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_EXCERPT_BYTES: usize = 3000;
+const MAX_SNIPPET_CHARS: usize = 240;
+const MIN_SENTENCE_CHARS: usize = 120;
 const SEARCH_TIMEOUT: Duration = Duration::from_secs(12);
 
 pub(crate) fn validate_query(query: &str) -> Result<String> {
@@ -125,6 +127,7 @@ fn parse_evidence(provider: SearchProvider, response: &Value) -> Vec<Evidence> {
                 title: prefix(title, 300).to_owned(),
                 url,
                 end: None,
+                snippet: snippet(excerpt),
             },
             excerpt: excerpt.to_owned(),
         });
@@ -133,6 +136,39 @@ fn parse_evidence(provider: SearchProvider, response: &Value) -> Vec<Evidence> {
         }
     }
     evidence
+}
+
+/// A short preview of a search excerpt for the UI: whitespace collapsed, at most
+/// `MAX_SNIPPET_CHARS` characters (the ellipsis included), cut at a sentence end when one falls
+/// late enough, otherwise at a word boundary.
+pub(crate) fn snippet(excerpt: &str) -> Option<String> {
+    let text = excerpt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.is_empty() {
+        return None;
+    }
+    // Byte offset of the first character that no longer fits once the ellipsis is added.
+    let limit = match text.char_indices().nth(MAX_SNIPPET_CHARS - 1) {
+        Some((limit, _)) if text.chars().count() > MAX_SNIPPET_CHARS => limit,
+        _ => return Some(text),
+    };
+    let sentence = text[..limit]
+        .rmatch_indices(['.', '!', '?'])
+        .map(|(index, _)| index + 1)
+        .find(|&end| {
+            text[end..].starts_with(' ') && text[..end].chars().count() >= MIN_SENTENCE_CHARS
+        });
+    let cut = sentence.unwrap_or_else(|| {
+        if text[limit..].starts_with(' ') {
+            limit
+        } else {
+            text[..limit]
+                .rfind(' ')
+                .filter(|&end| end > 0)
+                .unwrap_or(limit)
+        }
+    });
+    let head = text[..cut].trim_end_matches([' ', ',', ';', ':']);
+    Some(format!("{head}…"))
 }
 
 fn join_excerpts(value: &Value) -> String {
@@ -218,6 +254,36 @@ mod tests {
     }
 
     #[test]
+    fn snippets_collapse_whitespace_and_cut_at_sentence_or_word_boundaries() {
+        assert_eq!(snippet(" \n\t "), None);
+        assert_eq!(
+            snippet("  Short\n\nexcerpt\twith   gaps. ").as_deref(),
+            Some("Short excerpt with gaps.")
+        );
+        let exact = "a".repeat(MAX_SNIPPET_CHARS);
+        assert_eq!(snippet(&exact).as_deref(), Some(exact.as_str()));
+
+        // A sentence end past the minimum wins over the last word boundary.
+        let first = format!("{}.", "word ".repeat(30).trim_end());
+        let long = format!("{first} {}", "more text ".repeat(40));
+        let cut = snippet(&long).unwrap();
+        assert_eq!(cut, format!("{first}…"));
+
+        // A sentence end before the minimum is ignored in favor of a word boundary.
+        let early = format!("Tiny. {}", "ñandú ".repeat(80));
+        let cut = snippet(&early).unwrap();
+        assert!(cut.chars().count() <= MAX_SNIPPET_CHARS);
+        assert!(cut.ends_with("ñandú…"), "{cut}");
+        assert!(cut.chars().count() > MIN_SENTENCE_CHARS);
+
+        // A single unbroken word is cut hard on a character boundary.
+        let word = "é".repeat(400);
+        let cut = snippet(&word).unwrap();
+        assert_eq!(cut.chars().count(), MAX_SNIPPET_CHARS);
+        assert!(cut.ends_with('…'));
+    }
+
+    #[test]
     fn adapters_normalize_sources_and_drop_unsafe_empty_or_duplicate_results() {
         let url = "https://example.com/releases";
         for (provider, payload) in [
@@ -244,6 +310,13 @@ mod tests {
             assert_eq!(evidence[0].source.url, url);
             assert_eq!(evidence[0].source.title, "Release notes");
             assert!(evidence[0].excerpt.starts_with("First paragraph"));
+            assert!(
+                evidence[0]
+                    .source
+                    .snippet
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("First paragraph") && !text.contains('\n'))
+            );
             let wire: Value = serde_json::from_str(&evidence_json(&evidence)).unwrap();
             assert_eq!(wire[0]["id"], "S1");
             assert_eq!(wire[0]["url"], url);

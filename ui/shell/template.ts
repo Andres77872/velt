@@ -1,4 +1,4 @@
-import { icon, required } from "../lib/dom";
+import { icon, isMac, keycaps, required } from "../lib/dom";
 import { localizeMarkup } from "../lib/i18n";
 
 export interface AppShellDom {
@@ -13,10 +13,11 @@ export interface AppShellDom {
 
 export function mountAppShell(): AppShellDom {
   const root = required<HTMLDivElement>("#app");
+  const primary = isMac() ? "Cmd" : "Ctrl";
   root.innerHTML = `
-<main class="panel initializing" aria-label="Velt">
+<main class="panel initializing" data-state="ready" aria-label="Velt">
   <header class="bar" data-tauri-drag-region>
-    <h1 class="wordmark" data-tauri-drag-region><span class="brand">${icon("terminal")}</span><span data-tauri-drag-region>Velt</span></h1>
+    <h1 class="wordmark" data-tauri-drag-region><span class="brand" aria-hidden="true">${icon("terminal")}</span><span data-tauri-drag-region>Velt</span></h1>
     <div id="voice-pill" class="voice-pill" hidden><span class="voice-dot" aria-hidden="true"></span><span id="voice-pill-text"></span></div>
     <div class="window-actions">
       <button type="button" class="icon-button" id="new-chat-button" data-action="new" data-label="app.new_chat">${icon("plus")}</button>
@@ -25,19 +26,31 @@ export function mountAppShell(): AppShellDom {
       <button type="button" class="icon-button" data-action="hide" data-label="app.hide" data-title="app.hide_hint">${icon("x")}</button>
     </div>
   </header>
+  <section class="ready-intro" id="ready-intro" aria-labelledby="ready-title" data-tauri-drag-region>
+    <h2 id="ready-title" data-text="app.ready_title"></h2>
+  </section>
   <section class="setup" id="setup" aria-labelledby="setup-title" hidden>
+    <span class="setup-mark" aria-hidden="true">${icon("plug")}</span>
     <h2 id="setup-title" data-text="app.connect"></h2>
     <p data-text="app.connect_detail"></p>
-    <button type="button" class="primary" data-action="settings" data-text="connection.new"></button>
+    <div class="setup-actions">
+      <button type="button" class="primary" data-action="settings">${icon("plus")}<span data-text="connection.new"></span></button>
+    </div>
+    <ul class="setup-list">
+      <li>${icon("key-round")}<span data-text="app.setup_keys_note"></span></li>
+      <li>${icon("globe")}<span data-text="app.setup_providers_note"></span></li>
+    </ul>
   </section>
   <div class="feed-wrap" id="feed-wrap" hidden>
     <section class="feed" id="feed" data-label="app.conversation" tabindex="0"></section>
-    <button type="button" id="latest" class="quiet latest" data-action="latest" hidden>${icon("arrow-down")}<span data-text="app.latest"></span></button>
+    <div id="cite-card" class="cite-card" role="tooltip" hidden></div>
+    <button type="button" id="latest" class="quiet latest" data-action="latest" hidden><span class="latest-dot" aria-hidden="true" hidden></span>${icon("arrow-down")}<span data-text="app.latest"></span></button>
   </div>
   <p id="answer-updates" class="sr-only" role="status" aria-atomic="true"></p>
   <div class="composer-wrap">
     <div id="update-banner" role="status" aria-atomic="true" class="update-banner" hidden>
-      <span id="update-banner-text"></span>
+      <span id="update-banner-icon" class="update-banner-icon" aria-hidden="true">${icon("download")}</span>
+      <span id="update-banner-text" class="update-banner-text"></span>
       <div class="update-banner-actions">
         <button type="button" class="quiet" id="update-banner-cta" data-action="update-view"></button>
         <button type="button" class="mini" data-action="dismiss-update" data-label="update.dismiss_banner">${icon("x")}</button>
@@ -56,7 +69,7 @@ export function mountAppShell(): AppShellDom {
     <section id="voice-dock" class="voice-dock" aria-label="Voice call" hidden>
       <div id="voice-dock-attachments" class="attachments" hidden></div>
       <div class="voice-dock-top">
-        <canvas id="voice-call-canvas" class="voice-canvas" aria-hidden="true"></canvas>
+        <span class="voice-orb" aria-hidden="true"><canvas id="voice-call-canvas" class="voice-canvas"></canvas></span>
         <div class="voice-dock-meta">
           <strong id="voice-dock-state"></strong>
           <small id="voice-dock-hint" class="muted"></small>
@@ -74,6 +87,7 @@ export function mountAppShell(): AppShellDom {
         <button type="button" class="primary danger-solid voice-end-btn" id="voice-end-btn" data-action="voice-end">${icon("x")}<span data-text="voice.call_end"></span></button>
       </div>
     </section>
+    <div class="composer-slot" id="composer-slot">
     <form id="composer" class="composer">
       <div id="attachments" class="attachments" hidden></div>
       <textarea id="question" data-label="app.question" aria-describedby="compose-hint" rows="1" maxlength="16000" spellcheck="true"></textarea>
@@ -93,21 +107,9 @@ export function mountAppShell(): AppShellDom {
       </div>
       <div class="composer-actions" id="composer-actions">
         <div class="tools" id="composer-tools">
-          <div class="popover-anchor">
-            <button type="button" class="chip-button" data-action="attach-menu" id="attach-button" data-label="app.attach" data-title="app.attach" aria-controls="attach-menu" aria-expanded="false">${icon("paperclip")}<span data-text="app.attach"></span></button>
-            <div id="attach-menu" class="popover" role="menu" data-label="app.attach" hidden>
-              <button type="button" role="menuitem" data-action="attach-file">${icon("paperclip")}<span data-text="app.choose_file"></span></button>
-              <button type="button" role="menuitem" data-action="paste-image">${icon("image")}<span data-text="app.paste_image"></span></button>
-              <button type="button" role="menuitem" data-action="paste-text">${icon("clipboard")}<span data-text="app.paste_text"></span></button>
-            </div>
-          </div>
-          <div class="popover-anchor">
-            <button type="button" class="chip-button" data-action="skills-menu" id="skill-button" data-label="tab.skills" data-title="tab.skills" aria-controls="skills-menu" aria-expanded="false">${icon("book-open")}<span data-text="tab.skills"></span></button>
-            <div class="popover skill-popover" id="skills-menu" role="dialog" data-label="tab.skills" hidden>
-              <input id="filter-skills" type="search" data-placeholder="app.find_skill" data-label="app.filter_skills">
-              <div id="skill-options"></div>
-            </div>
-          </div>
+          <button type="button" class="chip-button" data-action="attach-menu" id="attach-button" data-label="app.attach" data-title="app.attach" aria-haspopup="menu" aria-controls="attach-menu" aria-expanded="false">${icon("paperclip")}<span data-text="app.attach"></span></button>
+          <button type="button" class="chip-button" data-action="skills-menu" id="skill-button" data-label="tab.skills" data-title="tab.skills" aria-controls="skills-menu" aria-expanded="false">${icon("book-open")}<span data-text="tab.skills"></span></button>
+          <button type="button" class="chip-button search-toggle" id="search-toggle" data-action="toggle-search" aria-pressed="false" hidden>${icon("globe")}<span data-text="search.toggle"></span></button>
         </div>
         <div class="ptt-inline" id="ptt-inline" hidden>
           <span class="voice-dot recording" id="ptt-dot" aria-hidden="true"></span>
@@ -124,9 +126,24 @@ export function mountAppShell(): AppShellDom {
         </div>
       </div>
     </form>
-    <footer class="foot">
+    <div id="attach-menu" class="popover" role="menu" data-label="app.attach" hidden>
+      <button type="button" role="menuitem" data-action="attach-file">${icon("paperclip")}<span data-text="app.choose_file"></span><span class="menu-hint">${keycaps([primary, "O"])}</span></button>
+      <button type="button" role="menuitem" data-action="paste-image">${icon("image")}<span data-text="app.paste_image"></span></button>
+      <button type="button" role="menuitem" data-action="paste-text">${icon("clipboard")}<span data-text="app.paste_text"></span></button>
+    </div>
+    <div class="popover skill-popover" id="skills-menu" role="dialog" data-label="tab.skills" hidden>
+      <input id="filter-skills" type="search" data-placeholder="app.find_skill" data-label="app.filter_skills">
+      <div id="skill-options"></div>
+    </div>
+    <div id="cmd-menu" class="popover cmd-menu" role="listbox" hidden></div>
+    </div>
+    <div class="suggestions" id="suggestions">
+      <button type="button" class="suggestion" data-action="suggest-screenshot">${icon("image")}<span data-text="app.suggest_screenshot"></span>${keycaps([primary, "V"])}</button>
+      <button type="button" class="suggestion" data-action="suggest-clipboard">${icon("clipboard")}<span data-text="app.suggest_clipboard"></span></button>
+      <button type="button" class="suggestion" id="suggest-skill" data-action="choose-skill" hidden>${icon("book-open")}<span id="suggest-skill-name"></span></button>
+    </div>
+    <footer class="foot" data-tauri-drag-region>
       <div class="session-info"><span data-text="app.temporary"></span>
-        <span id="search-availability" class="tool-availability" hidden>${icon("globe")}<span id="search-availability-label"></span></span>
         <div class="popover-anchor" id="dictation-mode-wrap" hidden>
           <button type="button" class="foot-mode-button" id="dictation-mode-button" data-action="dictation-mode-menu" data-label="voice.dictation_mode_switch" aria-controls="dictation-mode-menu" aria-expanded="false">
             <span id="dictation-mode-icon" aria-hidden="true"></span>
@@ -136,7 +153,11 @@ export function mountAppShell(): AppShellDom {
           <div id="dictation-mode-menu" class="popover dictation-mode-popover" role="menu" data-label="voice.dictation_mode" hidden></div>
         </div>
       </div>
-      <span id="shortcut"></span>
+      <div class="foot-right">
+        <span class="foot-keys panel-keys">${keycaps(["↵"])}<span data-text="key.send"></span>${keycaps(["⇧", "↵"])}<span data-text="key.new_line"></span></span>
+        <span class="foot-keys launcher-keys">${keycaps(["↵"])}<span data-text="key.ask"></span>${keycaps(["@"])}<span data-text="key.context"></span>${keycaps(["/"])}<span data-text="key.skills"></span>${keycaps(["Esc"])}<span data-text="key.hide"></span></span>
+        <span id="shortcut" hidden></span>
+      </div>
     </footer>
   </div>
   <div id="drop-overlay" class="drop-overlay" aria-hidden="true" hidden>
@@ -147,8 +168,8 @@ export function mountAppShell(): AppShellDom {
   <div class="settings-shell">
     <div class="settings-head"><h1 id="settings-title" data-text="app.settings"></h1><button type="button" class="icon-button" data-settings="close" data-label="app.close_settings" data-title="app.close_settings">${icon("x")}</button></div>
     <div class="tabs" role="tablist" data-label="app.settings_sections">
-      ${(["connections", "skills", "tools", "voice", "general"] as const).map((tab) =>
-        `<button type="button" role="tab" id="tab-${tab}" data-settings="tab" data-tab="${tab}" data-text="tab.${tab}" aria-controls="settings-content"></button>`).join("")}
+      ${([["connections", "plug"], ["skills", "book-open"], ["tools", "globe"], ["voice", "mic"], ["general", "settings-2"]] as const).map(([tab, glyph]) =>
+        `<button type="button" role="tab" id="tab-${tab}" data-settings="tab" data-tab="${tab}" aria-controls="settings-content">${icon(glyph)}<span data-text="tab.${tab}"></span></button>`).join("")}
     </div>
     <div id="settings-content" class="settings-content" role="tabpanel"></div>
     <p id="settings-status" class="settings-status" role="status" aria-atomic="true"></p>

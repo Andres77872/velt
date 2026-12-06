@@ -19,7 +19,7 @@ export const VOICE_ERROR_KEYS = new Set([
   "error.voice_not_found",
 ]);
 
-export type PopupKind = "attach" | "skills" | "dictation-mode" | null;
+export type PopupKind = "attach" | "skills" | "dictation-mode" | "command" | null;
 
 export interface DictationSession {
   id: number;
@@ -60,6 +60,12 @@ export interface AppState {
   dictationSeq: number;
   dictationSession: DictationSession | null;
   suppressNextDictateClick: boolean;
+  /** The window is the one-row quick-entry launcher (ui/shell/launcher.ts). */
+  launcher: boolean;
+  /** Skill chosen most recently in this run, offered as a suggestion on the ready screen. */
+  recentSkill: string | null;
+  /** Clipboard type check (never its contents); the offer hides after an attach until `change` moves. */
+  clipboard: { image: boolean; text: boolean; change: number; usedChange: number | null };
 }
 
 export const appState: AppState = {
@@ -77,7 +83,7 @@ export const appState: AppState = {
     profiles: [],
     selected_profile: "",
     search_key_states: { brave: "missing", serper: "missing", exa: "missing", tavily: "missing" },
-    shortcut: "Ctrl+Alt+Space",
+    shortcut: "Ctrl+Shift+Space",
     disabled_skills: [],
     updates: { auto_check: true, skipped_version: null, last_checked_at: null },
     audio: {
@@ -103,6 +109,8 @@ export const appState: AppState = {
       output_device: null,
     },
     fish_audio_key_state: "missing",
+    follow_ups: false,
+    appearance: "system",
   },
   voice: {
     mode: "idle",
@@ -118,7 +126,7 @@ export const appState: AppState = {
     error: null,
   },
   skills: [],
-  shortcut: { requested: "Ctrl+Alt+Space", effective: null, detail: { key: "shortcut.binding" } },
+  shortcut: { requested: "Ctrl+Shift+Space", effective: null, detail: { key: "shortcut.binding" } },
   updateSnapshot: {
     current_version: "0.1.1",
     install_kind: "other",
@@ -142,7 +150,16 @@ export const appState: AppState = {
   dictationSeq: 0,
   dictationSession: null,
   suppressNextDictateClick: false,
+  launcher: false,
+  recentSkill: null,
+  clipboard: { image: false, text: false, change: 0, usedChange: null },
 };
+
+/** Whether the clipboard offer chip should show: an image is present and wasn't just attached. */
+export function clipboardOffer(): boolean {
+  const { image, change, usedChange } = appState.clipboard;
+  return image && usedChange !== change;
+}
 
 export function currentProfile(): Profile | undefined {
   return appState.settings.profiles.find((profile) => profile.id === appState.settings.selected_profile);

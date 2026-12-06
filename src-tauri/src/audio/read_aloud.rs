@@ -238,12 +238,13 @@ impl AudioService {
                 |pcm| {
                     if !started_speaking {
                         started_speaking = true;
-                        svc_for_cb.update_state(&h_for_cb, |snap| {
-                            if snap.mode == VoiceMode::ReadAloud {
-                                snap.phase = VoicePhase::Speaking;
-                                snap.status = Some(Message::new("voice.state_speaking"));
-                            }
-                        });
+                        let changed = {
+                            let mut st = svc_for_cb.state.lock().unwrap();
+                            mark_read_aloud_speaking(&mut st, &spk_for_cb)
+                        };
+                        if changed {
+                            svc_for_cb.emit_state(&h_for_cb);
+                        }
                     }
                     spk_for_cb.push(epoch, pcm.to_vec())
                 },
@@ -264,7 +265,7 @@ impl AudioService {
                     finish_err = Some(Message::new("error.audio_device"));
                 }
             }
-            {
+            let emitted = {
                 let mut st = service.state.lock().unwrap();
                 let is_same = st
                     .read_aloud
@@ -290,8 +291,11 @@ impl AudioService {
                         error: finish_err,
                     };
                 }
+                is_same
+            };
+            if emitted {
+                service.emit_state(&app_handle);
             }
-            service.emit_state(&app_handle);
         });
         Ok(())
     }
@@ -350,5 +354,72 @@ impl AudioService {
             self.emit_state(handle);
         }
         self.snapshot()
+    }
+}
+
+fn transition_read_aloud_to_speaking(
+    snapshot: &mut VoiceSnapshot,
+    is_active_unpaused: bool,
+) -> bool {
+    if is_active_unpaused
+        && snapshot.mode == VoiceMode::ReadAloud
+        && snapshot.phase == VoicePhase::Loading
+    {
+        snapshot.phase = VoicePhase::Speaking;
+        snapshot.status = Some(Message::new("voice.state_speaking"));
+        true
+    } else {
+        false
+    }
+}
+
+fn mark_read_aloud_speaking(
+    st: &mut super::state::AudioState,
+    speaker: &Arc<SpeakerHandle>,
+) -> bool {
+    let is_active_unpaused = st
+        .read_aloud
+        .as_ref()
+        .is_some_and(|r| Arc::ptr_eq(&r.speaker, speaker) && !r.paused);
+    transition_read_aloud_to_speaking(&mut st.snapshot, is_active_unpaused)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_pcm_does_not_overwrite_paused_read_aloud_phase() {
+        let mut snap = VoiceSnapshot {
+            mode: VoiceMode::ReadAloud,
+            phase: VoicePhase::Loading,
+            status: Some(Message::new("voice.loading")),
+            ..VoiceSnapshot::default()
+        };
+        // Normal unpaused loading transitions to Speaking
+        assert!(transition_read_aloud_to_speaking(&mut snap, true));
+        assert_eq!(snap.phase, VoicePhase::Speaking);
+        assert_eq!(snap.status.as_ref().unwrap().key, "voice.state_speaking");
+
+        // User paused while Loading: first PCM must NOT flip UI back to Speaking
+        let mut paused_snap = VoiceSnapshot {
+            mode: VoiceMode::ReadAloud,
+            phase: VoicePhase::Paused,
+            status: Some(Message::new("voice.pause")),
+            ..VoiceSnapshot::default()
+        };
+        assert!(!transition_read_aloud_to_speaking(&mut paused_snap, false));
+        assert_eq!(paused_snap.phase, VoicePhase::Paused);
+        assert_eq!(paused_snap.status.as_ref().unwrap().key, "voice.pause");
+
+        // Even if phase is still Loading while active session was marked paused, keep Loading/Paused untouched
+        let mut loading_paused = VoiceSnapshot {
+            mode: VoiceMode::ReadAloud,
+            phase: VoicePhase::Loading,
+            status: Some(Message::new("voice.loading")),
+            ..VoiceSnapshot::default()
+        };
+        assert!(!transition_read_aloud_to_speaking(&mut loading_paused, false));
+        assert_eq!(loading_paused.phase, VoicePhase::Loading);
     }
 }

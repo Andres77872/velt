@@ -1,5 +1,5 @@
 import { ipc } from "../ipc/commands";
-import { errorKey, errorText, escape, formatBytes, icon, required } from "../lib/dom";
+import { errorKey, errorText, escape, formatBytes, icon, prepareModal, required } from "../lib/dom";
 import { t } from "../lib/i18n";
 import { setStatus } from "../shell/status";
 import { appState } from "../state/store";
@@ -32,6 +32,7 @@ export function createAttachments(ctx: AppContext) {
     const mime = bytes.length >= 2 && bytes[0] === 0x89 && bytes[1] === 0x50 ? "image/png" : "image/jpeg";
     const url = URL.createObjectURL(new Blob([bytes], { type: mime }));
     const trigger = document.activeElement;
+    await prepareModal();
     const uid = ++lightboxId;
     const dialog = document.createElement("dialog");
     dialog.className = "lightbox";
@@ -82,6 +83,8 @@ export function createAttachments(ctx: AppContext) {
         snapshot = await ipc.clipboardImage();
       }
       setStatus();
+      // Hide the clipboard offer until the clipboard changes again.
+      appState.clipboard.usedChange = appState.clipboard.change;
       ctx.setSession(snapshot);
       if (!document.querySelector("dialog[open]")) ctx.dom.question.focus();
     } catch (error) {

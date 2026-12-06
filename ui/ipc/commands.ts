@@ -1,7 +1,7 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Language } from "../lib/i18n";
 import type {
-  AudioDevices, AudioSettings, Bootstrap, CatalogModel, DictationMode, DictationResult,
+  Appearance, AudioDevices, AudioSettings, Bootstrap, CatalogModel, ClipboardProbe, DictationMode, DictationResult,
   FishTtsModel, Profile, SearchProvider, Session, Settings, Skill, SkillFile, UpdateSnapshot,
   VoiceCatalogPage, VoiceInputMode, VoiceSnapshot,
 } from "../types";
@@ -44,6 +44,7 @@ export const ipc = {
   getAttachmentImage: (id: string) => invoke<ArrayBuffer>("get_attachment_image", { id }),
   clipboardImage: () => invoke<Session>("clipboard_image"),
   clipboardText: () => invoke<Session>("clipboard_text"),
+  clipboardProbe: () => invoke<ClipboardProbe>("clipboard_probe"),
   removeAttachment: (id: string | undefined) => invoke<Session>("remove_attachment", { id }),
 
   // Settings & Profiles
@@ -58,6 +59,8 @@ export const ipc = {
     invoke<CatalogModel[]>("list_models", { profile, key, clearKey }),
   setShortcut: (shortcut: string) => invoke<void>("set_shortcut", { shortcut }),
   setLanguage: (language: Language) => invoke<Settings>("set_language", { language }),
+  setFollowUps: (enabled: boolean) => invoke<Settings>("set_follow_ups", { enabled }),
+  setAppearance: (appearance: Appearance) => invoke<Settings>("set_appearance", { appearance }),
 
   // Updates
   checkForUpdates: () => invoke<UpdateSnapshot>("check_for_updates"),

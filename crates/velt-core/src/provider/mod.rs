@@ -85,16 +85,42 @@ pub async fn infer_with_voice(
     choice: ToolChoice,
     voice_mode: bool,
     expressive_cues: bool,
-    mut signal: impl FnMut(Signal),
+    signal: impl FnMut(Signal),
 ) -> Result<Reply> {
-    let request = client.post(profile.endpoint()?).json(&body_with_voice(
+    let body = body_with_voice(
         profile,
         messages,
         tools,
         choice,
         voice_mode,
         expressive_cues,
-    ));
+    );
+    infer_body(client, profile, key, &body, signal).await
+}
+
+/// Asks the connection for follow-up questions about a finished answer, without streaming
+/// or tools. The reply text holds one suggestion per line.
+pub(crate) async fn follow_ups(
+    client: &Client,
+    profile: &Profile,
+    key: Option<&str>,
+    question: &str,
+    answer: &str,
+) -> Result<Reply> {
+    let mut profile = profile.clone();
+    profile.stream = false;
+    let body = request::follow_up_body(&profile, question, answer);
+    infer_body(client, &profile, key, &body, |_| {}).await
+}
+
+async fn infer_body(
+    client: &Client,
+    profile: &Profile,
+    key: Option<&str>,
+    body: &Value,
+    mut signal: impl FnMut(Signal),
+) -> Result<Reply> {
+    let request = client.post(profile.endpoint()?).json(body);
     let request = provider_headers(request, profile, key)?;
     let response = send(request).await?;
     if !profile.stream {
@@ -132,6 +158,11 @@ fn provider_headers(
             Auth::Header => secret_header(request, &profile.key_header, key)?,
             Auth::None => request,
         };
+    }
+    if profile.provider == Provider::OpenRouter {
+        request = request
+            .header("http-referer", "https://github.com/Andres77872/velt")
+            .header("x-title", "Velt");
     }
     if profile.dialect == Dialect::Messages {
         request = request.header("anthropic-version", "2026-10-21");

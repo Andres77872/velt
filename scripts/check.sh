@@ -1,15 +1,28 @@
 #!/usr/bin/env bash
-# Fast verification: Rust core unit/integration tests, TypeScript check, Vite build, and CSP audit.
-# Usage: ./scripts/check.sh
+# Fast verification: Rust unit/integration tests, TypeScript check, Vite build, and CSP audit.
+# Usage: ./scripts/check.sh [--core-only]
 
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_common.sh"
 
+CORE_ONLY=false
+for arg in "$@"; do
+  case "$arg" in
+    --core-only) CORE_ONLY=true ;;
+    *) die "Unknown option: $arg (supported: --core-only)" ;;
+  esac
+done
+
 require_cmd cargo
 ensure_node_modules
 
-info "Running velt-core tests..."
-cargo test --locked -p velt-core
+if [[ "$CORE_ONLY" == true ]]; then
+  info "Running velt-core tests..."
+  cargo test --locked -p velt-core
+else
+  info "Running workspace Rust tests (velt-core + src-tauri)..."
+  cargo test --locked --workspace
+fi
 
 info "Running TypeScript typecheck..."
 npm run typecheck

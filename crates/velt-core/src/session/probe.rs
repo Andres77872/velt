@@ -1,7 +1,7 @@
 use super::{Assistant, types::secret_str};
 use crate::{
     Error, Result,
-    config::{Profile, Secret},
+    config::{Profile, Provider, Secret},
     provider::{self, CatalogModel, Input, ToolChoice},
 };
 use std::{sync::Arc, time::Duration};
@@ -67,13 +67,13 @@ impl Assistant {
             retained_excerpt: String::new(),
         }
         .message(profile.dialect);
-        let reply = tokio::time::timeout(
+        let mut reply = tokio::time::timeout(
             Duration::from_secs(30),
             provider::infer(
                 &self.client,
                 profile,
                 key,
-                &[message],
+                std::slice::from_ref(&message),
                 &[],
                 ToolChoice::None,
                 |_| {},
@@ -81,6 +81,27 @@ impl Assistant {
         )
         .await
         .map_err(|_| Error::message("error.connection_timeout"))??;
+        if reply.text.trim().is_empty()
+            && profile.provider == Provider::OpenRouter
+            && profile.stream
+        {
+            let mut fallback = profile.clone();
+            fallback.stream = false;
+            reply = tokio::time::timeout(
+                Duration::from_secs(30),
+                provider::infer(
+                    &self.client,
+                    &fallback,
+                    key,
+                    std::slice::from_ref(&message),
+                    &[],
+                    ToolChoice::None,
+                    |_| {},
+                ),
+            )
+            .await
+            .map_err(|_| Error::message("error.connection_timeout"))??;
+        }
         if reply.text.trim().is_empty() {
             return Err(Error::message("error.connection_no_text"));
         }

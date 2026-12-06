@@ -1,7 +1,7 @@
 use super::{
-    FISH_AUDIO_SLOT, Secret, Vault,
+    DEFAULT_SHORTCUT, FISH_AUDIO_SLOT, LEGACY_DEFAULT_SHORTCUT, SHORTCUT_REVISION, Secret, Vault,
     profile::{Auth, SearchProvider},
-    schema::{ProfileView, Settings, SettingsView},
+    schema::{Appearance, ProfileView, Settings, SettingsView},
 };
 use crate::{
     Error, Result, audio::AudioSettings, locale::Language, update::UpdateSettings,
@@ -31,6 +31,20 @@ fn bound_reference(reference: &str, binding: &str) -> bool {
     reference
         .split_once('_')
         .is_some_and(|(id, recorded)| Uuid::parse_str(id).is_ok() && recorded == binding)
+}
+
+/// Moves a shortcut still on an earlier default to [`DEFAULT_SHORTCUT`], once, and replaces a blank
+/// one. The change is kept in memory and saved with the next settings write.
+fn normalize_shortcut(settings: &mut Settings) {
+    if settings.shortcut_revision < SHORTCUT_REVISION {
+        if settings.shortcut.trim() == LEGACY_DEFAULT_SHORTCUT {
+            DEFAULT_SHORTCUT.clone_into(&mut settings.shortcut);
+        }
+        settings.shortcut_revision = SHORTCUT_REVISION;
+    }
+    if settings.shortcut.trim().is_empty() {
+        DEFAULT_SHORTCUT.clone_into(&mut settings.shortcut);
+    }
 }
 
 pub(super) fn validate_key(key: &str) -> Result<()> {
@@ -86,6 +100,7 @@ impl Config {
                     settings.fish_audio_credential = None;
                 }
                 let _ = settings.audio.normalize();
+                normalize_shortcut(&mut settings);
                 settings
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
@@ -151,6 +166,8 @@ impl Config {
                 FISH_AUDIO_SLOT,
                 stored.settings.fish_audio_credential.is_some(),
             ),
+            follow_ups: stored.settings.follow_ups,
+            appearance: stored.settings.appearance,
         }
     }
 
@@ -180,6 +197,26 @@ impl Config {
     pub fn set_auto_update_check(&self, enabled: bool) -> Result<SettingsView> {
         self.update(|next| {
             next.updates.auto_check = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn follow_ups(&self) -> bool {
+        self.stored.lock().unwrap().settings.follow_ups
+    }
+
+    pub fn set_follow_ups(&self, enabled: bool) -> Result<SettingsView> {
+        self.update(|next| {
+            next.follow_ups = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn set_appearance(&self, appearance: Appearance) -> Result<SettingsView> {
+        self.update(|next| {
+            next.appearance = appearance;
             Ok(())
         })?;
         Ok(self.view())

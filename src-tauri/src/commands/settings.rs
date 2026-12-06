@@ -6,7 +6,7 @@ use crate::{
 use tauri::{AppHandle, State};
 use velt_core::{
     Error, Result,
-    config::{Profile, SearchProvider, Secret, SettingsView},
+    config::{Appearance, Profile, SearchProvider, Secret, SettingsView},
     locale::Language,
     provider::CatalogModel,
 };
@@ -114,4 +114,19 @@ pub(crate) async fn set_language(
     let settings = worker(move || app.config.set_language(language)).await?;
     tray::sync_tray_menu(&handle);
     Ok(settings)
+}
+
+#[tauri::command]
+pub(crate) async fn set_follow_ups(app: State<'_, Managed>, enabled: bool) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.set_follow_ups(enabled)).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_appearance(
+    app: State<'_, Managed>,
+    appearance: Appearance,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.set_appearance(appearance)).await
 }

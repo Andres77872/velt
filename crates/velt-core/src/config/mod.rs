@@ -7,7 +7,7 @@ use crate::Result;
 use zeroize::Zeroizing;
 
 pub use profile::{Auth, Capabilities, Dialect, Profile, Provider, SearchProvider, Tools};
-pub use schema::{ProfileView, SettingsView};
+pub use schema::{Appearance, ProfileView, SettingsView};
 pub use store::Config;
 
 pub type Secret = Zeroizing<String>;
@@ -18,5 +18,11 @@ pub trait Vault: Send + Sync + 'static {
     fn remove(&self, id: &str);
 }
 
-pub const DEFAULT_SHORTCUT: &str = "Ctrl+Alt+Space";
+/// Global shortcut that shows the panel. `Ctrl` is the Control key on every platform.
+pub const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+Space";
+/// The default before [`SHORTCUT_REVISION`] 1. Settings still holding it move to [`DEFAULT_SHORTCUT`].
+pub(super) const LEGACY_DEFAULT_SHORTCUT: &str = "Ctrl+Alt+Space";
+/// Bumped when [`DEFAULT_SHORTCUT`] changes, so saved settings move to the new default once and a
+/// shortcut chosen afterwards is kept.
+pub(super) const SHORTCUT_REVISION: u32 = 1;
 pub(super) const FISH_AUDIO_SLOT: &str = "fish-audio";

@@ -37,7 +37,7 @@ pub(crate) fn secret_header(
     Ok(builder.header(name, value))
 }
 
-pub(crate) async fn send(request: RequestBuilder) -> Result<Response> {
+pub(crate) async fn send_raw(request: RequestBuilder) -> Result<Response> {
     #[cfg(test)]
     let response = match mock_http::respond(&request) {
         Some(response) => Ok(response),
@@ -45,21 +45,21 @@ pub(crate) async fn send(request: RequestBuilder) -> Result<Response> {
     };
     #[cfg(not(test))]
     let response = request.send().await;
-    let response = response.map_err(|error| {
+    response.map_err(|error| {
         Error::message(if error.is_timeout() {
             "error.network_timeout"
         } else {
             "error.network_connect"
         })
-    })?;
-    let status = response.status();
-    if status.is_success() {
-        return Ok(response);
-    }
-    let code = status.as_u16();
+    })
+}
+
+pub(crate) fn status_error(response: &Response) -> Error {
+    let code = response.status().as_u16();
     let key = match code {
         300..=399 => "error.http_redirect",
         401 | 403 => "error.http_auth",
+        402 => "error.http_credits",
         404 => "error.http_not_found",
         429 => {
             if let Some(seconds) = response
@@ -68,9 +68,9 @@ pub(crate) async fn send(request: RequestBuilder) -> Result<Response> {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<u32>().ok())
             {
-                return Err(Error::message("error.http_rate_delay")
+                return Error::message("error.http_rate_delay")
                     .with("status", code)
-                    .with("seconds", seconds));
+                    .with("seconds", seconds);
             }
             "error.http_rate"
         }
@@ -78,7 +78,15 @@ pub(crate) async fn send(request: RequestBuilder) -> Result<Response> {
         500..=599 => "error.http_service",
         _ => "error.http_rejected",
     };
-    Err(Error::message(key).with("status", code))
+    Error::message(key).with("status", code)
+}
+
+pub(crate) async fn send(request: RequestBuilder) -> Result<Response> {
+    let response = send_raw(request).await?;
+    if response.status().is_success() {
+        return Ok(response);
+    }
+    Err(status_error(&response))
 }
 
 pub(crate) async fn read_json(response: Response, max_bytes: usize) -> Result<Value> {
@@ -139,6 +147,10 @@ pub(crate) mod mock_http {
                 .expect("valid mock response");
             Some(resp.into())
         })
+    }
+
+    pub(crate) fn pending() -> usize {
+        FIXTURE.with_borrow(|slot| slot.as_ref().map_or(0, |fixture| fixture.responses.len()))
     }
 
     pub(crate) fn take_requests() -> Vec<Request> {

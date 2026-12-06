@@ -1,8 +1,19 @@
 @media (prefers-reduced-motion: reduce) {
-  .pulse, .voice-dot, .reply-actions button[aria-busy="true"] svg, .dictation-spinner svg { animation: none; }
+  .pulse, .voice-dot, .latest-dot, .reply-actions button[aria-busy="true"] svg, .dictation-spinner svg, .spin, .speaking-bars i { animation: none; }
+  .turn, .feed-wrap, .popover, .cite-card, .src-panel, dialog[open], .fresh { animation: none; }
+  .shimmer { animation: none; background-position: 50% 0; }
 }
+
+/* Glass falls back to the opaque layer when transparency is reduced (the 80 % fill already reads without blur). */
+@media (prefers-reduced-transparency: reduce) {
+  .composer, .voice-dock, .composer-slot > .popover { -webkit-backdrop-filter: none; backdrop-filter: none; background: var(--layer); }
+}
+
 @media (forced-colors: active) {
-  button, .panel, .composer, .confirmation, .lightbox, .brand, .code-block, .drop-overlay, .drop-card, .citation, .skill-ref-chip, .mode-toggle, .update-banner, .release-notes, .voice-pill, .voice-dock, .voice-catalog, .dictation-bar, .foot-mode-button, .settings-shell label.mode-card { border-color: ButtonText; }
+  button, .panel, .composer, .confirmation, .app-message, .app-message-icon, .app-message-callout, .app-message-step-num, .lightbox, .brand, .code-block, .drop-overlay, .drop-card, .citation, .skill-ref-chip, .mode-toggle,
+  .update-banner, .update-notice, .badge, .panel-alert, .context-notice, .release-notes, .voice-pill, .voice-dock, .voice-catalog, .dictation-bar, .foot-mode-button,
+  .settings-shell label.mode-card, .popover, dialog, .attachment, .profile-picker, .question-text, .src-pill, .src-panel, .cite-card,
+  .skill-entry, .tool-row, .tabs button, .turn-feedback.failure, input[type="checkbox"][role="switch"] { border: 1px solid ButtonText; }
   .tabs button[aria-selected="true"],
   .connection-choice[aria-pressed="true"],
   .add-connection[aria-pressed="true"],
@@ -12,6 +23,9 @@
   .mode-toggle button[aria-pressed="true"],
   .shortcut-field button[aria-pressed="true"],
   .reply-actions button[aria-pressed="true"],
+  .search-toggle[aria-pressed="true"],
+  .chip-button[aria-expanded="true"],
+  .cmd-item[aria-selected="true"],
   .voice-dock.ptt-held,
   .voice-dock-controls .secondary[aria-pressed="true"],
   .composer.dictating,
@@ -19,8 +33,15 @@
   .composer.transcribing,
   .mic-button.ptt-active,
   .mic-button.ptt-cancel,
+  .citation.is-active,
+  input[type="checkbox"][role="switch"]:checked,
   .settings-shell label.mode-card:has(input:checked) { border-color: Highlight; }
-  .pulse, .voice-dot, .icon-button.has-update::after { background: Highlight; }
+  .cmd-item[aria-selected="true"] { border: 1px solid Highlight; }
+  .pulse, .voice-dot, .latest-dot, .icon-button.has-update::after, .profile-picker::before, .speaking-bars i { background: Highlight; }
+  input[type="checkbox"][role="switch"] { background: radial-gradient(circle at 8px 50%, ButtonText 5.5px, transparent 6px) Canvas; }
+  input[type="checkbox"][role="switch"]:checked { background: radial-gradient(circle at 20px 50%, HighlightText 5.5px, transparent 6px) Highlight; }
+  .shimmer { color: CanvasText; background: none; }
+  .fresh { opacity: 1; animation: none; }
   .update-progress::-webkit-progress-value { background: Highlight; }
   .update-progress::-moz-progress-bar { background: Highlight; }
   :focus-visible, .composer:has(textarea:focus-visible), .code-block pre:focus-visible, .table-wrap:focus-visible { outline-color: Highlight; }

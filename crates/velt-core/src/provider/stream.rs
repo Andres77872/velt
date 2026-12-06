@@ -129,6 +129,9 @@ impl StreamReply {
             }
             Dialect::ChatCompletions => {
                 let choice = &event["choices"][0];
+                if choice.get("error").is_some_and(|error| !error.is_null()) {
+                    return Err(Error::message("error.provider_stream"));
+                }
                 let delta = &choice["delta"];
                 let text = field(delta, "content");
                 if !text.is_empty() {
@@ -142,8 +145,9 @@ impl StreamReply {
                 } else {
                     reasoning
                 });
-                self.reasoning_details
-                    .extend(values(&delta["reasoning_details"]).cloned());
+                for item in values(&delta["reasoning_details"]) {
+                    merge_reasoning_detail(&mut self.reasoning_details, item);
+                }
                 for item in values(&delta["tool_calls"]) {
                     let index = item["index"].as_u64().unwrap_or(0);
                     let block = self
@@ -195,4 +199,76 @@ impl StreamReply {
             ),
         }
     }
+}
+
+/// Coalesce incremental OpenRouter `reasoning_details` stream deltas by `(type, index, id)` so
+/// multi-chunk reasoning blocks keep intact text/summaries/signatures for multi-turn replay.
+fn merge_reasoning_detail(details: &mut Vec<Value>, incoming: &Value) {
+    let Some(incoming_obj) = incoming.as_object() else {
+        details.push(incoming.clone());
+        return;
+    };
+    let kind = field(incoming, "type");
+    let incoming_index = incoming.get("index").and_then(Value::as_u64);
+    let incoming_id = incoming.get("id").and_then(Value::as_str);
+
+    if !kind.is_empty()
+        && let Some(existing) = details.iter_mut().rev().find(|entry| {
+            field(entry, "type") == kind
+                && entry.get("index").and_then(Value::as_u64) == incoming_index
+                && match (entry.get("id").and_then(Value::as_str), incoming_id) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                }
+        })
+    {
+        if existing.get("id").and_then(Value::as_str).is_none()
+            && let Some(id) = incoming_id
+        {
+            existing["id"] = json!(id);
+        }
+        if let Some(fmt) = incoming.get("format").and_then(Value::as_str)
+            && !fmt.is_empty()
+            && matches!(
+                existing.get("format").and_then(Value::as_str),
+                None | Some("") | Some("unknown")
+            )
+        {
+            existing["format"] = json!(fmt);
+        }
+        match kind {
+            "reasoning.text" => {
+                let text = field(incoming, "text");
+                if !text.is_empty() {
+                    append(existing, "text", text);
+                }
+                let sig = field(incoming, "signature");
+                if !sig.is_empty() {
+                    append(existing, "signature", sig);
+                }
+            }
+            "reasoning.summary" => {
+                let summary = field(incoming, "summary");
+                if !summary.is_empty() {
+                    append(existing, "summary", summary);
+                }
+            }
+            "reasoning.encrypted" => {
+                let data = field(incoming, "data");
+                if !data.is_empty() && field(existing, "data") != data {
+                    append(existing, "data", data);
+                }
+            }
+            _ => {
+                for (k, v) in incoming_obj {
+                    if !v.is_null() && existing.get(k).is_none_or(Value::is_null) {
+                        existing[k] = v.clone();
+                    }
+                }
+            }
+        }
+        return;
+    }
+
+    details.push(incoming.clone());
 }

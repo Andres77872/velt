@@ -35,6 +35,88 @@ interface RenderedBlock {
 
 const blockCache = new WeakMap<HTMLElement, RenderedBlock[]>();
 
+/** Fade length for new words (matches --dur-slow). */
+const FADE_MS = 320;
+/** Token types whose words fade in; code blocks, tables and the like appear complete. */
+const PROSE_TOKENS = new Set(["paragraph", "text", "heading", "list", "blockquote"]);
+
+interface FadeState {
+  /** Index of the streaming (last) block these timestamps belong to. */
+  index: number;
+  /** When each word of that block was first shown. */
+  born: number[];
+}
+
+const fadeStates = new WeakMap<HTMLElement, FadeState>();
+
+function proseTextNodes(block: HTMLElement): Text[] {
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) => node.parentElement?.closest("pre, code, .code-block, .table-wrap")
+      ? NodeFilter.FILTER_REJECT
+      : NodeFilter.FILTER_ACCEPT,
+  });
+  const nodes: Text[] = [];
+  while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+  return nodes;
+}
+
+function countWords(block: HTMLElement) {
+  let count = 0;
+  for (const text of proseTextNodes(block)) count += text.data.match(/\S+/g)?.length ?? 0;
+  return count;
+}
+
+/**
+ * The renderer rebuilds the streaming block on every delta, so a word's fade can't live in the DOM.
+ * Each word keeps the time it was first shown; after a rebuild, words younger than FADE_MS are wrapped
+ * again with a negative delay so their fade continues where it was. Runs after DOMPurify, on text nodes.
+ */
+function fadeNewWords(block: HTMLElement, state: FadeState, now: number) {
+  const nodes = proseTextNodes(block);
+  let total = 0;
+  for (const text of nodes) total += text.data.match(/\S+/g)?.length ?? 0;
+  for (let word = state.born.length; word < total; word += 1) state.born.push(now);
+  state.born.length = Math.min(state.born.length, total);
+  const first = state.born.findIndex((born) => now - born < FADE_MS);
+  if (first < 0) return;
+  let index = 0;
+  for (const text of nodes) {
+    const parts = text.data.split(/(\s+)/);
+    const words = parts.filter((part) => part && !/^\s+$/.test(part)).length;
+    if (index + words <= first) {
+      index += words;
+      continue;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const part of parts) {
+      if (!part) continue;
+      if (/^\s+$/.test(part)) {
+        fragment.append(part);
+        continue;
+      }
+      if (index >= first) {
+        const span = document.createElement("span");
+        span.className = "fresh";
+        span.textContent = part;
+        const age = now - state.born[index];
+        if (age > 0) span.style.animationDelay = `-${Math.round(age)}ms`;
+        fragment.append(span);
+      } else {
+        fragment.append(part);
+      }
+      index += 1;
+    }
+    text.replaceWith(fragment);
+  }
+}
+
+function unwrapFresh(container: HTMLElement) {
+  const spans = container.querySelectorAll(".fresh");
+  if (!spans.length) return;
+  for (const span of spans) span.replaceWith(...span.childNodes);
+  container.normalize();
+}
+
 export function renderSanitizedNotes(markdown: string): string {
   const html = markdownEngine.parse(markdown) as string;
   return DOMPurify.sanitize(html, { ALLOWED_TAGS: ALLOWED_MD_TAGS, ALLOWED_ATTR: [] });
@@ -46,8 +128,7 @@ function makeCitation(turn: Turn, source: Citation) {
   link.dataset.action = "citation";
   link.dataset.turn = turn.id;
   link.dataset.id = source.id;
-  link.textContent = `[${source.id}]`;
-  link.title = source.title;
+  link.textContent = source.id.replace(/^S/i, "");
   link.setAttribute("aria-label", t("app.source_link", { id: source.id, title: source.title }));
   link.className = "citation";
   return link;
@@ -123,7 +204,11 @@ function renderBlockNode(token: Token, links: TokensList["links"], turn: Turn, w
   return block;
 }
 
-export function syncAnswerBlocks(container: HTMLElement, turn: Turn, streaming: boolean, force = false) {
+/**
+ * Renders the answer block by block, keeping unchanged blocks' nodes. `fade` is set only for live
+ * stream deltas: the completion rebuild, forced renders and snapshot re-renders never fade.
+ */
+export function syncAnswerBlocks(container: HTMLElement, turn: Turn, streaming: boolean, force = false, fade = false) {
   const withCitations = !streaming && turn.citations.length > 0;
   let source = turn.answer;
   if (withCitations) {
@@ -140,9 +225,11 @@ export function syncAnswerBlocks(container: HTMLElement, turn: Turn, streaming: 
   container.classList.toggle("streaming", streaming);
   if (!source) {
     blockCache.delete(container);
+    fadeStates.delete(container);
     container.replaceChildren();
     return;
   }
+  const now = performance.now();
   const lexed = markdownEngine.lexer(source);
   const tokens = lexed.filter((token) => token.type !== "space");
   const prev = force ? [] : (blockCache.get(container) ?? []);
@@ -161,6 +248,14 @@ export function syncAnswerBlocks(container: HTMLElement, turn: Turn, streaming: 
       continue;
     }
     const node = renderBlockNode(token, lexed.links, turn, withCitations);
+    const isLast = i === tokens.length - 1;
+    if (streaming && isLast) {
+      const previous = fadeStates.get(container);
+      const state = previous && previous.index === i ? previous : { index: i, born: [] };
+      if (fade && PROSE_TOKENS.has(token.type)) fadeNewWords(node, state, now);
+      else state.born = new Array<number>(countWords(node)).fill(0);
+      fadeStates.set(container, state);
+    }
     if (existing) existing.node.replaceWith(node);
     else container.append(node);
     next.push({ raw: key, node });
@@ -169,4 +264,8 @@ export function syncAnswerBlocks(container: HTMLElement, turn: Turn, streaming: 
     prev[i].node.remove();
   }
   blockCache.set(container, next);
+  if (!streaming) {
+    fadeStates.delete(container);
+    unwrapFresh(container);
+  }
 }

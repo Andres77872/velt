@@ -34,6 +34,8 @@ function queuePendingDictationAction(
 
 export function matchesDictationKeyDown(event: KeyboardEvent, activeShortcut: DictationShortcut): boolean {
   switch (activeShortcut) {
+    case "primary_shift_space":
+      return (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.code === "Space";
     case "primary_shift_v":
       return (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey
         && (event.code === "KeyV" || event.key.toLowerCase() === "v");
@@ -50,6 +52,11 @@ export function matchesDictationKeyDown(event: KeyboardEvent, activeShortcut: Di
 
 export function matchesDictationKeyUp(event: KeyboardEvent, activeShortcut: DictationShortcut): boolean {
   switch (activeShortcut) {
+    case "primary_shift_space":
+      return event.code === "Space"
+        || event.code === "ControlLeft" || event.code === "ControlRight"
+        || event.code === "MetaLeft" || event.code === "MetaRight"
+        || event.code === "ShiftLeft" || event.code === "ShiftRight";
     case "primary_shift_v":
       return event.code === "KeyV" || event.key.toLowerCase() === "v"
         || event.code === "ControlLeft" || event.code === "ControlRight"

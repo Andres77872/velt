@@ -55,6 +55,7 @@ export interface SettingsCallbacks {
   onSkill: (skill: Skill) => void;
   onUpdateState: (snapshot: UpdateSnapshot) => void;
   onRequestRestart: (version: string) => Promise<void>;
+  onShowUpdateGuide: (onStatus?: (message: string) => void) => Promise<void>;
 }
 
 export interface SettingsContext {
@@ -78,4 +79,5 @@ export interface SettingsContext {
   replaceSkills(value: Skill[]): void;
   notifyUpdateState(snapshot: UpdateSnapshot): void;
   requestRestart(version: string): Promise<void>;
+  showUpdateGuide(): Promise<void>;
 }

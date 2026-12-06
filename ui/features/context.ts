@@ -10,6 +10,7 @@ export interface AppContext {
   // Settings panel coordination
   showSettings(tab?: SettingsTab, profileId?: string): void;
   showUpdates(): void;
+  showUpdateGuide(): Promise<void>;
   isRecordingShortcut(): boolean;
   requestCloseSettings(): Promise<void>;
   syncSettingsShortcut(): void;
@@ -47,6 +48,13 @@ export interface AppContext {
   selectDictationModeQuick(mode: DictationMode): Promise<void>;
   useSkill(skill: Skill): void;
   handlePopupKeydown(event: KeyboardEvent): void;
+  handleCommandKeydown(event: KeyboardEvent): boolean;
+  attachFrom(action: "attach-file" | "paste-image" | "paste-text"): Promise<void>;
+
+  // Window: launcher and panel
+  exitLauncher(): Promise<void>;
+  hidePanel(): Promise<void>;
+  toggleSearch(): Promise<void>;
 
   // Attachments
   openAttachmentPreview(id: string): Promise<void>;

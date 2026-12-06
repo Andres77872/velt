@@ -1,10 +1,20 @@
 use super::{
-    DEFAULT_SHORTCUT,
+    DEFAULT_SHORTCUT, SHORTCUT_REVISION,
     profile::{Profile, SearchProvider},
 };
 use crate::{audio::AudioSettings, locale::Language, update::UpdateSettings};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Color scheme of the panel. `System` follows the desktop's light or dark preference.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Settings {
@@ -21,6 +31,10 @@ pub(super) struct Settings {
     pub(super) search_credentials: BTreeMap<SearchProvider, String>,
     #[serde(default = "default_shortcut")]
     pub(super) shortcut: String,
+    /// Which [`DEFAULT_SHORTCUT`] `shortcut` was last reconciled with. Files written before the
+    /// field existed read as 0.
+    #[serde(default)]
+    pub(super) shortcut_revision: u32,
     #[serde(default)]
     pub(super) disabled_skills: Vec<String>,
     #[serde(default)]
@@ -29,6 +43,11 @@ pub(super) struct Settings {
     pub(super) audio: AudioSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) fish_audio_credential: Option<String>,
+    /// Opt-in: one extra short request after each answer to suggest follow-up questions.
+    #[serde(default)]
+    pub(super) follow_ups: bool,
+    #[serde(default)]
+    pub(super) appearance: Appearance,
 }
 
 fn default_shortcut() -> String {
@@ -45,10 +64,13 @@ impl Default for Settings {
             brave_credential: None,
             search_credentials: BTreeMap::new(),
             shortcut: default_shortcut(),
+            shortcut_revision: SHORTCUT_REVISION,
             disabled_skills: vec![],
             updates: UpdateSettings::default(),
             audio: AudioSettings::default(),
             fish_audio_credential: None,
+            follow_ups: false,
+            appearance: Appearance::default(),
         }
     }
 }
@@ -71,4 +93,6 @@ pub struct SettingsView {
     pub updates: UpdateSettings,
     pub audio: AudioSettings,
     pub fish_audio_key_state: &'static str,
+    pub follow_ups: bool,
+    pub appearance: Appearance,
 }

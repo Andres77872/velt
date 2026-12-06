@@ -53,4 +53,13 @@ mod tests {
             "error.audio_empty"
         );
     }
+
+    #[test]
+    fn rejects_audio_exceeding_max_dictation_length() {
+        let too_long = vec![0i16; crate::audio::MAX_DICTATION_SAMPLES + 1];
+        assert_eq!(
+            encode_pcm16_wav(&too_long, 16_000).unwrap_err().0.key,
+            "error.audio_too_long"
+        );
+    }
 }

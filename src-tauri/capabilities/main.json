@@ -3,5 +3,16 @@
   "identifier": "main",
   "description": "Local Velt window",
   "windows": ["main"],
-  "permissions": ["core:event:default", "core:window:allow-start-dragging", "core:webview:allow-set-webview-zoom"]
+  "permissions": [
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:webview:allow-set-webview-zoom",
+    "core:window:allow-inner-size",
+    "core:window:allow-scale-factor",
+    "core:window:allow-set-size",
+    "core:window:allow-set-min-size",
+    "core:window:allow-set-resizable",
+    "core:window:allow-set-background-color",
+    "core:window:allow-set-theme"
+  ]
 }

@@ -19,6 +19,10 @@ export function createShortcuts(
       ctx.showPopup(null);
       ctx.showUpdates();
     }
+    if (action === "update-guide") {
+      ctx.showPopup(null);
+      await ctx.showUpdateGuide();
+    }
     if (action === "update-restart" && id) {
       await ctx.confirmRestartForUpdate(id);
     }
@@ -67,7 +71,18 @@ export function createShortcuts(
     if (action === "listen-pause") await ctx.toggleReadAloudPause();
     if (action === "dismiss-alert") setStatus();
     if (action === "new") await ctx.newChat();
-    if (action === "hide") await ipc.hidePanel();
+    if (action === "hide") await ctx.hidePanel();
+    if (action === "toggle-search") await ctx.toggleSearch();
+    if (action === "suggest-screenshot" || action === "suggest-clipboard") {
+      // Attach from the clipboard and draft the request; the reader sends it with Enter.
+      await ctx.attachFrom(action === "suggest-screenshot" ? "paste-image" : "paste-text");
+      if (!ctx.dom.question.value.trim()) {
+        ctx.dom.question.value = t(action === "suggest-screenshot" ? "app.suggest_screenshot" : "app.suggest_clipboard");
+        ctx.sizeQuestion();
+        ctx.saveDraftSoon();
+        ctx.updateSend();
+      }
+    }
     if (action === "attach-menu") {
       ctx.showPopup(appState.popup === "attach" ? null : "attach");
       if (appState.popup === "attach") required<HTMLButtonElement>("#attach-menu button").focus();
@@ -80,13 +95,7 @@ export function createShortcuts(
     }
     if (action === "attach-file" || action === "paste-image" || action === "paste-text") {
       ctx.showPopup(null);
-      const snapshot = action === "attach-file"
-        ? await ipc.attachFile()
-        : action === "paste-image"
-          ? await ipc.clipboardImage()
-          : await ipc.clipboardText();
-      ctx.setSession(snapshot);
-      ctx.dom.question.focus();
+      await ctx.attachFrom(action);
     }
     if (action === "preview-attachment" && id) {
       await ctx.openAttachmentPreview(id);
@@ -136,7 +145,11 @@ export function createShortcuts(
       if (button?.dataset.action) {
         event.preventDefault();
         void task(() => handleAction(button.dataset.action!, button));
-      } else if (appState.popup && !(event.target as HTMLElement).closest(".popover")) {
+      } else if (
+        appState.popup
+        && !(event.target as HTMLElement).closest(".popover")
+        && !(appState.popup === "command" && event.target === ctx.dom.question)
+      ) {
         ctx.showPopup(null);
       }
     });
@@ -192,6 +205,8 @@ export function createShortcuts(
         }
         return;
       }
+      // The @ and / listboxes take arrows, Enter, Tab and Esc before anything else (Enter-to-send included).
+      if (ctx.handleCommandKeydown(event)) return;
       if (
         appState.dictationSession
         && appState.dictationSession.trigger === "keyboard"
@@ -219,7 +234,7 @@ export function createShortcuts(
             void task(() => ctx.stopVoiceCallFlow());
           }
         } else {
-          void task(() => ipc.hidePanel());
+          void task(() => ctx.hidePanel());
         }
       }
       if (
@@ -266,6 +281,12 @@ export function createShortcuts(
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {
         event.preventDefault();
         if (!event.repeat) void task(() => ctx.newChat());
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "o"
+        && !appState.session.active_id && !appState.pending) {
+        event.preventDefault();
+        if (!event.repeat) void task(() => ctx.attachFrom("attach-file"));
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ",") {

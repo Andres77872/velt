@@ -58,7 +58,8 @@ impl Assistant {
             deferred_text: false,
             retained_excerpt: String::new(),
         };
-        let frozen = self.plan(profile, input, false, ask.voice_mode)?;
+        let mut frozen = self.plan(profile, input, false, ask.voice_mode)?;
+        frozen.spoken_ms = ask.spoken_ms;
         state.draft.clear();
         state.attachments.clear();
         Ok(Self::start(&mut state, frozen, false))
@@ -112,6 +113,7 @@ impl Assistant {
             search_provider,
             voice_mode,
             expressive_cues,
+            spoken_ms: None,
         })
     }
 
@@ -144,7 +146,8 @@ impl Assistant {
             }
         }
         let omit_search = without_search || last.search_service().is_none();
-        let frozen = self.plan(profile, last.input, omit_search, last.voice_mode)?;
+        let mut frozen = self.plan(profile, last.input, omit_search, last.voice_mode)?;
+        frozen.spoken_ms = last.spoken_ms;
         if !without_search
             && (frozen.tools != last.tools || frozen.search_provider != last.search_provider)
         {
@@ -164,7 +167,7 @@ impl Assistant {
         state.active = Some((id.clone(), token.clone()));
         state.context_trimmed = false;
         let search_service = frozen.search_service();
-        state.turns.push(Turn {
+        let mut turn = Turn {
             id: id.clone(),
             question: frozen.input.question.clone(),
             answer: String::new(),
@@ -184,7 +187,13 @@ impl Assistant {
             state: "running",
             status: Some(Message::new("turn.connecting")),
             search_service,
-        });
+            steps: Vec::new(),
+            follow_ups: Vec::new(),
+            voice_mode: frozen.voice_mode,
+            spoken_ms: frozen.spoken_ms,
+        };
+        turn.open_step("connecting", Message::new("steps.connected"), None);
+        state.turns.push(turn);
         state.sequence += 1;
         Job {
             id,

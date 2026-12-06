@@ -51,6 +51,7 @@ fn citation(reply: &mut Reply, item: &Value, end: Option<usize>) {
         title: prefix(item["title"].as_str().unwrap_or(&url), 300).to_owned(),
         url,
         end,
+        snippet: None,
     });
 }
 
@@ -141,6 +142,9 @@ pub(super) fn finish_json(dialect: Dialect, json: &Value) -> Result<Reply> {
         }
         Dialect::ChatCompletions => {
             let choice = &json["choices"][0];
+            if field(choice, "finish_reason") == "error" {
+                return Err(Error::message("error.provider_stream"));
+            }
             if matches!(field(choice, "finish_reason"), "length" | "content_filter") {
                 return Err(Error::message("error.model_stopped"));
             }

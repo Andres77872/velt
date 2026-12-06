@@ -91,6 +91,8 @@ struct RawAsrServerMsg {
     #[serde(default)]
     message: String,
     #[serde(default)]
+    error: String,
+    #[serde(default)]
     recoverable: bool,
 }
 
@@ -174,7 +176,11 @@ pub fn decode_asr_server_frame(bytes: &[u8]) -> Result<AsrRealtimeEvent> {
         }
         "session_done" => AsrRealtimeEvent::SessionDone,
         "error" => AsrRealtimeEvent::Error {
-            message: raw.message,
+            message: if raw.message.is_empty() {
+                raw.error
+            } else {
+                raw.message
+            },
             recoverable: raw.recoverable,
         },
         _ => AsrRealtimeEvent::Other,

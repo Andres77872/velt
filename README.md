@@ -117,12 +117,12 @@ Built packages are placed under `target/release/bundle/`.
 
 | Action | Shortcut / Command |
 | --- | --- |
-| Open or focus Velt | `Ctrl+Alt+Space` (configurable in **Settings → General**, or run `velt --show`) |
+| Open or focus Velt | `Ctrl+Shift+Space` (configurable in **Settings → General**, or run `velt --show`) |
 | Start hidden in tray | `velt --background` |
 | Send message / New line | `Enter` / `Shift+Enter` |
 | Dismiss menu, stop voice, or hide panel | `Escape` (closes menus/dialogs → stops dictation/speech/call → hides panel) |
-| Start / finish dictation | `Ctrl+Shift+L` (Linux) / `Cmd+Shift+L` (macOS) |
-| Start / end Voice Call | `Ctrl+Shift+V` (Linux) / `Cmd+Shift+V` (macOS) |
+| Start / finish dictation | `Ctrl+Shift+V` (Linux) / `Cmd+Shift+V` (macOS) (configurable in **Settings → Voice**) |
+| Start / end Voice Call | `Ctrl+Shift+L` (Linux) / `Cmd+Shift+L` (macOS) |
 | Mute / unmute mic (in call) | `Ctrl+Shift+M` (Linux) / `Cmd+Shift+M` (macOS) |
 | Interrupt assistant speech (in call) | `Ctrl+.` (Linux) / `Cmd+.` (macOS), or speak to barge in |
 | Push-to-Talk (when PTT enabled) | Hold `Space` while in Voice Call |
@@ -158,9 +158,9 @@ Built packages are placed under `target/release/bundle/`.
    - **`s3-pro-free`** — free tier for testing.
 3. Optionally browse the **Fish Voice Catalog** (*Licensed*, *Community*, or *My voices*), preview voices, pick audio input/output devices, and test your microphone locally.
 4. Use voice without leaving chat:
-   - **Dictate:** Click the microphone icon in the composer (or press `Ctrl`/`Cmd+Shift+L`) to transcribe speech directly into the composer.
+   - **Dictate:** Click the microphone icon in the composer (or press `Ctrl`/`Cmd+Shift+V`) to transcribe speech directly into the composer.
    - **Read Aloud:** Click **Listen** under any completed assistant reply to stream speech with pause/resume and stop controls.
-   - **Voice Call:** When the composer is empty, click the waveform button (or press `Ctrl`/`Cmd+Shift+V`) to open the compact Voice Call dock above the conversation. Velt keeps the transcript, screenshots, and web search visible while prompting your LLM to give concise spoken answers in whatever language you speak.
+   - **Voice Call:** When the composer is empty, click the waveform button (or press `Ctrl`/`Cmd+Shift+L`) to open the compact Voice Call dock above the conversation. Velt keeps the transcript, screenshots, and web search visible while prompting your LLM to give concise spoken answers in whatever language you speak.
 
 ### 7. Language, session & local data
 

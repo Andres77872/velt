@@ -1,61 +1,145 @@
-.composer-wrap { position: relative; flex: 0 0 auto; padding: 6px 18px 12px; }
-.ready .composer-wrap { margin-block: auto; margin-inline: auto; width: 100%; max-width: 760px; padding-inline: clamp(12px, 4vw, 32px); }
-.composer { background: var(--layer); border: 1px solid var(--control); border-radius: 13px; transition: border-color .14s; }
-.composer:focus-within { border-color: var(--accent); }
-.composer.dictating { border-color: var(--bad); box-shadow: 0 0 0 1px color-mix(in srgb, var(--bad) 32%, transparent); }
-.composer.ptt-cancel-zone { border-color: var(--warn); box-shadow: 0 0 0 1px color-mix(in srgb, var(--warn) 42%, transparent); }
+/* Dock: banners, composer, suggestions and footer. In a conversation it floats over the feed with a
+   --surface fade; ui/shell/dock.ts writes its height to --dock-h so the feed keeps its last line clear. */
+.composer-wrap { position: relative; flex: 0 0 auto; padding: var(--space-6) var(--space-16) 10px; }
+.panel[data-state="chat"] .composer-wrap { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; background: linear-gradient(to top, var(--surface) 55%, transparent); }
+.panel[data-state="ready"] .composer-wrap, .panel[data-state="setup"] .composer-wrap { width: 100%; max-width: 680px; margin-inline: auto; }
+.panel[data-state="ready"] .composer-wrap { flex: 1 1 55%; display: flex; flex-direction: column; }
+.panel[data-state="ready"] .foot, .panel[data-state="setup"] .foot { margin-top: auto; }
+.composer-slot { position: relative; }
+
+/* Composer: the one glass surface people type into. */
+.composer {
+  position: relative;
+  background: var(--glass);
+  border: 1px solid var(--control-subtle);
+  border-radius: var(--radius-20);
+  box-shadow: var(--shadow-raised);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  transition: border-color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out);
+}
+.composer:focus-within { border-color: var(--primary); box-shadow: var(--shadow-raised), var(--shadow-focus); }
+/* Forced colors drop box shadows but paint outlines: keep a transparent outline that accessibility.css turns into Highlight. */
+.composer:has(textarea:focus-visible) { outline: 2px solid transparent; outline-offset: -2px; }
+.composer.dictating { border-color: var(--bad); box-shadow: var(--shadow-raised), 0 0 0 1px color-mix(in srgb, var(--bad) 32%, transparent); }
+.composer.ptt-cancel-zone { border-color: var(--warn); box-shadow: var(--shadow-raised), 0 0 0 1px color-mix(in srgb, var(--warn) 42%, transparent); }
 .composer.transcribing { border-color: var(--accent); }
-.composer:has(textarea:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
-.composer textarea { display: block; width: 100%; resize: none; font-size: 16px; line-height: 1.5; min-height: 52px; max-height: min(145px, 27vh); padding: 13px 15px 5px; background: transparent; border: 0; outline: none; scrollbar-width: thin; }
-.ready .composer textarea { min-height: 70px; padding-top: 17px; font-size: 18px; }
-.composer-actions, .tools, .send-group { display: flex; align-items: center; gap: 5px; }
-.composer-actions { flex-wrap: wrap; justify-content: space-between; min-height: 47px; padding: 6px 8px; gap: 4px; }
-.tools { flex-wrap: wrap; }
-.chip-button { display: inline-flex; align-items: center; gap: 5px; min-height: 34px; padding: 4px 7px; color: var(--muted); }
-.chip-button svg { width: 15px; height: 15px; }
-.session-info, .tool-availability { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
-.tool-availability { gap: 5px; }
-.tool-availability svg { width: 13px; height: 13px; }
+.composer textarea { display: block; width: 100%; resize: none; font: var(--text-input); min-height: 48px; max-height: min(140px, 27vh); padding: 13px 15px 4px; background: transparent; border: 0; outline: none; scrollbar-width: thin; }
+.panel[data-state="ready"] .composer textarea, .panel[data-state="setup"] .composer textarea { min-height: 64px; font-size: 17px; }
+
+.composer-actions, .tools, .send-group { display: flex; align-items: center; gap: var(--space-4); }
+.composer-actions { justify-content: space-between; min-height: 47px; padding: var(--space-6) 7px 7px; }
+.tools { flex-wrap: nowrap; min-width: 0; }
 .send-group { flex-shrink: 0; margin-inline-start: auto; }
-.send { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 36px; min-height: 36px; padding: 6px 11px; font-weight: 650; border-radius: 8px; background: var(--accent); color: var(--accent-ink); }
-.send:disabled { background: var(--raised); color: var(--muted); opacity: 1; }
-.send.stop { color: var(--text); background: var(--raised); border-color: var(--control); }
-.send.stop:hover:not(:disabled) { background: var(--raised-hover); filter: none; }
+
+/* Tool buttons: icon-only with a quiet edge; the label stays as the accessible name. */
+button.chip-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 34px; min-height: 34px; padding: 0 var(--space-8); border-color: var(--border); color: var(--muted); font: var(--text-ui); }
+button.chip-button:hover:not(:disabled) { color: var(--text); }
+button.chip-button[aria-expanded="true"] { background: var(--selected); color: var(--accent); border-color: transparent; }
+.chip-button svg { width: 16px; height: 16px; }
+.composer .chip-button > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Search toggle: pressed means the next question may search; the label shows only while it is on. */
+button.search-toggle[aria-pressed="true"] { background: var(--selected); color: var(--accent); border-color: transparent; }
+.composer button.search-toggle[aria-pressed="true"] > span { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+
+/* Send and stop: 34 px capsules, icon only (the label is the accessible name). */
+button.send { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-6); min-width: 34px; min-height: 34px; padding: 0; border-radius: var(--radius-pill); background: var(--primary); color: var(--on-primary); font: var(--text-ui); font-weight: 600; }
+button.send:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--primary); filter: brightness(1.08); }
+button.send:disabled { background: var(--raised); color: var(--muted); opacity: 1; }
+button.send > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.panel[data-state="setup"] button.send:not(.stop):not(.voice-call-button) { padding-inline: 12px; }
+.panel[data-state="setup"] button.send:not(.stop):not(.voice-call-button) > span { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+button.send.stop { color: var(--text); background: var(--raised); border-color: var(--control); }
+button.send.stop:hover:not(:disabled) { background: var(--raised-hover); filter: none; }
 .send svg { width: 18px; height: 18px; }
-.stop svg { width: 13px; height: 13px; fill: currentColor; }
-.profile-picker { position: relative; display: flex; gap: 3px; }
-.profile-picker select { min-height: 34px; max-width: 170px; border: 1px solid var(--control); border-radius: 7px; appearance: none; padding: 5px 22px 5px 8px; background: transparent; cursor: pointer; color: var(--text); font-size: 12px; text-overflow: ellipsis; }
-.profile-picker svg { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 13px; height: 13px; color: var(--muted); pointer-events: none; }
-.foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 4px 14px; margin: 9px 2px 0; font-size: 12px; color: var(--muted); }
-.shortcut-bound { font: 11px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; border: 1px solid var(--control-subtle); border-radius: 4px; padding: 1px 5px; }
-.panel-status, .context-notice { font-size: 12px; line-height: 1.45; color: var(--muted); padding: 0 4px 8px; overflow-wrap: anywhere; }
+.stop svg { width: 12px; height: 12px; fill: currentColor; }
+
+/* Model pill: the native select keeps its accessibility; the wrapper draws the capsule and readiness dot. */
+.profile-picker { position: relative; display: flex; align-items: center; min-height: 32px; max-width: 170px; border: 1px solid var(--border); border-radius: var(--radius-pill); transition: background-color var(--dur-instant) var(--ease-out); }
+.profile-picker:hover { background: var(--raised-hover); }
+.profile-picker::before { content: ""; position: absolute; left: 10px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); pointer-events: none; }
+.profile-picker select { min-height: 30px; width: 100%; max-width: 170px; border: 0; border-radius: var(--radius-pill); appearance: none; padding: 3px 26px 3px 24px; background: transparent; cursor: pointer; color: var(--text); font: var(--text-label); text-overflow: ellipsis; }
+.profile-picker select:disabled { cursor: default; opacity: .6; }
+.profile-picker svg { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); width: 13px; height: 13px; color: var(--muted); pointer-events: none; }
+
+/* Suggestions on the ready screen sit under the composer. */
+.panel:not([data-state="ready"]) .suggestions { display: none; }
+
+/* Footer: session, dictation mode and key hints. */
+.foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: var(--space-4) var(--space-12); margin: 9px 2px 0; font: var(--text-caption); color: var(--muted); }
+.foot svg { width: 13px; height: 13px; }
+.session-info { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-4) var(--space-12); min-width: 0; }
+.foot-keys { display: inline-flex; align-items: center; gap: 5px; }
+.foot-keys > span:not(.keys) { margin-right: var(--space-6); }
+.foot-right { display: inline-flex; align-items: center; gap: var(--space-4) var(--space-12); min-width: 0; }
+.shortcut-bound { font: var(--text-kbd); border: 1px solid var(--control-subtle); border-bottom-width: 2px; border-radius: var(--radius-6); padding: 0 5px; }
+.panel-status, .context-notice { font: var(--text-caption); color: var(--muted); padding: 0 var(--space-4) var(--space-8); overflow-wrap: anywhere; }
 .panel-status:empty { padding: 0; }
-.update-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; font-size: 12px; line-height: 1.45; color: var(--text); background: var(--bar); border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 7px; padding: 4px 6px 4px 10px; margin-bottom: 8px; overflow-wrap: anywhere; }
-.update-banner-actions { display: inline-flex; align-items: center; gap: 4px; margin-inline-start: auto; }
-.update-banner .quiet { min-height: 26px; padding: 2px 8px; font-size: 12px; color: var(--accent); font-weight: 600; }
-.panel-alert { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; line-height: 1.45; color: var(--bad); background: var(--error-surface); border-left: 3px solid var(--bad); border-radius: 6px; padding: 5px 6px 5px 10px; margin-bottom: 8px; overflow-wrap: anywhere; }
-.panel-alert-actions { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
-.panel-alert .quiet { min-height: 26px; padding: 2px 7px; font-size: 12px; color: var(--text); }
+
+/* Banners: update, alert, note. */
+.update-banner, .panel-alert, .context-notice { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-6) var(--space-8); margin-bottom: var(--space-8); padding: 5px 6px 5px 10px; border: 1px solid var(--border); border-radius: var(--radius-12); background: var(--bar); color: var(--text); font: var(--text-caption); line-height: 1.45; overflow-wrap: anywhere; }
+.update-banner-icon { display: inline-flex; align-items: center; flex: 0 0 auto; color: var(--accent); }
+.update-banner-icon svg { width: 15px; height: 15px; }
+.update-banner-text { flex: 1 1 160px; min-width: 0; }
+.update-banner[data-tone="warning"] { border-color: color-mix(in srgb, var(--warn) 55%, var(--border)); }
+.update-banner[data-tone="warning"] .update-banner-icon { color: var(--warn); }
+.update-banner-actions, .panel-alert-actions { display: inline-flex; align-items: center; gap: var(--space-2); flex-shrink: 0; margin-inline-start: auto; }
+.update-banner .quiet, .panel-alert .quiet { min-height: 26px; padding: 2px 8px; font: var(--text-label); }
+.update-banner .quiet { color: var(--accent); font-weight: 600; }
+.panel-alert { background: var(--error-surface); border-color: var(--bad); color: var(--text); }
+.panel-alert .quiet { color: var(--text); }
 .panel-alert .mini { color: var(--bad); }
+.context-notice { background: transparent; border-style: dashed; border-color: var(--control-subtle); color: var(--muted); padding-block: 6px; }
 
-.attachments { display: flex; gap: 6px; flex-wrap: wrap; max-height: min(100px, 19vh); overflow-y: auto; padding: 8px 8px 2px; }
-.attachment { min-height: 32px; display: inline-flex; max-width: 220px; min-width: 0; align-items: center; gap: 4px; padding: 2px 2px 2px 6px; font-size: 12px; border-radius: 7px; border: 1px solid var(--control-subtle); color: var(--muted); }
-.attachment:has(.attachment-preview) { padding-left: 2px; }
-.attachment-preview { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 184px; min-height: 26px; padding: 2px 5px 2px 3px; border-radius: 5px; color: var(--text); }
-.attachment-preview img { width: 26px; height: 22px; object-fit: cover; border-radius: 3px; flex-shrink: 0; }
+/* Chips: attachments, the chosen skill and the clipboard offer. */
+.attachments { display: flex; gap: var(--space-6); flex-wrap: wrap; max-height: min(100px, 19vh); overflow-y: auto; padding: 9px 9px 0; }
+.attachment { min-height: 32px; display: inline-flex; max-width: 220px; min-width: 0; align-items: center; gap: var(--space-6); padding: 3px 3px 3px 7px; font: var(--text-caption); border-radius: var(--radius-12); border: 1px solid var(--control-subtle); background: var(--layer); color: var(--text); }
+.attachment > svg { width: 14px; height: 14px; color: var(--muted); }
+.attachment:has(.attachment-preview) { padding-left: 3px; }
+.attachment-preview { display: inline-flex; align-items: center; gap: var(--space-6); min-width: 0; max-width: 184px; min-height: 26px; padding: 2px 5px 2px 2px; border-radius: calc(var(--radius-12) - 3px); color: var(--text); }
+.attachment-preview img { width: 26px; height: 22px; object-fit: cover; border-radius: var(--radius-4); flex-shrink: 0; }
 .attachment-preview > span, .attachment > span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.skill-chip { color: var(--accent); }
+.skill-chip, .skill-chip > svg { color: var(--accent); }
+button.clipboard-offer { border-style: dashed; background: transparent; color: var(--muted); padding: 3px 6px 3px 7px; cursor: pointer; }
+button.clipboard-offer > svg { color: var(--accent); }
+button.clipboard-offer:hover:not(:disabled) { color: var(--text); border-color: var(--control); background: transparent; }
+button.clipboard-offer { max-width: none; }
+.clipboard-offer .keys { flex: 0 0 auto; margin-left: var(--space-2); }
 
+/* Menus render as siblings of the composer (children of .composer-slot), so they can take the glass fill
+   without nesting one backdrop blur inside another. The footer's dictation-mode menu stays opaque. */
 .popover-anchor { position: relative; }
-.popover { position: absolute; left: 0; bottom: calc(100% + 7px); z-index: 2; width: min(244px, calc(100vw - 36px)); max-height: min(290px, calc(100vh - 130px)); overflow-y: auto; border: 1px solid var(--control); border-radius: 10px; padding: 5px; background: var(--layer); box-shadow: var(--shadow); }
-.popover button { display: flex; align-items: center; gap: 7px; width: 100%; text-align: left; min-height: 33px; padding: 5px 8px; }
-.popover.below { top: calc(100% + 7px); bottom: auto; }
-.skill-popover { width: min(296px, calc(100vw - 24px)); }
-.skill-popover input[type="text"], #filter-skills { width: 100%; margin-bottom: 4px; }
+.popover { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 6; width: min(260px, calc(100vw - 36px)); max-height: min(320px, calc(100vh - 130px)); overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-16); padding: 5px; background: var(--layer); color: var(--text); font: var(--text-ui); box-shadow: var(--shadow); animation: pop var(--dur-fast) var(--ease-out) both; }
+.composer-slot > .popover { background: var(--glass); -webkit-backdrop-filter: blur(16px) saturate(140%); backdrop-filter: blur(16px) saturate(140%); }
+.menu-hint { margin-left: auto; }
+.popover button { display: flex; align-items: center; gap: var(--space-8); width: 100%; text-align: left; min-height: 34px; padding: 5px 8px; border-radius: calc(var(--radius-16) - 5px); }
+.popover button svg { color: var(--muted); }
+.popover.below { top: calc(100% + 8px); bottom: auto; }
+.skill-popover { width: min(300px, calc(100vw - 24px)); }
+.skill-popover input[type="text"], #filter-skills { width: 100%; margin-bottom: var(--space-4); }
 #skill-options { overflow-wrap: anywhere; }
-.popover button.skill-option { display: grid; gap: 2px; }
-.skill-option-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; width: 100%; }
+.popover button.skill-option { display: grid; gap: 3px; padding: 7px 9px; }
+.skill-option-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-6); width: 100%; }
 .skill-option-head svg { width: 14px; height: 14px; color: var(--accent); }
-.skill-option small { color: var(--muted); line-height: 1.35; }
-.reference-list { border: 0; margin: 8px 4px 2px; padding: 0; }
-.reference-list legend { color: var(--muted); margin-bottom: 4px; font-size: 12px; }
+.skill-option strong { font-weight: 600; }
+.skill-option small { color: var(--muted); font: var(--text-caption); line-height: 1.4; }
+.reference-list { border: 0; margin: var(--space-8) var(--space-4) var(--space-2); padding: 0; }
+.reference-list legend { color: var(--muted); margin-bottom: var(--space-4); font: var(--text-caption); }
+
+/* @ and / listboxes */
+.cmd-menu { width: min(340px, calc(100vw - 36px)); }
+.cmd-group { margin: 6px 8px 3px; color: var(--muted); font: var(--text-label); font-size: 11px; }
+.cmd-item { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 34px; padding: 5px 8px; border-radius: calc(var(--radius-16) - 5px); color: var(--text); cursor: pointer; }
+.cmd-item > svg { width: 15px; height: 15px; color: var(--muted); }
+.cmd-item:hover { background: var(--raised-hover); }
+.cmd-item[aria-selected="true"] { background: var(--selected); }
+.cmd-item[aria-selected="true"] > svg, .cmd-item[aria-selected="true"] .cmd-name { color: var(--accent); }
+.cmd-name { flex: 0 0 auto; font-weight: 500; }
+.cmd-mono { font-family: var(--font-mono); font-size: 12.5px; }
+.cmd-meta { flex: 1 1 auto; min-width: 0; color: var(--muted); font: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-thumb { flex: 0 0 auto; width: 26px; height: 22px; object-fit: cover; border-radius: var(--radius-4); background: var(--raised); }
+.cmd-foot { display: flex; align-items: center; gap: 5px; margin: 4px -5px -5px; padding: 7px 11px; border-top: 1px solid var(--border); color: var(--muted); font-size: 11px; }
+.cmd-foot > span:not(.keys) { margin-right: var(--space-6); }
+
+@keyframes pop { from { opacity: 0; transform: translateY(4px) scale(.98); } to { opacity: 1; transform: none; } }
+button.search-toggle.unavailable[aria-pressed="true"] { background: transparent; color: var(--warn); border-color: var(--warn); border-style: dashed; }

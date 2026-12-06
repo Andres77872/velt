@@ -1,5 +1,22 @@
-use std::path::PathBuf;
+use super::ClipboardProbe;
+use gtk::glib::prelude::ObjectExt;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+};
 use tauri::AppHandle;
+
+const TEXT_TARGETS: [&str; 5] = [
+    "UTF8_STRING",
+    "text/plain",
+    "text/plain;charset=utf-8",
+    "STRING",
+    "TEXT",
+];
+
+/// Bumped by GtkClipboard's `owner-change` signal, connected on the first probe.
+static CLIPBOARD_CHANGES: AtomicU64 = AtomicU64::new(0);
+static WATCHING_CLIPBOARD: AtomicBool = AtomicBool::new(false);
 
 pub enum ClipboardImage {
     Encoded(Vec<u8>),
@@ -81,4 +98,35 @@ pub async fn read_clipboard_text(app: &AppHandle) -> Option<String> {
         });
     })
     .await
+}
+
+/// Checks the clipboard's offered targets without transferring any of its data. This is the
+/// `TARGETS` request `gtk_clipboard_request_targets` makes (gtk-rs 0.18 has no binding for it).
+pub async fn probe(app: &AppHandle) -> ClipboardProbe {
+    let targets = gtk_request(app, |clipboard, tx| {
+        if !WATCHING_CLIPBOARD.swap(true, Ordering::AcqRel) {
+            clipboard.connect_local("owner-change", false, |_| {
+                CLIPBOARD_CHANGES.fetch_add(1, Ordering::Relaxed);
+                None
+            });
+        }
+        clipboard.request_contents(&gtk::gdk::Atom::intern("TARGETS"), move |_, data| {
+            let names: Vec<String> = data
+                .targets()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|atom| atom.name().to_string())
+                .collect();
+            let _ = tx.send(Some(names));
+        });
+    })
+    .await
+    .unwrap_or_default();
+    ClipboardProbe {
+        image: targets.iter().any(|name| name.starts_with("image/")),
+        text: targets
+            .iter()
+            .any(|name| TEXT_TARGETS.contains(&name.as_str())),
+        change: CLIPBOARD_CHANGES.load(Ordering::Relaxed),
+    }
 }

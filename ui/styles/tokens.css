@@ -1,32 +1,167 @@
-:root {
+/* Velt design system · Variant C (Polished) tokens.
+   Source of truth: docs/design-system/tokens/tokens.json (copied from tokens/tokens.css without the
+   gallery-only `polished` theme names). Dark by default; light under prefers-color-scheme: light, or force
+   either with <html data-theme="dark|light"> (General → Appearance). */
+
+@font-face { font-family: "Geist"; src: url("../assets/fonts/geist-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("../assets/fonts/geist-mono-latin-wght-normal.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
+
+:root, [data-theme="dark"] {
   color-scheme: dark;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  font-size: 14px;
-  --surface: #111722;
-  --bar: #151c28;
-  --layer: #1a2230;
-  --raised: #263143;
-  --raised-hover: #2d3b52;
-  --border: #364358;
-  --control-subtle: #667892;
-  --control: #7889a2;
-  --text: #edf2fa;
-  --muted: #adbbce;
-  --accent: #a6c4ff;
-  --accent-ink: #13213a;
-  --selected: #273952;
-  --warn: #f6cf8a;
-  --bad: #ffb8b0;
-  --error-surface: #30242e;
-  --shadow: 0 12px 36px #03081270;
+  --surface: #111315;
+  --bar: #141619;
+  --layer: #1b1c20;
+  --raised: #25282d;
+  --raised-hover: #2f3238;
+  --selected: #1f324d;
+  --border: #2f3236;
+  --control-subtle: #757980;
+  --control: #8d9198;
+  --text: #f2f3f6;
+  --muted: #b7bbc1;
+  --accent: #8ec1ff;
+  --accent-ink: #0b1a31;
+  --primary: #569fff;
+  --on-primary: #050f20;
+  --focus: #8ec1ff;
+  --ok: #6ee0b8;
+  --warn: #f7c97b;
+  --bad: #fb9890;
+  --error-surface: #341b1b;
+  --scrim: #0102039e;
+  --glass: #1b1c20cc;
+  --shadow-raised: inset 0 1px 0 #ffffff12, 0 1px 2px #00000080, 0 10px 28px -14px #000000d9;
+  --shadow: inset 0 1px 0 #ffffff14, 0 4px 12px #00000066, 0 24px 48px -12px #000000cc;
+  --shadow-dialog: inset 0 1px 0 #ffffff14, 0 8px 24px #00000080, 0 40px 80px -16px #000000e6;
+  --shadow-focus: 0 0 0 1px #569fff, 0 0 0 5px #569fff33;
 }
 
-@media (prefers-contrast: more) {
-  :root {
-    --border: #899cb8;
-    --control-subtle: #9fb0c8;
-    --control: #bac8dc;
-    --raised-hover: #32425c;
-    --muted: #d6dfec;
+[data-theme="light"] {
+  color-scheme: light;
+  --surface: #f6f7f9;
+  --bar: #f3f4f7;
+  --layer: #fefeff;
+  --raised: #ebedf0;
+  --raised-hover: #e2e5e9;
+  --selected: #ddebfe;
+  --border: #dcdee2;
+  --control-subtle: #83868e;
+  --control: #6f737c;
+  --text: #17191e;
+  --muted: #5c6069;
+  --accent: #145ec1;
+  --accent-ink: #ffffff;
+  --primary: #1069da;
+  --on-primary: #ffffff;
+  --focus: #1069da;
+  --ok: #0b7252;
+  --warn: #9a5a00;
+  --bad: #ba2b28;
+  --error-surface: #ffefed;
+  --scrim: #14161b47;
+  --glass: #fefeffcc;
+  --shadow-raised: 0 1px 2px #17191e14, 0 10px 28px -14px #17191e38;
+  --shadow: 0 1px 2px #17191e14, 0 16px 40px -8px #17191e2e;
+  --shadow-dialog: 0 2px 6px #17191e14, 0 32px 72px -12px #17191e40;
+  --shadow-focus: 0 0 0 1px #1069da, 0 0 0 5px #1069da24;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    color-scheme: light;
+    --surface: #f6f7f9;
+    --bar: #f3f4f7;
+    --layer: #fefeff;
+    --raised: #ebedf0;
+    --raised-hover: #e2e5e9;
+    --selected: #ddebfe;
+    --border: #dcdee2;
+    --control-subtle: #83868e;
+    --control: #6f737c;
+    --text: #17191e;
+    --muted: #5c6069;
+    --accent: #145ec1;
+    --accent-ink: #ffffff;
+    --primary: #1069da;
+    --on-primary: #ffffff;
+    --focus: #1069da;
+    --ok: #0b7252;
+    --warn: #9a5a00;
+    --bad: #ba2b28;
+    --error-surface: #ffefed;
+    --scrim: #14161b47;
+    --glass: #fefeffcc;
+    --shadow-raised: 0 1px 2px #17191e14, 0 10px 28px -14px #17191e38;
+    --shadow: 0 1px 2px #17191e14, 0 16px 40px -8px #17191e2e;
+    --shadow-dialog: 0 2px 6px #17191e14, 0 32px 72px -12px #17191e40;
+    --shadow-focus: 0 0 0 1px #1069da, 0 0 0 5px #1069da24;
   }
+}
+
+/* Increased contrast: stronger edges and secondary text in both themes. */
+@media (prefers-contrast: more) {
+  :root, [data-theme="dark"] { --border: #70747c; --control-subtle: #a3a7ae; --control: #bcc0c6; --muted: #d3d6db; --raised-hover: #3a3d44; }
+  [data-theme="light"] { --border: #80848c; --control-subtle: #5d626b; --control: #4c5059; --muted: #383c43; --raised-hover: #dcdee3; }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: light) {
+  :root:not([data-theme]) { --border: #80848c; --control-subtle: #5d626b; --control: #4c5059; --muted: #383c43; --raised-hover: #dcdee3; }
+}
+
+:root {
+  font-family: var(--font-sans);
+  font-size: 14px;
+  --font-sans: Geist, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --text-display: 600 26px/32px var(--font-sans);
+  --tracking-display: -0.03em;
+  --text-title: 600 15px/20px var(--font-sans);
+  --tracking-title: -0.01em;
+  --text-input: 400 16px/24px var(--font-sans);
+  --text-body: 400 15px/24px var(--font-sans);
+  --tracking-body: -0.003em;
+  --text-ui: 500 13px/20px var(--font-sans);
+  --text-label: 500 12px/16px var(--font-sans);
+  --text-caption: 400 12px/16px var(--font-sans);
+  --text-kbd: 500 11px/16px var(--font-mono);
+  --text-code: 400 13px/20px var(--font-mono);
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --space-32: 32px;
+  --space-40: 40px;
+  --radius-4: 4px;
+  --radius-6: 6px;
+  --radius-8: 8px;
+  --radius-10: 10px;
+  --radius-12: 12px;
+  --radius-16: 16px;
+  --radius-20: 20px;
+  --radius-pill: 999px;
+  --window-w: 704px;
+  --window-h: 520px;
+  --window-min-w: 420px;
+  --window-min-h: 350px;
+  --bar-h: 48px;
+  --control-h: 32px;
+  --control-h-lg: 36px;
+  --target-min: 24px;
+  --measure: 72ch;
+  --dur-instant: 90ms;
+  --dur-fast: 140ms;
+  --dur-base: 220ms;
+  --dur-slow: 320ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+  /* Height of the floating dock, written by ui/shell/dock.ts; the fallback covers the first paint. */
+  --dock-h: 140px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-instant: 0ms; --dur-fast: 0ms; --dur-base: 0ms; --dur-slow: 0ms; }
 }

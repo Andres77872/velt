@@ -1,6 +1,6 @@
 use super::{
     FISH_APIKEY_SELF_URL, FISH_ASR_BATCH_MODEL, FISH_ASR_REST_URL, FISH_MODELS_URL,
-    FISH_TTS_REST_URL, build_tts_payload, decode_pcm16_bytes,
+    FISH_TTS_REST_URL, build_tts_payload, decode_pcm16_bytes, is_voice_not_found_error,
 };
 use crate::{
     Error, Result,
@@ -8,7 +8,7 @@ use crate::{
         AudioSettings, FishVoiceSummary, MAX_TTS_INPUT_BYTES, VoiceCatalogPage,
         filter::clean_asr_text, sanitize_label,
     },
-    http::{read_json, secret_header, send},
+    http::{read_json, secret_header, send, send_raw, status_error},
     util::prefix,
 };
 use futures_util::StreamExt;
@@ -21,7 +21,9 @@ use zeroize::Zeroizing;
 const MAX_KEY_CHECK_BYTES: usize = 64 * 1024;
 const MAX_CATALOG_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ASR_JSON_BYTES: usize = 512 * 1024;
+const MAX_TTS_ERROR_BYTES: usize = 8 * 1024;
 const MAX_TTS_STREAM_BYTES: usize = 64 * 1024 * 1024; // ~22 min @ 24kHz PCM16
+const TTS_HEADER_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Authenticated API key check (`GET /apikey/self`).
 /// Works for both Classic and Scoped Fish Audio keys without requiring extra scopes.
@@ -160,8 +162,26 @@ pub async fn tts_rest_stream(
     )?;
     let resp = tokio::select! {
         _ = cancel.cancelled() => return Ok(()),
-        res = send(req) => res?,
+        res = tokio::time::timeout(TTS_HEADER_TIMEOUT, send_raw(req)) => match res {
+            Ok(inner) => inner?,
+            Err(_) => return Err(Error::message("error.network_timeout")),
+        },
     };
+    if !resp.status().is_success() {
+        let fallback_err = status_error(&resp);
+        if matches!(resp.status().as_u16(), 400 | 404)
+            && let Ok(body) = read_json(resp, MAX_TTS_ERROR_BYTES).await
+        {
+            let detail = body["message"]
+                .as_str()
+                .or_else(|| body["error"].as_str())
+                .unwrap_or_default();
+            if is_voice_not_found_error(detail) {
+                return Err(Error::message("error.voice_not_found"));
+            }
+        }
+        return Err(fallback_err);
+    }
     let mut stream = resp.bytes_stream();
     let mut total_bytes = 0usize;
     let mut carry: Option<u8> = None;
@@ -203,6 +223,16 @@ pub async fn transcribe_wav(
     wav_bytes: Vec<u8>,
     language: Option<&str>,
 ) -> Result<String> {
+    transcribe_wav_to(client, FISH_ASR_REST_URL, key, wav_bytes, language).await
+}
+
+pub(super) async fn transcribe_wav_to(
+    client: &Client,
+    url: &str,
+    key: &str,
+    wav_bytes: Vec<u8>,
+    language: Option<&str>,
+) -> Result<String> {
     let part = multipart::Part::bytes(wav_bytes)
         .file_name("dictation.wav")
         .mime_str("audio/wav")
@@ -210,14 +240,15 @@ pub async fn transcribe_wav(
     let mut form = multipart::Form::new()
         .part("audio", part)
         .text("ignore_timestamps", "true")
-        .text("diarize", "false");
+        .text("diarize", "false")
+        .text("tag_audio_events", "false");
     if let Some(lang) = language.map(str::trim).filter(|s| !s.is_empty()) {
         form = form.text("language", lang.to_owned());
     }
     let auth = Zeroizing::new(format!("Bearer {key}"));
     let req = secret_header(
         client
-            .post(FISH_ASR_REST_URL)
+            .post(url)
             .header("model", FISH_ASR_BATCH_MODEL)
             .timeout(Duration::from_secs(60))
             .multipart(form),

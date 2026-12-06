@@ -6,7 +6,10 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 use tokio_util::sync::CancellationToken;
 
 pub(super) const SESSION_BYTES: usize = 32 * 1024 * 1024;
@@ -16,6 +19,11 @@ pub(super) const MAX_TURNS: usize = 64;
 pub(super) const MAX_QUESTION: usize = 16 * 1024;
 pub(super) const MAX_ANSWER: usize = 256 * 1024;
 pub(super) const ATTEMPT_TIME: Duration = Duration::from_secs(75);
+pub(super) const FOLLOW_UP_TIME: Duration = Duration::from_secs(15);
+pub(super) const MAX_STEPS: usize = 12;
+/// Room kept below `MAX_STEPS` for the steps that close a turn: once a turn has this few
+/// slots left, a repeated search or source step updates its earlier entry instead.
+const STEP_HEADROOM: usize = 4;
 
 #[derive(Clone, Deserialize)]
 pub struct Ask {
@@ -27,6 +35,9 @@ pub struct Ask {
     pub references: Vec<String>,
     #[serde(default)]
     pub voice_mode: bool,
+    /// Length of the user's spoken utterance, when the question came from a voice call.
+    #[serde(default)]
+    pub spoken_ms: Option<u64>,
 }
 
 #[derive(Clone, Debug)]
@@ -38,6 +49,17 @@ pub enum TurnLifecycle {
     Complete { id: String, answer: String },
     Stopped { id: String },
     Failed { id: String, status: Message },
+}
+
+/// One entry in a turn's progress list. Times are Unix epoch milliseconds; `ended_ms` is
+/// `None` while the step is still running.
+#[derive(Clone, Serialize)]
+pub struct Step {
+    pub key: String,
+    pub label: Message,
+    pub detail: Option<String>,
+    pub started_ms: u64,
+    pub ended_ms: Option<u64>,
 }
 
 #[derive(Clone, Serialize)]
@@ -52,6 +74,80 @@ pub struct Turn {
     pub state: &'static str,
     pub status: Option<Message>,
     pub search_service: Option<&'static str>,
+    pub steps: Vec<Step>,
+    pub follow_ups: Vec<String>,
+    pub voice_mode: bool,
+    pub spoken_ms: Option<u64>,
+}
+
+impl Turn {
+    /// Closes the running step and opens a new one. A step that is still running under the
+    /// same key is refreshed instead of repeated, and near the cap a repeated search or source
+    /// step moves its earlier entry to the end with the latest label and detail.
+    pub(super) fn open_step(&mut self, key: &'static str, label: Message, detail: Option<String>) {
+        if let Some(last) = self.steps.last_mut()
+            && last.ended_ms.is_none()
+            && last.key == key
+        {
+            last.label = label;
+            if detail.is_some() {
+                last.detail = detail;
+            }
+            return;
+        }
+        let now = now_ms();
+        self.close_steps_at(now);
+        let repeatable = matches!(key, "search_web" | "search_external" | "read_sources");
+        let near_cap = self.steps.len() + STEP_HEADROOM >= MAX_STEPS;
+        if ((near_cap && repeatable) || self.steps.len() >= MAX_STEPS)
+            && let Some(index) = self.steps.iter().rposition(|step| step.key == key)
+        {
+            let mut step = self.steps.remove(index);
+            step.label = label;
+            step.detail = detail.or(step.detail);
+            step.started_ms = now;
+            step.ended_ms = None;
+            self.steps.push(step);
+            return;
+        }
+        if self.steps.len() >= MAX_STEPS {
+            // Make room by dropping the oldest step whose key comes up again later.
+            let index = (0..self.steps.len())
+                .find(|&index| {
+                    let key = &self.steps[index].key;
+                    self.steps[index + 1..]
+                        .iter()
+                        .any(|later| &later.key == key)
+                })
+                .unwrap_or(self.steps.len() - 1);
+            self.steps.remove(index);
+        }
+        self.steps.push(Step {
+            key: key.to_owned(),
+            label,
+            detail,
+            started_ms: now,
+            ended_ms: None,
+        });
+    }
+
+    pub(super) fn close_steps(&mut self) {
+        self.close_steps_at(now_ms());
+    }
+
+    fn close_steps_at(&mut self, now: u64) {
+        for step in &mut self.steps {
+            if step.ended_ms.is_none() {
+                step.ended_ms = Some(now.max(step.started_ms));
+            }
+        }
+    }
+}
+
+pub(super) fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 #[derive(Clone, Serialize)]
@@ -93,6 +189,7 @@ pub(super) struct Frozen {
     pub(super) search_provider: Option<SearchProvider>,
     pub(super) voice_mode: bool,
     pub(super) expressive_cues: bool,
+    pub(super) spoken_ms: Option<u64>,
 }
 
 impl Frozen {

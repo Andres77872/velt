@@ -52,6 +52,9 @@ export class SettingsPanel {
       replaceSkills: (value) => this.callbacks.onSkills(value),
       notifyUpdateState: (snapshot) => this.callbacks.onUpdateState(snapshot),
       requestRestart: (version) => this.callbacks.onRequestRestart(version),
+      showUpdateGuide: () => this.callbacks.onShowUpdateGuide((msg) => {
+        if (this.dialog.open) this.setStatus(msg);
+      }),
     };
 
     this.connectionsTab = new ConnectionsTab(ctx);
@@ -123,6 +126,7 @@ export class SettingsPanel {
 
   syncShortcut() {
     this.generalTab.updateShortcutDisplay();
+    if (this.dialog.open && this.tab === "voice") this.voiceTab.syncShortcutConflict();
   }
 
   syncReleaseState() {

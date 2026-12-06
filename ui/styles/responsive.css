@@ -1,55 +1,78 @@
-@media (max-width: 530px) {
-  .bar { height: 48px; flex-basis: 48px; padding-inline: 12px; }
-  .feed { padding-inline: 16px; }
+/* Panel rules follow the panel's own width (container queries). Dialogs live outside .panel
+   (#settings after </main>, the confirmation and lightbox on <body>), so their rules stay media queries. */
+@container panel (max-width: 540px) {
+  .bar { padding-inline: 12px 8px; }
+  .feed { padding-inline: var(--space-16); }
   .composer-wrap { padding-inline: 10px; }
-  .connection-layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
-  .connection-list { grid-auto-flow: column; grid-auto-columns: minmax(98px, 40%); border-right: 0; border-bottom: 1px solid var(--border); }
-  .composer-actions .chip-button { padding-inline: 6px; }
-  .profile-picker select { max-width: min(142px, 45vw); }
-  .voice-canvas { width: 92px; }
-}
-@media (max-width: 470px) {
-  .chip-button span { display: none; }
+  .profile-picker, .profile-picker select { max-width: 140px; }
+  .composer button.search-toggle[aria-pressed="true"] > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .suggestion .keys { display: none; }
+  .step-meta { display: none; }
   .voice-dock-controls .secondary span, .voice-end-btn span, .dictation-actions .primary span { display: none; }
   .voice-dock-controls .secondary, .voice-end-btn, .dictation-actions .primary { padding-inline: 8px; }
-  .voice-pill { max-width: 38vw; padding-inline: 8px; }
-  .mode-cards { grid-template-columns: minmax(0, 1fr); }
+  .voice-pill { max-width: 38%; padding-inline: 8px; }
   .ptt-inline .dictation-hint:not(.cancel-text), .dictation-bar:not(.transcribing) .dictation-hint { display: none; }
+  .foot-mode-button #dictation-mode-label { display: none; }
+}
+@container panel (max-width: 440px) {
+  .session-info > span:first-child { display: none; }
+  .foot-keys > span:not(.keys) { display: none; }
+  .send-group { gap: var(--space-2); }
+}
+
+/* Settings and other dialogs: window width. */
+@media (max-width: 530px) {
+  .connection-layout { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr); }
+  .connection-list { grid-auto-flow: column; grid-auto-columns: minmax(98px, 40%); border-right: 0; border-bottom: 1px solid var(--border); }
+}
+@media (max-width: 470px) {
+  .mode-cards { grid-template-columns: minmax(0, 1fr); }
+  .tabs button svg { display: none; }
 }
 @media (max-width: 400px) {
-  .tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 4px; padding-inline: 6px; overflow: visible; }
-  .tabs button { min-height: 28px; padding: 3px 5px; }
-  .voice-canvas { width: 72px; }
+  .tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 4px; margin-inline: 8px; overflow: visible; }
+  .tabs button { min-height: 28px; padding: 3px 5px; justify-content: center; }
 }
 @media (max-width: 360px) {
   .field-pair:not(.align-center), .model-field, .shortcut-field { grid-template-columns: minmax(0, 1fr); }
   .connection-actions { padding-inline: 10px; }
-  .send span { display: none; }
-  .send { padding-inline: 7px; }
 }
+
 @media (max-height: 400px) {
   .bar { flex-basis: 42px; }
   #settings { height: calc(100% - 10px); width: min(660px, calc(100% - 10px)); }
+  .app-message { width: min(440px, calc(100% - 10px)); max-height: calc(100vh - 10px); }
+  .app-message-shell { max-height: calc(100vh - 10px); }
   .settings-head { padding-block: 2px; }
-  .tabs { padding-block: 3px 5px; }
+  .settings-content { margin-top: 6px; }
   .composer-wrap { padding-block: 3px 5px; }
   .foot { margin-top: 5px; }
-  .composer textarea, .ready .composer textarea { min-height: 42px; padding-block: 7px 4px; }
+  .composer textarea, .panel[data-state="ready"] .composer textarea, .panel[data-state="setup"] .composer textarea { min-height: 42px; padding-block: 7px 4px; }
 }
+
+/* Short windows (200 % zoom of 704 × 520 ≈ 352 × 260): the floating dock returns to normal flow so the feed keeps its lines. */
 @media (max-height: 320px) {
   .bar { flex-basis: 36px; height: 36px; }
   .bar .icon-button { width: 30px; height: 30px; }
   .bar .icon-button:focus-visible { outline-offset: 0; }
-  .panel:not(.ready) .foot { display: none; }
-  .composer textarea, .ready .composer textarea { min-height: 36px; max-height: 54px; font-size: 14px; padding: 6px 10px 3px; }
+  .panel[data-state="chat"] .composer-wrap { position: relative; background: none; }
+  .feed { padding-bottom: 12px; scroll-padding-bottom: 12px; }
+  .latest { bottom: 10px; }
+  .panel:not([data-state="ready"]):not([data-state="setup"]) .foot { display: none; }
+  .composer textarea, .panel[data-state="ready"] .composer textarea, .panel[data-state="setup"] .composer textarea { min-height: 36px; max-height: 54px; font-size: 14px; padding: 6px 10px 3px; }
   .composer-actions { min-height: 36px; padding: 3px 6px; flex-wrap: nowrap; }
   .attachments { max-height: 44px; padding: 4px 6px 2px; }
   .voice-dock { padding: 6px 8px; gap: 6px; }
   .voice-dock-top { min-height: 24px; gap: 8px; }
   .voice-dock-meta small { display: none; }
-  .voice-canvas { width: 72px; height: 22px; }
+  .voice-orb { height: 26px; width: 52px; }
   .dictation-bar { min-height: 36px; padding: 3px 6px; }
+  .ready-intro { display: none; }
   .settings-content { padding: 8px 12px; }
+  .app-message-head { padding: 8px 10px 8px 12px; gap: var(--space-8); }
+  .app-message-body { padding: 8px 12px; gap: var(--space-8); }
+  .app-message-status { padding: var(--space-4) 12px; }
+  .app-message-foot { padding: 6px 12px 8px; }
   .markdown-editor { min-height: 96px; }
 }
 @media (max-width: 530px) and (max-height: 360px) {

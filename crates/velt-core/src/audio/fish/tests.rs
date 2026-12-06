@@ -238,3 +238,173 @@ async fn tts_rest_stream_pins_default_voice_when_voice_id_is_blank() {
     let body: Value = serde_json::from_slice(reqs[0].body().unwrap().as_bytes().unwrap()).unwrap();
     assert_eq!(body["reference_id"], FISH_DEFAULT_VOICE_ID);
 }
+
+#[tokio::test]
+async fn tts_rest_stream_maps_reference_not_found_and_402_credits_and_rejects_empty() {
+    let client = audio_http_client().unwrap();
+    let settings = AudioSettings {
+        voice_id: "missing_voice_123".into(),
+        ..AudioSettings::default()
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    // Empty text fails before any HTTP request
+    mock_http::install_with_status(&[]);
+    let empty_err = tts_rest_stream(&client, "sk-fish-test", &settings, "   ", &cancel, |_| true)
+        .await
+        .unwrap_err();
+    assert_eq!(empty_err.0.key, "error.audio_empty_text");
+    assert!(mock_http::take_requests().is_empty());
+
+    // Fish HTTP 400 Reference not found -> error.voice_not_found
+    mock_http::install_with_status(&[(
+        FISH_TTS_REST_URL,
+        400,
+        r#"{"message":"Reference not found","status":400}"#,
+    )]);
+    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| true)
+        .await
+        .unwrap_err();
+    let _ = mock_http::take_requests();
+    assert_eq!(err.0.key, "error.voice_not_found");
+
+    // Other HTTP 400 -> error.http_parameters
+    mock_http::install_with_status(&[(
+        FISH_TTS_REST_URL,
+        400,
+        r#"{"message":"Invalid latency","status":400}"#,
+    )]);
+    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| true)
+        .await
+        .unwrap_err();
+    let _ = mock_http::take_requests();
+    assert_eq!(err.0.key, "error.http_parameters");
+
+    // HTTP 402 -> error.http_credits
+    mock_http::install_with_status(&[(
+        FISH_TTS_REST_URL,
+        402,
+        r#"{"message":"Insufficient credits"}"#,
+    )]);
+    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| true)
+        .await
+        .unwrap_err();
+    let _ = mock_http::take_requests();
+    assert_eq!(err.0.key, "error.http_credits");
+}
+
+#[tokio::test]
+async fn list_voices_sends_sensitive_bearer_and_expected_query_params() {
+    let client = audio_http_client().unwrap();
+    let expected_url = "https://api.fish.audio/model?page_number=2&page_size=24&title=Sarah&language=es&licensed=true";
+    mock_http::install_with_status(&[(
+        expected_url,
+        200,
+        r#"{"total":1,"has_more":false,"items":[{"_id":"v1","title":"Sarah","languages":["es"],"licensed":true}]}"#,
+    )]);
+    let page = list_voices(&client, "sk-fish-key", " Sarah ", Some("es"), false, true, 2)
+        .await
+        .unwrap();
+    assert_eq!(page.page, 2);
+    assert_eq!(page.items.len(), 1);
+    let reqs = mock_http::take_requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].headers().get(header::AUTHORIZATION).unwrap().is_sensitive());
+
+    let self_url = "https://api.fish.audio/model?page_number=1&page_size=24&self=true";
+    mock_http::install_with_status(&[(self_url, 200, r#"{"total":0,"has_more":false,"items":[]}"#)]);
+    let mine = list_voices(&client, "sk-fish-key", "", None, true, true, 0)
+        .await
+        .unwrap();
+    assert_eq!(mine.page, 1);
+    assert!(mine.items.is_empty());
+    let _ = mock_http::take_requests();
+}
+
+#[tokio::test]
+async fn transcribe_wav_sends_model_header_and_disables_diarize_and_audio_event_tags() {
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut raw = Vec::new();
+        let mut buf = [0u8; 4096];
+        let mut content_len: Option<usize> = None;
+        let mut header_end: Option<usize> = None;
+        loop {
+            let n = socket.read(&mut buf).await.unwrap();
+            if n == 0 {
+                break;
+            }
+            raw.extend_from_slice(&buf[..n]);
+            if header_end.is_none()
+                && let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n")
+            {
+                header_end = Some(pos + 4);
+                let hdrs = String::from_utf8_lossy(&raw[..pos]);
+                for line in hdrs.lines() {
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse().ok();
+                    }
+                }
+            }
+            if let (Some(end), Some(len)) = (header_end, content_len)
+                && raw.len() >= end + len
+            {
+                break;
+            }
+        }
+        let body = r#"{"text":"<|speaker:0|>Hola mundo"}"#;
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        socket.write_all(resp.as_bytes()).await.unwrap();
+        String::from_utf8_lossy(&raw).into_owned()
+    });
+
+    let client = audio_http_client().unwrap();
+    let url = format!("http://{addr}/v1/asr");
+    let wav = crate::audio::wav::encode_pcm16_wav(&[0, 120, -120, 0], 16_000).unwrap();
+    let text = rest::transcribe_wav_to(&client, &url, "sk-fish-test", wav, Some("es"))
+        .await
+        .unwrap();
+    assert_eq!(text, "Hola mundo");
+
+    let captured = server.await.unwrap();
+    let lower = captured.to_ascii_lowercase();
+    assert!(lower.contains("authorization: bearer sk-fish-test"));
+    assert!(lower.contains("model: transcribe-2-pro"));
+    assert!(captured.contains("name=\"ignore_timestamps\"\r\n\r\ntrue"));
+    assert!(captured.contains("name=\"diarize\"\r\n\r\nfalse"));
+    assert!(captured.contains("name=\"tag_audio_events\"\r\n\r\nfalse"));
+    assert!(captured.contains("name=\"language\"\r\n\r\nes"));
+}
+
+#[test]
+fn decode_asr_server_frame_reads_error_fallback_field() {
+    let err_bin = rmp_serde::to_vec_named(&json!({
+        "type": "error",
+        "error": "audio format invalid",
+        "recoverable": false
+    }))
+    .unwrap();
+    match decode_asr_server_frame(&err_bin).unwrap() {
+        AsrRealtimeEvent::Error {
+            message,
+            recoverable,
+        } => {
+            assert_eq!(message, "audio format invalid");
+            assert!(!recoverable);
+        }
+        other => panic!("unexpected event: {other:?}"),
+    }
+}

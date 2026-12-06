@@ -118,6 +118,11 @@ async fn openrouter_recovers_empty_synthesis_without_repeating_search() {
         requests[0].headers()["authorization"],
         "Bearer fixture-model-key"
     );
+    assert_eq!(
+        requests[0].headers()["http-referer"],
+        "https://github.com/Andres77872/velt"
+    );
+    assert_eq!(requests[0].headers()["x-title"], "Velt");
     assert_eq!(bodies[1], json!({"q":"Rust release notes","num":5}));
     assert_eq!(requests[1].headers()["x-api-key"], "fixture-search-key");
     assert!(!requests[1].headers().contains_key("authorization"));
@@ -163,15 +168,22 @@ async fn openrouter_recovers_empty_synthesis_without_repeating_search() {
 }
 
 async fn completed_turn(app: &Arc<Assistant>, profile_id: &str, question: &str) -> Turn {
-    app.ask(Ask {
+    completed_ask(app, ask(profile_id, question)).await
+}
+
+fn ask(profile_id: &str, question: &str) -> Ask {
+    Ask {
         profile_id: profile_id.to_owned(),
         question: question.to_owned(),
         skill: None,
         references: vec![],
         voice_mode: false,
-    })
-    .await
-    .unwrap();
+        spoken_ms: None,
+    }
+}
+
+async fn completed_ask(app: &Arc<Assistant>, ask: Ask) -> Turn {
+    app.ask(ask).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
             let mut snapshot = app.snapshot();
@@ -342,4 +354,488 @@ async fn lifecycle_broadcast_handles_fast_burst_without_lag() {
     }
     assert_eq!(deltas, 600);
     assert!(saw_complete);
+}
+
+#[tokio::test]
+async fn openrouter_probe_connection_retries_empty_stream_and_maps_402_credits() {
+    const MODEL_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
+    const EMPTY_STREAM: &str = concat!(
+        r#"data: {"choices":[{"delta":{"reasoning":"thinking"},"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{"content":""},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+    const NON_STREAM_OK: &str =
+        r#"{"choices":[{"message":{"role":"assistant","content":"OK"},"finish_reason":"stop"}]}"#;
+
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::open(root.path().join("settings.json"), Box::new(SessionVault)).unwrap();
+    let app = Arc::new(
+        Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap(),
+    );
+    let draft: Profile = serde_json::from_value(json!({
+        "name": "OpenRouter",
+        "provider": "open_router",
+        "dialect": "chat_completions",
+        "model": "deepseek/deepseek-r1-0528"
+    }))
+    .unwrap();
+
+    mock_http::install(&[(MODEL_URL, EMPTY_STREAM), (MODEL_URL, NON_STREAM_OK)]);
+    app.test_connection_draft(
+        draft.clone(),
+        Some(Secret::new("sk-or-fixture".into())),
+        false,
+    )
+    .await
+    .unwrap();
+    let reqs = mock_http::take_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].headers()["x-title"], "Velt");
+    let first_body: Value =
+        serde_json::from_slice(reqs[0].body().unwrap().as_bytes().unwrap()).unwrap();
+    let second_body: Value =
+        serde_json::from_slice(reqs[1].body().unwrap().as_bytes().unwrap()).unwrap();
+    assert_eq!(first_body["stream"], true);
+    assert_eq!(second_body["stream"], false);
+
+    mock_http::install_with_status(&[(MODEL_URL, 402, r#"{"error":{"message":"Insufficient credits"}}"#)]);
+    let err = app
+        .test_connection_draft(draft, Some(Secret::new("sk-or-fixture".into())), false)
+        .await
+        .unwrap_err();
+    let _ = mock_http::take_requests();
+    assert_eq!(err.0.key, "error.http_credits");
+}
+
+#[test]
+fn validate_call_and_read_attachment_enforce_permissions_and_bounds() {
+    use super::tools::{read_attachment, validate_call};
+    use crate::provider::Call;
+
+    let att = crate::attachments::from_text("log.txt", "l1\nl2\nl3\nl4\n".into()).unwrap();
+    let att_id = att.id.clone();
+    let input = Input {
+        question: "read".into(),
+        attachments: vec![Arc::new(att)],
+        skill: None,
+        evidence: vec![],
+        deferred_text: true,
+        retained_excerpt: String::new(),
+    };
+
+    let make_c1 = || Call {
+        id: "1".into(),
+        name: "read_attachment".into(),
+        args: json!({"attachment_id": att_id, "start_line": 2, "end_line": 3}),
+    };
+    let make_c2 = || Call {
+        id: "2".into(),
+        name: "search_web".into(),
+        args: json!({"query": "rust"}),
+    };
+    assert_eq!(
+        validate_call(&[Tool::ReadAttachment], &[make_c1(), make_c2()])
+            .err()
+            .unwrap()
+            .0
+            .key,
+        "error.one_tool_call"
+    );
+    assert_eq!(
+        validate_call(&[Tool::ReadAttachment], &[make_c2()])
+            .err()
+            .unwrap()
+            .0
+            .key,
+        "error.tool_permission"
+    );
+    let c1 = make_c1();
+    let (tool, validated) = validate_call(&[Tool::ReadAttachment], std::slice::from_ref(&c1)).unwrap();
+    assert_eq!(tool, Tool::ReadAttachment);
+    assert_eq!(
+        read_attachment(&input, validated).unwrap(),
+        ("log.txt".to_owned(), "l2\nl3".to_owned())
+    );
+
+    let bad_zero = Call {
+        id: "3".into(),
+        name: "read_attachment".into(),
+        args: json!({"attachment_id": input.attachments[0].id, "start_line": 0, "end_line": 1}),
+    };
+    assert_eq!(
+        read_attachment(&input, &bad_zero).unwrap_err().0.key,
+        "error.line_limit"
+    );
+    let bad_span = Call {
+        id: "4".into(),
+        name: "read_attachment".into(),
+        args: json!({"attachment_id": input.attachments[0].id, "start_line": 1, "end_line": 201}),
+    };
+    assert_eq!(
+        read_attachment(&input, &bad_span).unwrap_err().0.key,
+        "error.line_limit"
+    );
+    let bad_id = Call {
+        id: "5".into(),
+        name: "read_attachment".into(),
+        args: json!({"attachment_id": "missing", "start_line": 1, "end_line": 2}),
+    };
+    assert_eq!(
+        read_attachment(&input, &bad_id).unwrap_err().0.key,
+        "error.text_unavailable"
+    );
+}
+
+const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
+const SERPER_URL: &str = "https://google.serper.dev/search";
+const STREAMED_ANSWER: &str = concat!(
+    r#"data: {"choices":[{"delta":{"content":"A direct answer."},"finish_reason":"stop"}]}"#,
+    "\n\ndata: [DONE]\n\n",
+);
+
+/// An OpenRouter connection with a session-only key, optionally searching through Serper.
+fn openrouter_app(
+    root: &std::path::Path,
+    search: bool,
+    notify: impl Fn(Event) + Send + Sync + 'static,
+) -> (Arc<Assistant>, String) {
+    let config = Config::open(root.join("settings.json"), Box::new(SessionVault)).unwrap();
+    let profile = serde_json::from_value(json!({
+        "name":"Fixture", "provider":"open_router", "dialect":"chat_completions",
+        "model":"anthropic/claude-sonnet-5.5",
+        "capabilities":{"functions":true},
+        "tools":{"web_search":search,"search_provider":"serper"}
+    }))
+    .unwrap();
+    let view = config
+        .save_profile(
+            profile,
+            Some(Secret::new("fixture-model-key".into())),
+            true,
+            false,
+        )
+        .unwrap();
+    if search {
+        config
+            .save_search_key(
+                SearchProvider::Serper,
+                Some(Secret::new("fixture-search-key".into())),
+                true,
+            )
+            .unwrap();
+    }
+    let app = Arc::new(Assistant::new(config, Skills::new(root.join("skills")), notify).unwrap());
+    (app, view.selected_profile)
+}
+
+async fn eventually<T>(mut probe: impl FnMut() -> Option<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            if let Some(value) = probe() {
+                return value;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("condition reached")
+}
+
+fn json_body(request: &reqwest::Request) -> Value {
+    serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn steps_open_and_close_in_order_for_a_searched_turn() {
+    const TOOL_REPLY: &str = concat!(
+        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search_web","arguments":"{\"query\":\"Rust   release notes\"}"}}]}}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+    const SEARCH_REPLY: &str = r#"{"organic":[{"title":"Rust release notes","link":"https://example.com/releases","snippet":"Official   release\nfixture."}]}"#;
+    const ANSWER_REPLY: &str = concat!(
+        r#"data: {"choices":[{"delta":{"content":"Release details "},"finish_reason":null}]}"#,
+        "\n\n",
+        r#"data: {"choices":[{"delta":{"content":"[S1]."},"finish_reason":"stop"}]}"#,
+        "\n\ndata: [DONE]\n\n",
+    );
+    mock_http::install(&[
+        (OPENROUTER_URL, TOOL_REPLY),
+        (SERPER_URL, SEARCH_REPLY),
+        (OPENROUTER_URL, ANSWER_REPLY),
+    ]);
+    let seen = Arc::new(Mutex::new(Vec::<Vec<(String, bool)>>::new()));
+    let sink = seen.clone();
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), true, move |event| {
+        if let Event::Snapshot { snapshot } = event
+            && let Some(turn) = snapshot.turns.last()
+        {
+            let steps = turn.steps.iter();
+            sink.lock().unwrap().push(
+                steps
+                    .map(|step| (step.key.clone(), step.ended_ms.is_none()))
+                    .collect(),
+            );
+        }
+    });
+
+    let turn = completed_turn(&app, &profile_id, "Find the latest Rust release.").await;
+    assert_eq!(turn.answer, "Release details [S1].");
+    assert!(turn.status.is_none());
+    let keys: Vec<_> = turn.steps.iter().map(|step| step.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        [
+            "connecting",
+            "waiting",
+            "search_external",
+            "read_sources",
+            "waiting",
+            "writing"
+        ]
+    );
+    for step in &turn.steps {
+        assert!(step.ended_ms.unwrap() >= step.started_ms);
+    }
+    for pair in turn.steps.windows(2) {
+        assert!(pair[0].ended_ms.unwrap() <= pair[1].started_ms);
+    }
+    let labels: Vec<Value> = turn
+        .steps
+        .iter()
+        .map(|step| serde_json::to_value(&step.label).unwrap())
+        .collect();
+    assert_eq!(labels[0], json!({"key":"steps.connected"}));
+    assert_eq!(labels[1], json!({"key":"steps.model_responded"}));
+    assert_eq!(
+        labels[2],
+        json!({"key":"steps.searched_with","args":{"provider":"Serper.dev"}})
+    );
+    assert_eq!(turn.steps[2].detail.as_deref(), Some("Rust release notes"));
+    assert_eq!(
+        labels[3],
+        json!({"key":"steps.read_sources_one","args":{"count":"1"}})
+    );
+    assert_eq!(labels[5], json!({"key":"steps.wrote"}));
+
+    // Steps reached the UI live, while each was still running. (`connecting` arrives in the
+    // snapshot `ask` returns.)
+    let seen = seen.lock().unwrap();
+    for key in ["waiting", "search_external", "read_sources", "writing"] {
+        assert!(
+            seen.iter()
+                .any(|steps| steps.last() == Some(&(key.to_owned(), true))),
+            "no live snapshot with {key} running"
+        );
+    }
+    assert!(seen.last().unwrap().iter().all(|(_, open)| !open));
+
+    let wire = serde_json::to_value(&turn).unwrap();
+    assert_eq!(wire["steps"][0]["key"], "connecting");
+    assert!(wire["steps"][0]["detail"].is_null());
+    assert!(wire["steps"][0]["started_ms"].as_u64().unwrap() > 1_600_000_000_000);
+    assert_eq!(wire["follow_ups"], json!([]));
+    assert_eq!(wire["voice_mode"], json!(false));
+    assert!(wire["spoken_ms"].is_null());
+    assert_eq!(wire["citations"][0]["snippet"], "Official release fixture.");
+    assert_eq!(mock_http::take_requests().len(), 3);
+}
+
+#[tokio::test]
+async fn stopped_turn_closes_its_running_step() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    let profile = app.config.profile(&profile_id).unwrap();
+    let frozen = app.plan(profile, input("Explain"), false, false).unwrap();
+    Assistant::start(&mut app.state.lock().unwrap(), frozen, false);
+    let running = app.snapshot().turns.pop().unwrap();
+    assert_eq!(running.steps.len(), 1);
+    assert!(running.steps[0].ended_ms.is_none());
+    assert_eq!(running.status.unwrap().key, "turn.connecting");
+    let stopped = app.stop().turns.pop().unwrap();
+    assert_eq!(stopped.state, "stopped");
+    assert!(stopped.steps[0].ended_ms.is_some());
+}
+
+fn input(question: &str) -> Input {
+    Input {
+        question: question.into(),
+        attachments: vec![],
+        skill: None,
+        evidence: vec![],
+        deferred_text: false,
+        retained_excerpt: String::new(),
+    }
+}
+
+#[test]
+fn steps_stay_within_the_cap_and_merge_repeated_searches() {
+    let mut turn = Turn {
+        id: "t".into(),
+        question: "q".into(),
+        answer: String::new(),
+        citations: vec![],
+        attachments: vec![],
+        skill: None,
+        skill_revision: None,
+        state: "running",
+        status: None,
+        search_service: None,
+        steps: vec![],
+        follow_ups: vec![],
+        voice_mode: false,
+        spoken_ms: None,
+    };
+    turn.open_step("connecting", Message::new("steps.connected"), None);
+    turn.open_step("search_web", Message::new("steps.searched"), None);
+    turn.open_step("search_web", Message::new("steps.searched"), None);
+    assert_eq!(turn.steps.len(), 2, "a running step is not repeated");
+    for round in 0..10 {
+        turn.open_step("waiting", Message::new("steps.model_responded"), None);
+        turn.open_step(
+            "search_external",
+            Message::new("steps.searched_with").with("provider", "Exa"),
+            Some(format!("query {round}")),
+        );
+        turn.open_step(
+            "read_sources",
+            Message::new("steps.read_sources_many").with("count", round + 2),
+            None,
+        );
+    }
+    turn.open_step("writing", Message::new("steps.wrote"), None);
+    assert!(turn.steps.len() <= types::MAX_STEPS);
+    assert_eq!(turn.steps[0].key, "connecting");
+    // Near the cap, repeated searches update their latest entry instead of adding more.
+    let searches: Vec<_> = turn
+        .steps
+        .iter()
+        .filter(|step| step.key == "search_external")
+        .collect();
+    assert!(searches.len() <= 2);
+    assert_eq!(searches.last().unwrap().detail.as_deref(), Some("query 9"));
+    let sources: Vec<_> = turn
+        .steps
+        .iter()
+        .filter(|step| step.key == "read_sources")
+        .collect();
+    assert!(sources.len() <= 2);
+    assert_eq!(
+        serde_json::to_value(&sources.last().unwrap().label).unwrap(),
+        json!({"key":"steps.read_sources_many","args":{"count":"11"}})
+    );
+    let (last, earlier) = turn.steps.split_last().unwrap();
+    assert_eq!(last.key, "writing");
+    assert!(last.ended_ms.is_none());
+    assert!(earlier.iter().all(|step| step.ended_ms.is_some()));
+    for pair in turn.steps.windows(2) {
+        assert!(pair[0].started_ms <= pair[1].started_ms);
+    }
+    turn.close_steps();
+    assert!(turn.steps.iter().all(|step| step.ended_ms.is_some()));
+}
+
+#[tokio::test]
+async fn follow_ups_are_stored_after_completion_when_enabled() {
+    const FOLLOW_UP_REPLY: &str = r#"{"choices":[{"message":{"role":"assistant","content":"1. How do iterators differ from loops?\n2. What does collect do?\n3. What is an iterator?\n4. Can I write my own iterator?"},"finish_reason":"stop"}]}"#;
+    mock_http::install(&[
+        (OPENROUTER_URL, STREAMED_ANSWER),
+        (OPENROUTER_URL, FOLLOW_UP_REPLY),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    assert!(app.config.set_follow_ups(true).unwrap().follow_ups);
+    let question = "What is an iterator?";
+    let turn = completed_turn(&app, &profile_id, question).await;
+    assert_eq!(turn.answer, "A direct answer.");
+    let follow_ups = eventually(|| {
+        let turn = app.snapshot().turns.pop().unwrap();
+        (!turn.follow_ups.is_empty()).then_some(turn.follow_ups)
+    })
+    .await;
+    assert_eq!(
+        follow_ups,
+        [
+            "How do iterators differ from loops?",
+            "What does collect do?",
+            "Can I write my own iterator?"
+        ]
+    );
+    let requests = mock_http::take_requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].headers()["authorization"],
+        "Bearer fixture-model-key"
+    );
+    let body = json_body(&requests[1]);
+    assert_eq!(body["stream"], false);
+    assert!(body.get("tools").is_none());
+    let messages = body["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert_eq!(messages[0]["role"], "system");
+    assert!(
+        messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("three short follow-up questions")
+    );
+    let prompt = messages[1]["content"].as_str().unwrap();
+    assert!(prompt.contains(question) && prompt.contains("A direct answer."));
+
+    // Once the turn is gone (New chat), nothing is requested or stored.
+    app.new_chat();
+    mock_http::install(&[]);
+    let profile = app.config.profile(&profile_id).unwrap();
+    app.clone()
+        .suggest_follow_ups(turn.id, profile, None, question.into(), turn.answer)
+        .await;
+    assert!(mock_http::take_requests().is_empty());
+    assert!(app.snapshot().turns.is_empty());
+}
+
+#[tokio::test]
+async fn follow_ups_stay_empty_when_disabled_for_spoken_turns_and_on_failure() {
+    // A follow-up request that should not happen would take the next turn's reply, and that
+    // turn would then fail.
+    mock_http::install_with_status(&[
+        (OPENROUTER_URL, 200, STREAMED_ANSWER),
+        (OPENROUTER_URL, 200, STREAMED_ANSWER),
+        (OPENROUTER_URL, 200, STREAMED_ANSWER),
+        (OPENROUTER_URL, 200, STREAMED_ANSWER),
+        (OPENROUTER_URL, 500, "{}"),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    completed_turn(&app, &profile_id, "First question?").await;
+    completed_turn(&app, &profile_id, "Second question?").await;
+
+    app.config.set_follow_ups(true).unwrap();
+    let spoken = completed_ask(
+        &app,
+        Ask {
+            voice_mode: true,
+            spoken_ms: Some(1800),
+            ..ask(&profile_id, "Third question?")
+        },
+    )
+    .await;
+    assert!(spoken.voice_mode);
+    assert_eq!(spoken.spoken_ms, Some(1800));
+    let typed = completed_turn(&app, &profile_id, "Fourth question?").await;
+    assert!(!typed.voice_mode);
+    assert_eq!(typed.spoken_ms, None);
+
+    // The typed turn's follow-up request fails with HTTP 500 and leaves the list empty.
+    eventually(|| (mock_http::pending() == 0).then_some(())).await;
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+    let snapshot = app.snapshot();
+    assert_eq!(snapshot.turns.len(), 4);
+    assert!(snapshot.turns.iter().all(|turn| turn.follow_ups.is_empty()));
+    assert!(snapshot.turns.iter().all(|turn| turn.state == "complete"));
+    assert_eq!(mock_http::take_requests().len(), 5);
 }

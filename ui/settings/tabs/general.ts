@@ -4,9 +4,15 @@ import { messageText, t } from "../../lib/i18n";
 import type { Language, TextKey } from "../../lib/i18n";
 import { renderSanitizedNotes } from "../../lib/markdown";
 import { appState } from "../../state/store";
-import type { AvailableUpdate, InstallKind } from "../../types";
+import type { Appearance, AvailableUpdate, InstallKind } from "../../types";
 import { discardEdits } from "../context";
 import type { SettingsContext } from "../context";
+
+const appearances: Array<{ id: Appearance; key: TextKey; glyph: Parameters<typeof icon>[0] }> = [
+  { id: "system", key: "general.appearance_system", glyph: "monitor" },
+  { id: "light", key: "general.appearance_light", glyph: "sun" },
+  { id: "dark", key: "general.appearance_dark", glyph: "moon" },
+];
 
 const installKindKeys: Record<InstallKind, TextKey> = {
   linux_app_image: "update.install_appimage",
@@ -51,7 +57,7 @@ export class GeneralTab {
   }
 
   render(shortcut = appState.shortcut.requested) {
-    const placeholder = isMac() ? "Control+Option+Space" : "Ctrl+Alt+Space";
+    const placeholder = isMac() ? "Control+Shift+Space" : "Ctrl+Shift+Space";
     this.ctx.content.innerHTML = `
       <div class="stack general-settings">
         <section class="stack compact">
@@ -62,6 +68,15 @@ export class GeneralTab {
               <option value="es" lang="es">${escape(t("language.spanish"))}</option>
             </select>
           </label>
+          <div class="appearance-row">
+            <span id="appearance-label">${escape(t("general.appearance"))}</span>
+            <div class="mode-toggle" role="group" aria-labelledby="appearance-label">${appearances.map((item) =>
+              `<button type="button" data-settings="appearance" data-id="${item.id}" aria-pressed="${(appState.settings.appearance ?? "system") === item.id}">${icon(item.glyph)}<span>${escape(t(item.key))}</span></button>`).join("")}</div>
+          </div>
+          <div class="switch-row">
+            <label class="check"><input type="checkbox" role="switch" id="follow-ups" aria-describedby="follow-ups-detail" ${appState.settings.follow_ups ? "checked" : ""}> ${escape(t("general.follow_ups"))}</label>
+            <p id="follow-ups-detail" class="muted">${escape(t("general.follow_ups_detail"))}</p>
+          </div>
         </section>
         <form data-form="shortcut" class="stack general-section">
           <h2>${escape(t("general.shortcut"))}</h2>
@@ -94,11 +109,16 @@ export class GeneralTab {
       : null;
     const notesWasOpen = Boolean(section.querySelector<HTMLDetailsElement>(".release-notes")?.open);
     const snap = appState.updateSnapshot;
+    const isMacManual = snap.install_kind === "mac_os_app" && snap.capability === "notify_only";
     const installLabel = t(installKindKeys[snap.install_kind]);
     const meta = t("update.version_meta", { version: snap.current_version, install: installLabel });
-    const reason = snap.capability_reason ? `<p class="muted">${escape(messageText(snap.capability_reason))}</p>` : "";
+    const reason = snap.capability_reason
+      ? isMacManual
+        ? `<div class="update-notice" data-tone="warning">${icon("triangle-alert")}<span>${escape(messageText(snap.capability_reason))}</span></div>`
+        : `<p class="muted">${escape(messageText(snap.capability_reason))}</p>`
+      : "";
     const autoCheckControl = snap.capability !== "dev_disabled"
-      ? `<label class="check"><input type="checkbox" id="auto-update-check" ${appState.settings.updates.auto_check ? "checked" : ""}> ${escape(t("update.auto_check"))}</label>`
+      ? `<label class="check"><input type="checkbox" role="switch" id="auto-update-check" ${appState.settings.updates.auto_check ? "checked" : ""}> ${escape(t("update.auto_check"))}</label>`
       : "";
 
     let statusHtml = "";
@@ -106,8 +126,7 @@ export class GeneralTab {
     let notesUpdate: AvailableUpdate | null = null;
     let actionsHtml = "";
 
-    const renderManualActions = (update: AvailableUpdate, primaryDownload: boolean) => {
-      const downloadClass = primaryDownload ? "primary" : "quiet";
+    const renderManualActions = (update: AvailableUpdate, downloadClass: "primary" | "secondary" | "quiet") => {
       const copyCmd = update.manual_command
         ? `<button type="button" class="quiet" data-settings="update-copy-cmd">${icon("copy")}<span>${escape(t("update.copy_command"))}</span></button>`
         : "";
@@ -133,9 +152,12 @@ export class GeneralTab {
         ? ""
         : `<button type="button" class="quiet" data-settings="update-skip" data-id="${escape(st.update.version)}">${escape(t("update.skip", { version: st.update.version }))}</button>`;
       if (canSelf) {
-        actionsHtml = `<button type="button" class="primary" data-settings="update-install">${icon("download")}<span>${escape(t("update.install"))}</span></button>${renderManualActions(st.update, false)}${skipBtn}`;
+        actionsHtml = `<button type="button" class="primary" data-settings="update-install">${icon("download")}<span>${escape(t("update.install"))}</span></button>${renderManualActions(st.update, "quiet")}${skipBtn}`;
+      } else if (isMacManual) {
+        const guideBtn = `<button type="button" class="primary" data-settings="update-guide">${icon("info")}<span>${escape(t("update.how_to_upgrade"))}</span></button>`;
+        actionsHtml = `${guideBtn}${renderManualActions(st.update, "secondary")}${skipBtn}`;
       } else {
-        actionsHtml = `${renderManualActions(st.update, true)}${skipBtn}`;
+        actionsHtml = `${renderManualActions(st.update, "primary")}${skipBtn}`;
       }
     } else if (st.status === "downloading") {
       notesUpdate = st.update;
@@ -165,7 +187,10 @@ export class GeneralTab {
         : `<button type="button" class="secondary" data-settings="update-check">${icon("refresh-cw")}<span>${escape(t("update.check_now"))}</span></button>`;
       if (st.fallback_update) {
         notesUpdate = st.fallback_update;
-        actionsHtml = `${checkBtn}${renderManualActions(st.fallback_update, false)}`;
+        const guideBtn = isMacManual
+          ? `<button type="button" class="quiet" data-settings="update-guide">${icon("info")}<span>${escape(t("update.how_to_upgrade"))}</span></button>`
+          : "";
+        actionsHtml = `${checkBtn}${guideBtn}${renderManualActions(st.fallback_update, "quiet")}`;
       } else {
         actionsHtml = checkBtn;
       }
@@ -207,6 +232,23 @@ export class GeneralTab {
     if (input.isConnected) input.checked = appState.settings.updates.auto_check;
   }
 
+  private async changeFollowUps(input: HTMLInputElement) {
+    const enabled = input.checked;
+    await this.ctx.runScoped("follow-ups", null, async () => {
+      this.ctx.replaceSettings(await ipc.setFollowUps(enabled));
+    });
+    if (input.isConnected) input.checked = Boolean(appState.settings.follow_ups);
+  }
+
+  private async changeAppearance(appearance: Appearance, button: HTMLButtonElement) {
+    await this.ctx.runScoped("appearance", button, async () => {
+      this.ctx.replaceSettings(await ipc.setAppearance(appearance));
+    }, true);
+    for (const item of this.ctx.content.querySelectorAll<HTMLButtonElement>('[data-settings="appearance"]')) {
+      item.setAttribute("aria-pressed", String(item.dataset.id === (appState.settings.appearance ?? "system")));
+    }
+  }
+
   private async changeLanguage(input: HTMLSelectElement) {
     const language = input.value as Language;
     await this.ctx.runScoped("language", null, async (isCurrent) => {
@@ -231,6 +273,10 @@ export class GeneralTab {
     }
     if (target instanceof HTMLSelectElement && target.id === "interface-language") {
       void this.changeLanguage(target);
+      return true;
+    }
+    if (target instanceof HTMLInputElement && target.id === "follow-ups") {
+      void this.changeFollowUps(target);
       return true;
     }
     return false;
@@ -262,6 +308,10 @@ export class GeneralTab {
   }
 
   async onButton(action: string, id: string, button: HTMLButtonElement): Promise<boolean> {
+    if (action === "appearance" && (id === "system" || id === "light" || id === "dark")) {
+      await this.changeAppearance(id, button);
+      return true;
+    }
     if (action === "record-shortcut") {
       if (this.recordingShortcut) {
         this.stopRecordingShortcut(true);
@@ -313,6 +363,10 @@ export class GeneralTab {
       await this.ctx.runScoped("update-open", button, async () => {
         await ipc.openReleasePage();
       });
+      return true;
+    }
+    if (action === "update-guide") {
+      await this.ctx.showUpdateGuide();
       return true;
     }
     if (action === "update-copy-cmd") {

@@ -5,7 +5,10 @@ use serde_json::{Value, json};
 use std::{fs, sync::Arc};
 use velt_core::{
     Error, attachments,
-    config::{Auth, Config, Dialect, Profile, Provider, SearchProvider, Secret, Vault},
+    config::{
+        Appearance, Auth, Config, DEFAULT_SHORTCUT, Dialect, Profile, Provider, SearchProvider,
+        Secret, Vault,
+    },
     locale::{Language, Message},
     provider::{self, Input, ToolChoice},
     skills::Skills,
@@ -563,4 +566,106 @@ fn update_settings_remain_compatible_with_v1_settings_files() {
     assert!(!view.updates.auto_check);
     assert_eq!(view.updates.skipped_version.as_deref(), Some("0.1.2"));
     assert_eq!(view.updates.last_checked_at, Some(1_700_000_000));
+}
+
+#[test]
+fn follow_ups_and_appearance_default_off_and_system_for_older_settings_files() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&json!({
+            "version": 1,
+            "language": "es",
+            "profiles": [],
+            "selected_profile": "",
+            "shortcut": "Ctrl+Alt+Space",
+            "disabled_skills": [],
+            "audio": {"dictation_shortcut": "primary_shift_v"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let config = Config::open(path.clone(), Box::new(TestVault::default())).unwrap();
+    let initial = config.view();
+    assert!(!initial.follow_ups);
+    assert!(!config.follow_ups());
+    assert_eq!(initial.appearance, Appearance::System);
+    let wire = serde_json::to_value(&initial).unwrap();
+    assert_eq!(wire["follow_ups"], json!(false));
+    assert_eq!(wire["appearance"], json!("system"));
+    assert_eq!(
+        wire["audio"]["dictation_shortcut"],
+        json!("primary_shift_v")
+    );
+
+    assert!(config.set_follow_ups(true).unwrap().follow_ups);
+    assert_eq!(
+        config.set_appearance(Appearance::Dark).unwrap().appearance,
+        Appearance::Dark
+    );
+    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["follow_ups"], json!(true));
+    assert_eq!(raw["appearance"], json!("dark"));
+
+    let reloaded = Config::open(path, Box::new(TestVault::default())).unwrap();
+    let view = reloaded.view();
+    assert!(view.follow_ups);
+    assert_eq!(view.appearance, Appearance::Dark);
+    assert_eq!(view.language, Language::Spanish);
+    assert_eq!(
+        serde_json::from_value::<Appearance>(json!("light")).unwrap(),
+        Appearance::Light
+    );
+}
+
+fn open_with_shortcut(fields: Value) -> (tempfile::TempDir, std::path::PathBuf, Config) {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let mut settings =
+        json!({"version": 1, "language": "en", "profiles": [], "selected_profile": ""});
+    settings
+        .as_object_mut()
+        .unwrap()
+        .extend(fields.as_object().unwrap().clone());
+    fs::write(&path, serde_json::to_vec(&settings).unwrap()).unwrap();
+    let config = Config::open(path.clone(), Box::new(TestVault::default())).unwrap();
+    (root, path, config)
+}
+
+#[test]
+fn global_shortcut_defaults_to_ctrl_shift_space() {
+    assert_eq!(DEFAULT_SHORTCUT, "Ctrl+Shift+Space");
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let config = Config::open(path.clone(), Box::new(TestVault::default())).unwrap();
+    assert_eq!(config.view().shortcut, "Ctrl+Shift+Space");
+
+    config.set_follow_ups(true).unwrap();
+    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["shortcut"], json!("Ctrl+Shift+Space"));
+    assert_eq!(raw["shortcut_revision"], json!(1));
+
+    let (_root, _, missing) = open_with_shortcut(json!({}));
+    assert_eq!(missing.view().shortcut, "Ctrl+Shift+Space");
+    let (_root, _, blank) = open_with_shortcut(json!({"shortcut": "  ", "shortcut_revision": 1}));
+    assert_eq!(blank.view().shortcut, "Ctrl+Shift+Space");
+}
+
+#[test]
+fn saved_legacy_default_shortcut_moves_to_ctrl_shift_space_once() {
+    let (_root, path, config) = open_with_shortcut(json!({"shortcut": "Ctrl+Alt+Space"}));
+    assert_eq!(config.view().shortcut, "Ctrl+Shift+Space");
+
+    // A shortcut chosen after the move is kept, even the old default.
+    config.set_shortcut("Ctrl+Alt+Space".to_owned()).unwrap();
+    let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(raw["shortcut"], json!("Ctrl+Alt+Space"));
+    assert_eq!(raw["shortcut_revision"], json!(1));
+    let reloaded = Config::open(path, Box::new(TestVault::default())).unwrap();
+    assert_eq!(reloaded.view().shortcut, "Ctrl+Alt+Space");
+
+    let (_root, _, custom) = open_with_shortcut(json!({"shortcut": "Super+K"}));
+    assert_eq!(custom.view().shortcut, "Super+K");
 }

@@ -1,30 +1,64 @@
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; overflow: hidden; background: var(--surface); color: var(--text); }
 html { background: var(--surface); }
+body { margin: 0; overflow: hidden; background: var(--surface); color: var(--text); -webkit-font-smoothing: antialiased; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
-button:disabled, button[aria-disabled="true"] { opacity: .54; cursor: default; }
+button:disabled, button[aria-disabled="true"] { opacity: .5; cursor: default; }
 button, a, input, select, textarea, summary { outline: none; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 ::selection { background: var(--accent); color: var(--accent-ink); }
 ::placeholder { color: var(--muted); opacity: 1; }
 svg { width: 16px; height: 16px; flex: 0 0 auto; }
-button { border: 1px solid transparent; border-radius: 7px; background: transparent; }
+a { color: var(--accent); }
+h1, h2, p { margin: 0; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+/* Buttons: quiet by default; one primary per view. */
+button {
+  border: 1px solid transparent;
+  border-radius: var(--radius-12);
+  background: transparent;
+  transition: background-color var(--dur-instant) var(--ease-out), color var(--dur-instant) var(--ease-out), border-color var(--dur-instant) var(--ease-out);
+}
 button:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--raised-hover); }
-button.primary { display: inline-flex; align-items: center; justify-content: center; gap: 6px; background: var(--accent); color: var(--accent-ink); font-weight: 650; padding: 7px 12px; }
-button.primary:hover:not(:disabled):not([aria-disabled="true"]), button.send:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); }
-button.primary.danger-solid { background: var(--bad); color: var(--accent-ink); }
+button.primary { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-6); min-height: var(--control-h); padding: 5px 12px; background: var(--primary); color: var(--on-primary); font: var(--text-ui); font-weight: 600; }
+button.primary:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--primary); filter: brightness(1.08); }
+button.primary.danger-solid { background: var(--bad); color: var(--surface); }
 button.primary.danger-solid:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--bad); filter: brightness(1.06); }
-button.quiet, button.secondary { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 5px 9px; color: var(--muted); }
+button.quiet, button.secondary { display: inline-flex; align-items: center; gap: var(--space-6); min-height: var(--control-h); padding: 5px 10px; color: var(--muted); font: var(--text-ui); }
+button.quiet:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--text); }
 button.secondary { border-color: var(--control); color: var(--text); }
 button.danger, .error { color: var(--bad); }
+button.danger:hover:not(:disabled):not([aria-disabled="true"]) { color: var(--bad); }
 .warn-text { color: var(--warn); }
 button.icon-button, button.mini { display: inline-grid; place-items: center; padding: 0; color: var(--muted); }
+button.icon-button:hover:not(:disabled), button.mini:hover:not(:disabled) { color: var(--text); }
 .icon-button { position: relative; width: 34px; height: 34px; }
-.icon-button.has-update::after { content: ""; position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); border: 1.5px solid var(--bar); pointer-events: none; }
-.mini { width: 26px; min-width: 26px; height: 26px; }
+.icon-button.has-update::after { content: ""; position: absolute; top: 7px; right: 7px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px var(--surface); pointer-events: none; }
+.icon-button.has-update-warn::after { background: var(--warn); }
+.mini { width: 24px; min-width: 24px; height: 24px; border-radius: calc(var(--radius-12) - 2px); }
 .mini svg { width: 12px; height: 12px; }
-a { color: var(--accent); }
-.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-h1, h2, p { margin: 0; }
+
+/* Keycaps */
+kbd, .kbd { display: inline-grid; place-items: center; min-width: 18px; height: 18px; padding: 0 4px; font: var(--text-kbd); line-height: 1; color: var(--muted); background: transparent; border: 1px solid var(--control-subtle); border-bottom-width: 2px; border-radius: var(--radius-6); }
+.keys { display: inline-flex; align-items: center; gap: var(--space-2); }
+.key-hint { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+
+/* Switches: a native checkbox with role="switch", drawn as a track and thumb. The visible label states the state. */
+input[type="checkbox"][role="switch"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 0 0 auto;
+  width: 30px;
+  height: 18px;
+  margin: 0 2px;
+  border: 1px solid var(--control);
+  border-radius: var(--radius-pill);
+  background: radial-gradient(circle at 8px 50%, var(--muted) 5.5px, transparent 6px) var(--raised);
+  cursor: pointer;
+  transition: background-color var(--dur-base) var(--ease-out), border-color var(--dur-base) var(--ease-out);
+}
+input[type="checkbox"][role="switch"]:checked { border-color: var(--primary); background: radial-gradient(circle at 20px 50%, var(--on-primary) 5.5px, transparent 6px) var(--primary); }
+input[type="checkbox"][role="switch"]:disabled { opacity: .5; cursor: default; }
+.check:has(input[role="switch"]:checked) { color: var(--text); }

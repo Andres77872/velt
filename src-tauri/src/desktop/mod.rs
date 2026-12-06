@@ -1,5 +1,7 @@
 #[cfg(target_os = "linux")]
 mod clipboard;
+#[cfg(target_os = "macos")]
+mod pasteboard;
 #[cfg(target_os = "linux")]
 mod portal;
 
@@ -17,6 +19,34 @@ pub struct ShortcutStatus {
     pub requested: String,
     pub effective: Option<String>,
     pub detail: Message,
+}
+
+/// What the clipboard offers, from its type list alone. `change` is a counter that moves when
+/// the clipboard changes; it is only comparable with earlier values from the same run.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct ClipboardProbe {
+    pub image: bool,
+    pub text: bool,
+    pub change: u64,
+}
+
+pub async fn clipboard_probe(app: &AppHandle) -> ClipboardProbe {
+    #[cfg(target_os = "linux")]
+    {
+        clipboard::probe(app).await
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        tauri::async_runtime::spawn_blocking(pasteboard::probe)
+            .await
+            .unwrap_or_default()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        let _ = app;
+        ClipboardProbe::default()
+    }
 }
 
 pub struct Desktop {
@@ -159,4 +189,20 @@ pub fn reveal(app: &AppHandle, token: Option<String>) {
         let _ = window.set_focus();
         let _ = window.emit("panel-revealed", ());
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr;
+    use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
+    use velt_core::config::DEFAULT_SHORTCUT;
+
+    #[test]
+    fn default_shortcut_is_ctrl_shift_space() {
+        let parsed = Shortcut::from_str(DEFAULT_SHORTCUT).unwrap();
+        assert_eq!(
+            parsed,
+            Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::Space)
+        );
+    }
 }

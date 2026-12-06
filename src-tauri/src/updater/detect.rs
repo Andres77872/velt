@@ -31,21 +31,40 @@ pub(super) fn detect_install(handle: &AppHandle, current_binary: Option<&Path>) 
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        let (capability, reason) = if endpoint_override.is_some() {
-            (UpdateCapability::NotifyOnly, None)
+        let (kind, capability, reason, allow_manual_install_cmd) = if endpoint_override.is_some() {
+            #[cfg(target_os = "macos")]
+            {
+                (
+                    InstallKind::MacOsApp,
+                    UpdateCapability::NotifyOnly,
+                    Some(Message::new("update.reason_unsigned_macos")),
+                    true,
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                (
+                    InstallKind::Development,
+                    UpdateCapability::NotifyOnly,
+                    None,
+                    false,
+                )
+            }
         } else {
             (
+                InstallKind::Development,
                 UpdateCapability::DevDisabled,
                 Some(Message::new("update.reason_dev")),
+                false,
             )
         };
         let _ = (handle, current_binary);
         DetectedInstall {
-            kind: InstallKind::Development,
+            kind,
             capability,
             reason,
             target: None,
-            allow_manual_install_cmd: false,
+            allow_manual_install_cmd,
             endpoint_override,
         }
     }
@@ -194,22 +213,61 @@ fn detect_macos_install(current_binary: Option<&Path>) -> DetectedInstall {
                 .map(|p| p.to_string_lossy().into_owned())
         })
         .unwrap_or_default();
-    if exe_str.starts_with("/Volumes/") || exe_str.contains("/AppTranslocation/") {
-        return DetectedInstall {
-            kind: InstallKind::MacOsApp,
-            capability: UpdateCapability::NotifyOnly,
-            reason: Some(Message::new("update.reason_move_to_apps")),
-            target: None,
-            allow_manual_install_cmd: false,
-            endpoint_override: None,
-        };
-    }
+    classify_macos_path(&exe_str)
+}
+
+#[cfg(any(test, all(not(debug_assertions), target_os = "macos")))]
+fn classify_macos_path(exe_str: &str) -> DetectedInstall {
+    let reason_key = if exe_str.starts_with("/Volumes/") || exe_str.contains("/AppTranslocation/") {
+        "update.reason_move_to_apps"
+    } else {
+        "update.reason_unsigned_macos"
+    };
     DetectedInstall {
         kind: InstallKind::MacOsApp,
         capability: UpdateCapability::NotifyOnly,
-        reason: Some(Message::new("update.reason_unsigned_macos")),
+        reason: Some(Message::new(reason_key)),
         target: None,
         allow_manual_install_cmd: true,
         endpoint_override: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_installs_are_always_notify_only_with_manual_command() {
+        for path in [
+            "/Applications/Velt.app/Contents/MacOS/velt",
+            "/Users/alex/Applications/Velt.app/Contents/MacOS/velt",
+            "",
+        ] {
+            let detected = classify_macos_path(path);
+            assert_eq!(detected.kind, InstallKind::MacOsApp);
+            assert_eq!(detected.capability, UpdateCapability::NotifyOnly);
+            assert_eq!(
+                detected.reason.as_ref().map(|m| m.key),
+                Some("update.reason_unsigned_macos")
+            );
+            assert!(detected.target.is_none());
+            assert!(detected.allow_manual_install_cmd);
+        }
+
+        for path in [
+            "/Volumes/Velt/Velt.app/Contents/MacOS/velt",
+            "/private/var/folders/xx/123/T/AppTranslocation/UUID/d/Velt.app/Contents/MacOS/velt",
+        ] {
+            let detected = classify_macos_path(path);
+            assert_eq!(detected.kind, InstallKind::MacOsApp);
+            assert_eq!(detected.capability, UpdateCapability::NotifyOnly);
+            assert_eq!(
+                detected.reason.as_ref().map(|m| m.key),
+                Some("update.reason_move_to_apps")
+            );
+            assert!(detected.target.is_none());
+            assert!(detected.allow_manual_install_cmd);
+        }
     }
 }

@@ -62,6 +62,9 @@ pub struct Citation {
     pub title: String,
     pub url: String,
     pub end: Option<usize>,
+    /// Short plain-text preview of the source (web content: render as text, never as HTML).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]

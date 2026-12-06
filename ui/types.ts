@@ -107,7 +107,7 @@ export type FishTtsModel = "s3-pro" | "drama-3" | "s3-pro-free";
 export type FishLatency = "balanced" | "low" | "normal";
 export type VoiceInputMode = "hands_free" | "push_to_talk";
 export type DictationMode = "toggle" | "push_to_talk" | "hybrid" | "auto_stop";
-export type DictationShortcut = "primary_shift_v" | "ctrl_space" | "alt_space" | "right_ctrl" | "f8";
+export type DictationShortcut = "primary_shift_space" | "primary_shift_v" | "ctrl_space" | "alt_space" | "right_ctrl" | "f8";
 
 export interface AudioSettings {
   tts_model: FishTtsModel;
@@ -211,6 +211,16 @@ export interface Settings {
   updates: UpdateSettings;
   audio: AudioSettings;
   fish_audio_key_state: KeyState;
+  follow_ups?: boolean;
+  appearance?: Appearance;
+}
+
+export type Appearance = "system" | "light" | "dark";
+
+export interface ClipboardProbe {
+  image: boolean;
+  text: boolean;
+  change: number;
 }
 
 export interface Skill {
@@ -234,6 +244,15 @@ export interface Citation {
   title: string;
   url: string;
   end: number | null;
+  snippet?: string | null;
+}
+
+export interface Step {
+  key: string;
+  label: Message;
+  detail?: string | null;
+  started_ms: number;
+  ended_ms?: number | null;
 }
 
 export interface Attachment {
@@ -255,6 +274,10 @@ export interface Turn {
   state: "running" | "complete" | "failed" | "stopped";
   status: Message | null;
   search_service?: string | null;
+  steps?: Step[];
+  follow_ups?: string[];
+  voice_mode?: boolean;
+  spoken_ms?: number | null;
 }
 
 export interface Session {

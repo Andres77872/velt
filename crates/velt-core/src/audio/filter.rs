@@ -162,6 +162,8 @@ impl StreamSpeechFilter {
                 if eof {
                     self.pending.clear();
                     self.in_fence = false;
+                    self.emitted_any = true;
+                    chunks.push((format!("{} ", self.code_note), true));
                 }
                 break;
             }
@@ -185,11 +187,13 @@ impl StreamSpeechFilter {
                     break;
                 }
                 let min_chars = if self.emitted_any { 48 } else { 20 };
-                if let Some(split_at) = find_flush_boundary(&self.pending, min_chars) {
+                if let Some((split_at, should_flush)) =
+                    find_flush_boundary(&self.pending, min_chars)
+                {
                     let piece: String = self.pending.drain(..split_at).collect();
                     if let Some(clean) = self.clean_chunk(&piece) {
                         self.emitted_any = true;
-                        chunks.push((clean, true));
+                        chunks.push((clean, should_flush));
                     }
                     continue;
                 }
@@ -209,7 +213,15 @@ impl StreamSpeechFilter {
     fn clean_chunk(&self, raw: &str) -> Option<String> {
         let mut s = strip_reserved_tags(raw);
         s = strip_citations(&s);
-        s = strip_inline_markdown(&s);
+        s = s
+            .lines()
+            .filter(|line| {
+                let t = line.trim();
+                !is_horizontal_rule(t) && !is_table_separator(t)
+            })
+            .map(strip_markdown_line)
+            .collect::<Vec<_>>()
+            .join(" ");
         if !self.keep_direction_tags {
             s = strip_square_brackets(&s);
         }
@@ -280,9 +292,17 @@ fn strip_inline_markdown(text: &str) -> String {
             }
         }
         let c = chars[i];
-        if matches!(c, '*' | '_' | '`' | '~') {
+        if matches!(c, '*' | '`' | '~') {
             i += 1;
             continue;
+        }
+        if c == '_' {
+            let prev_alnum = i > 0 && chars[i - 1].is_alphanumeric();
+            let next_alnum = i + 1 < chars.len() && chars[i + 1].is_alphanumeric();
+            if !(prev_alnum && next_alnum) {
+                i += 1;
+                continue;
+            }
         }
         out.push(c);
         i += 1;
@@ -315,12 +335,17 @@ fn has_partial_reserved_tag(text: &str) -> bool {
     !tail.contains("|>") && tail.len() <= 32
 }
 
-fn find_flush_boundary(text: &str, min_chars: usize) -> Option<usize> {
+/// Returns `(byte_offset, should_flush)`.
+/// Sentence/line endings emit `should_flush = true` to minimize TTFA on Fish Live WS TTS.
+/// Long-clause fallbacks (`>= 120` chars without sentence punctuation) prefer natural comma/dash
+/// pauses and emit `should_flush = false` so Fish buffers text without breaking prosody mid-phrase.
+fn find_flush_boundary(text: &str, min_chars: usize) -> Option<(usize, bool)> {
     if text.chars().count() < min_chars {
         return None;
     }
     let bytes = text.as_bytes();
     let mut seen = 0usize;
+    let mut last_clause_pause: Option<usize> = None;
     for (idx, ch) in text.char_indices() {
         seen += 1;
         if seen < min_chars {
@@ -328,20 +353,30 @@ fn find_flush_boundary(text: &str, min_chars: usize) -> Option<usize> {
         }
         let end = idx + ch.len_utf8();
         if ch == '\n' {
-            return Some(end);
+            return Some((end, true));
         }
         if matches!(ch, '.' | '!' | '?' | ';' | ':')
             && bytes.get(end).is_some_and(|b| b.is_ascii_whitespace())
         {
-            return Some(end + 1);
+            return Some((end + 1, true));
+        }
+        if seen >= 40
+            && matches!(ch, ',' | '—' | '–')
+            && bytes.get(end).is_some_and(|b| b.is_ascii_whitespace())
+        {
+            last_clause_pause = Some(end + 1);
         }
     }
-    // Fallback if a long clause has no punctuation yet
-    if seen >= 120
-        && let Some(space) = text.rfind(' ')
-        && space > 40
-    {
-        return Some(space + 1);
+    // Fallback if a long clause has no sentence punctuation yet: stream without forcing `flush`
+    if seen >= 120 {
+        if let Some(pause) = last_clause_pause {
+            return Some((pause, false));
+        }
+        if let Some(space) = text.rfind(' ')
+            && space > 40
+        {
+            return Some((space + 1, false));
+        }
     }
     None
 }
@@ -420,5 +455,37 @@ mod tests {
         assert!(out.contains("Hello there,"));
         assert!(out.contains("how are you today?"));
         assert!(out.contains("All good."));
+    }
+
+    #[test]
+    fn stream_filter_avoids_mid_clause_flush_on_long_sentence_and_handles_unclosed_fence() {
+        let es = "La fotosíntesis es el proceso por el cual las plantas convierten la luz solar en energía química, usando dióxido de carbono y agua. Durante este proceso, producen oxígeno como un subproducto.";
+        let mut f = StreamSpeechFilter::new(Language::Spanish, true);
+        let mut emitted = Vec::new();
+        for word in es.split_inclusive(' ') {
+            emitted.extend(f.push_delta(word));
+        }
+        emitted.extend(f.finish());
+        assert!(emitted.len() >= 2);
+        // Long clause fallback splits at the comma pause with flush=false (no mid-phrase prosody cut)
+        assert!(emitted[0].0.ends_with("energía química, "));
+        assert!(!emitted[0].1);
+        // Sentence ending emits flush=true
+        assert!(emitted[1].0.contains("dióxido de carbono y agua."));
+        assert!(emitted[1].1);
+
+        // Unclosed fence on EOF emits spoken code note just like prepare_read_aloud
+        let mut unclosed = StreamSpeechFilter::new(Language::English, false);
+        let mut pieces = unclosed.push_delta("Here is code:\n```rust\nlet read_aloud = 1;");
+        pieces.extend(unclosed.finish());
+        let text: String = pieces.into_iter().map(|(s, _)| s).collect();
+        assert!(text.contains("Code block in chat."));
+        assert!(!text.contains("let read_aloud"));
+
+        // Inline underscores inside identifiers survive while emphasis markers strip cleanly
+        assert_eq!(
+            prepare_read_aloud("Use **fast** _mode_ on `read_aloud`.", Language::English, false),
+            "Use fast mode on read_aloud."
+        );
     }
 }

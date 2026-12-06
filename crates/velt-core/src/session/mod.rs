@@ -1,3 +1,4 @@
+mod follow_ups;
 mod plan;
 mod probe;
 mod runner;
@@ -6,7 +7,7 @@ mod tests;
 mod tools;
 mod types;
 
-pub use types::{Ask, Event, Snapshot, Turn, TurnLifecycle};
+pub use types::{Ask, Event, Snapshot, Step, Turn, TurnLifecycle};
 
 use crate::{
     Error, Result,
@@ -132,6 +133,7 @@ impl Assistant {
                 if let Some(turn) = state.turns.last_mut() {
                     turn.state = "stopped";
                     turn.status = Some(Message::new("turn.stopped"));
+                    turn.close_steps();
                 }
                 state.sequence += 1;
             }

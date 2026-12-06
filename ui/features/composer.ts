@@ -1,13 +1,15 @@
 import { ipc } from "../ipc/commands";
 import {
-  confirmAction, dictationModeIcon, dictationModeLabel, displayShortcut, escape, icon, primaryShortcut, required,
+  confirmAction, dictationModeIcon, dictationModeLabel, displayShortcut, escape, icon, isMac, keycaps,
+  primaryShortcut, required,
 } from "../lib/dom";
 import { localizeMarkup, messageText, setLanguage, t } from "../lib/i18n";
 import { announce, resetAnnouncement, setStatus, task } from "../shell/status";
+import { applyAppearance } from "../shell/theme";
 import { renderUpdateChrome } from "../shell/updates";
-import { appState, currentProfile, dictationHintText, isInlinePttActive } from "../state/store";
+import { appState, clipboardOffer, currentProfile, dictationHintText, isInlinePttActive } from "../state/store";
 import { searchRoute } from "../types";
-import type { Session, Settings, Skill } from "../types";
+import type { Profile, Session, Settings, Skill } from "../types";
 import type { AppContext } from "./context";
 
 export function createComposer(ctx: AppContext) {
@@ -27,10 +29,56 @@ export function createComposer(ctx: AppContext) {
   }
 
   function renderShortcut() {
+    // The footer shows key hints; the global shortcut appears only when it couldn't be registered.
     const display = required("#shortcut");
     display.textContent = appState.shortcut.effective ? displayShortcut(appState.shortcut.effective) : t("app.open_launcher");
     display.classList.toggle("shortcut-bound", Boolean(appState.shortcut.effective));
     display.title = messageText(appState.shortcut.detail);
+    display.hidden = Boolean(appState.shortcut.effective);
+  }
+
+  function renderSearchToggle(profile: Profile | undefined, hasImage: boolean) {
+    const toggle = required<HTMLButtonElement>("#search-toggle");
+    toggle.hidden = !profile;
+    if (!profile) return;
+    const route = searchRoute(profile, hasImage, appState.settings.search_key_states);
+    const on = profile.tools.web_search;
+    const usable = route.state === "hosted" || route.state === "ready";
+    toggle.setAttribute("aria-pressed", String(on));
+    toggle.classList.toggle("unavailable", on && !usable);
+    toggle.disabled = Boolean(appState.session.active_id) || appState.pending;
+    toggle.title = !on || route.state === "off"
+      ? t("search.toggle_off")
+      : route.state === "key"
+        ? t("tools.key_needed", { provider: route.name })
+        : route.state === "functions"
+          ? t("tools.route_require_functions", { provider: route.name })
+          : t("search.toggle_on", { provider: route.name });
+  }
+
+  /** Toggles the current connection's web search for the next question (the Tools setting). */
+  async function toggleSearch() {
+    const profile = currentProfile();
+    if (!profile || appState.session.active_id) return;
+    const updated = await ipc.saveProfile({
+      profile: { ...profile, tools: { ...profile.tools, web_search: !profile.tools.web_search } },
+      key: null,
+      sessionOnly: false,
+      clearKey: false,
+    });
+    setSettings(updated);
+  }
+
+  function renderSuggestions() {
+    const skill = appState.recentSkill
+      ? appState.skills.find((entry) => entry.name === appState.recentSkill && entry.enabled)
+      : undefined;
+    const button = required<HTMLButtonElement>("#suggest-skill");
+    button.hidden = !skill;
+    if (skill) {
+      button.dataset.id = skill.name;
+      required("#suggest-skill-name").textContent = skill.name;
+    }
   }
 
   function updateNewChatButton() {
@@ -76,7 +124,7 @@ export function createComposer(ctx: AppContext) {
     sendButton.setAttribute("aria-label", t(profile ? "app.send" : "app.connect"));
     required<HTMLButtonElement>("#attach-button").disabled = pending || importingImage;
     required<HTMLButtonElement>("#skill-button").disabled = pending;
-    ctx.dom.question.placeholder = t(session.turns.length ? "app.follow_up" : "app.ask");
+    ctx.dom.question.placeholder = t(session.turns.length ? "app.follow_up_hint" : appState.launcher ? "app.launcher_placeholder" : "app.ask");
     updateSend();
     updateNewChatButton();
 
@@ -106,24 +154,22 @@ export function createComposer(ctx: AppContext) {
         <span>${escape(file.name)}</span>
         <button class="mini" type="button" data-action="remove-attachment" data-id="${escape(file.id)}" aria-label="${escape(t("app.attachment_remove", { name: file.name }))}">${icon("x")}</button>
       </div>`).join("");
+    const offer = clipboardOffer() && !active && voice.mode !== "call";
     const markup = chips + (chosenSkill ? `<div class="attachment skill-chip">${icon("book-open")}
       <span>${escape(chosenSkill.name)}${referenceNames.length ? ` · ${t(referenceNames.length === 1 ? "app.ref_count_one" : "app.ref_count_many", { count: referenceNames.length })}` : ""}</span>
-      <button class="mini" type="button" data-action="clear-skill" aria-label="${escape(t("app.skill_remove"))}">${icon("x")}</button></div>` : "");
+      <button class="mini" type="button" data-action="clear-skill" aria-label="${escape(t("app.skill_remove"))}">${icon("x")}</button></div>` : "")
+      + (offer ? `<button type="button" class="attachment clipboard-offer" data-action="paste-image">${icon("clipboard-paste")}<span>${escape(t("app.clipboard_offer"))}</span>${keycaps([isMac() ? "Cmd" : "Ctrl", "V"])}</button>` : "");
     if (markup !== attachmentMarkup) {
       files.innerHTML = markup;
       dockFiles.innerHTML = markup;
       attachmentMarkup = markup;
     }
     const hasAttachments = Boolean(session.attachments.length || chosenSkill);
-    files.hidden = !hasAttachments;
-    dockFiles.hidden = !hasAttachments;
+    files.hidden = !hasAttachments && !offer;
+    dockFiles.hidden = !hasAttachments && !offer;
 
-    const route = profile && searchRoute(profile, hasImage, settings.search_key_states);
-    const available = route?.state === "hosted" || route?.state === "ready";
-    const searchStatus = required("#search-availability");
-    searchStatus.hidden = !available;
-    searchStatus.title = available ? t("app.search_available_help", { provider: route.name }) : "";
-    required("#search-availability-label").textContent = available ? t("app.search_available", { provider: route.name }) : "";
+    renderSearchToggle(profile, hasImage);
+    renderSuggestions();
     required("#profile-picker").hidden = !settings.profiles.length;
 
     const modelSelect = required<HTMLSelectElement>("#profile");
@@ -175,6 +221,7 @@ export function createComposer(ctx: AppContext) {
   function setSettings(value: Settings) {
     const changedLanguage = appState.settings.language !== value.language;
     appState.settings = value;
+    applyAppearance(value.appearance);
     if (changedLanguage) {
       setLanguage(appState.settings.language);
       localizeMarkup(ctx.dom.root);
@@ -201,6 +248,7 @@ export function createComposer(ctx: AppContext) {
     } else {
       announce(last?.status ? messageText(last.status) : "");
     }
+    if (appState.launcher && appState.session.turns.length) void ctx.exitLauncher();
     ctx.renderFeed();
     renderComposer();
   }
@@ -216,6 +264,8 @@ export function createComposer(ctx: AppContext) {
       ctx.showSettings("connections");
       return;
     }
+    // The launcher grows into the panel in one native resize before the question is sent.
+    await ctx.exitLauncher();
     const sentQuestion = ctx.dom.question.value;
     const sentSkill = appState.chosenSkill;
     appState.pending = true;
@@ -290,6 +340,7 @@ export function createComposer(ctx: AppContext) {
     setSession,
     submit,
     newChat,
+    toggleSearch,
     bind,
   };
 }

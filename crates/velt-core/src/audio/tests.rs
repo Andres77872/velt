@@ -44,6 +44,30 @@ fn legacy_audio_settings_json_deserializes_with_dictation_defaults() {
 }
 
 #[test]
+fn dictation_shortcut_defaults_to_shift_v_and_keeps_saved_shift_space() {
+    // Ctrl+Shift+Space is the default global shortcut, so dictation must not default to it.
+    assert_eq!(
+        AudioSettings::default().dictation_shortcut,
+        DictationShortcut::PrimaryShiftV
+    );
+    assert_eq!(
+        serde_json::to_value(DictationShortcut::PrimaryShiftV).unwrap(),
+        "primary_shift_v"
+    );
+    let saved: AudioSettings =
+        serde_json::from_value(serde_json::json!({"dictation_shortcut": "primary_shift_space"}))
+            .unwrap();
+    assert_eq!(
+        saved.dictation_shortcut,
+        DictationShortcut::PrimaryShiftSpace
+    );
+    assert_eq!(
+        serde_json::to_value(&saved).unwrap()["dictation_shortcut"],
+        "primary_shift_space"
+    );
+}
+
+#[test]
 fn dictation_modes_and_shortcuts_round_trip_json() {
     for mode in [
         DictationMode::Toggle,
@@ -52,6 +76,7 @@ fn dictation_modes_and_shortcuts_round_trip_json() {
         DictationMode::AutoStop,
     ] {
         for shortcut in [
+            DictationShortcut::PrimaryShiftSpace,
             DictationShortcut::PrimaryShiftV,
             DictationShortcut::CtrlSpace,
             DictationShortcut::AltSpace,

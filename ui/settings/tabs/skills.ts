@@ -104,7 +104,7 @@ export class SkillsTab {
       const refSuffix = skill.references.length
         ? ` · ${t(skill.references.length === 1 ? "app.ref_count_one" : "app.ref_count_many", { count: skill.references.length })}`
         : "";
-      return `<section class="skill-entry">
+      return `<section class="skill-entry${skill.enabled ? "" : " is-off"}">
         <div class="row spread"><strong>${escape(skill.name)}</strong><span class="muted">${escape(t(skill.enabled ? "skill.enabled" : "skill.disabled"))}${escape(refSuffix)}</span></div>
         <p>${escape(skill.description)}</p>
         <div class="row wrap">

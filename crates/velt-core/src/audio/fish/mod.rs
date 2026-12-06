@@ -151,12 +151,18 @@ pub fn decode_pcm16_bytes(bytes: &[u8], carry: &mut Option<u8>, out: &mut Vec<i1
     }
 }
 
+pub fn is_voice_not_found_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("reference not found") || lower.contains("reference_id doesn't exist")
+}
+
 pub(super) fn map_ws_error(err: tokio_tungstenite::tungstenite::Error) -> Error {
     match err {
         tokio_tungstenite::tungstenite::Error::Http(resp) => {
             let code = resp.status().as_u16();
             let key = match code {
                 401 | 403 => "error.http_auth",
+                402 => "error.http_credits",
                 404 => "error.http_not_found",
                 429 => "error.http_rate",
                 400 | 422 => "error.http_parameters",

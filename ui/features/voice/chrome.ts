@@ -227,14 +227,14 @@ export function createVoiceChrome(ctx: AppContext) {
       return;
     }
     if (ev.kind === "live_caption") {
-      const caption = required("#voice-caption");
-      if (appState.voice.mode !== "call") {
-        caption.hidden = true;
-        return;
-      }
-      caption.textContent = ev.text;
-      caption.classList.toggle("final", ev.is_final);
-      caption.hidden = !ev.text.trim();
+      // Calls keep the transcript as real turns ("Spoken" question bubbles); the words still being
+      // recognised show in the dock's hint line instead of a separate caption row.
+      required("#voice-caption").hidden = true;
+      if (appState.voice.mode !== "call") return;
+      const hint = required("#voice-dock-hint");
+      const text = ev.text.trim();
+      if (text && !ev.is_final) hint.textContent = `“${text}”`;
+      else renderVoiceChrome();
       return;
     }
     if (ev.kind === "dictation_complete") {

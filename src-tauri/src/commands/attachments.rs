@@ -117,6 +117,13 @@ pub(crate) async fn clipboard_text(handle: AppHandle, app: State<'_, Managed>) -
     .await
 }
 
+/// Reports which kinds of content the clipboard offers, from its type list only: it never
+/// reads the clipboard's contents. `change` moves whenever the clipboard changes owner.
+#[tauri::command]
+pub(crate) async fn clipboard_probe(handle: AppHandle) -> crate::desktop::ClipboardProbe {
+    crate::desktop::clipboard_probe(&handle).await
+}
+
 #[tauri::command]
 pub(crate) fn remove_attachment(app: State<'_, Managed>, id: String) -> Snapshot {
     app.remove_attachment(&id)

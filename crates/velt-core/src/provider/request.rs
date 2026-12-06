@@ -1,6 +1,13 @@
 use super::types::{RULES, Tool, ToolChoice};
-use crate::config::{Dialect, Profile, Provider};
+use crate::{
+    config::{Dialect, Profile, Provider},
+    util::prefix,
+};
 use serde_json::{Value, json};
+
+const FOLLOW_UP_RULES: &str = "Suggest what the user might ask next. Reply with exactly three short follow-up questions, one per line, as plain text with no numbering, bullets, quotes, Markdown or other text. Write them in the same language as the user's question.";
+const FOLLOW_UP_QUESTION_BYTES: usize = 4 * 1024;
+const FOLLOW_UP_ANSWER_BYTES: usize = 6 * 1024;
 
 pub fn instructions(voice_mode: bool, expressive_cues: bool) -> String {
     if !voice_mode {
@@ -31,7 +38,47 @@ pub fn body_with_voice(
     voice_mode: bool,
     expressive_cues: bool,
 ) -> Value {
-    let rules = instructions(voice_mode, expressive_cues);
+    build(
+        profile,
+        messages,
+        tools,
+        choice,
+        &instructions(voice_mode, expressive_cues),
+    )
+}
+
+/// One short, tool-free request for three follow-up questions about a finished answer.
+pub(crate) fn follow_up_body(profile: &Profile, question: &str, answer: &str) -> Value {
+    let text = format!(
+        "Question:\n{}\n\nAnswer:\n{}\n\nWrite exactly three short follow-up questions the user might ask next, one per line, with no numbering, in the same language as the question.",
+        prefix(question, FOLLOW_UP_QUESTION_BYTES),
+        prefix(answer, FOLLOW_UP_ANSWER_BYTES),
+    );
+    let mut body = build(
+        profile,
+        &[user_text(profile.dialect, &text)],
+        &[],
+        ToolChoice::None,
+        FOLLOW_UP_RULES,
+    );
+    // Tighten the output caps the dialects already send. Reasoning tokens count toward
+    // `max_output_tokens`, so that cap keeps more room.
+    if body.get("max_tokens").is_some() {
+        body["max_tokens"] = json!(512);
+    }
+    if body.get("max_output_tokens").is_some() {
+        body["max_output_tokens"] = json!(2048);
+    }
+    body
+}
+
+fn build(
+    profile: &Profile,
+    messages: &[Value],
+    tools: &[Tool],
+    choice: ToolChoice,
+    rules: &str,
+) -> Value {
     let mut body = json!({"model":profile.model,"stream":profile.stream});
     match profile.dialect {
         Dialect::Responses => {
@@ -107,6 +154,15 @@ pub fn body_with_voice(
         }
     }
     body
+}
+
+fn user_text(dialect: Dialect, text: &str) -> Value {
+    let content = match dialect {
+        Dialect::Messages => json!([{"type":"text","text":text}]),
+        Dialect::Responses => json!([{"type":"input_text","text":text}]),
+        Dialect::ChatCompletions => json!(text),
+    };
+    json!({"role":"user","content":content})
 }
 
 pub fn assistant_text(dialect: Dialect, text: &str) -> Value {

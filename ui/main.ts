@@ -11,13 +11,18 @@ import { createDictation } from "./features/voice/dictation";
 import { createReadAloud } from "./features/voice/read_aloud";
 import { ipc } from "./ipc/commands";
 import { subscribeDesktopEvents } from "./ipc/events";
-import { errorText, required } from "./lib/dom";
+import { errorText, required, setBeforeModal } from "./lib/dom";
 import { localizeMarkup, setLanguage, t } from "./lib/i18n";
 import { SettingsPanel } from "./settings/panel";
 import type { SettingsTab } from "./settings/panel";
+import { observeDock } from "./shell/dock";
+import { createLauncher } from "./shell/launcher";
 import { setStatus, task } from "./shell/status";
 import { mountAppShell } from "./shell/template";
-import { confirmRestartForUpdate, renderUpdateChrome } from "./shell/updates";
+import { applyAppearance } from "./shell/theme";
+import {
+  confirmRestartForUpdate, isMacOsManualUpdate, renderUpdateChrome, showMacOsUpgradeMessage,
+} from "./shell/updates";
 import { appState, currentProfile } from "./state/store";
 import type { UpdateSnapshot } from "./types";
 import "./style.css";
@@ -30,9 +35,27 @@ const ctx: AppContext = {
 
   showSettings(tab?: SettingsTab, profileId?: string) {
     popovers.showPopup(null);
-    panel?.show(tab, profileId);
+    void launcher.exit().then(() => panel?.show(tab, profileId));
   },
-  showUpdates: () => panel?.showUpdates(),
+  showUpdates() {
+    popovers.showPopup(null);
+    if (isMacOsManualUpdate()) {
+      void ctx.showUpdateGuide();
+      return;
+    }
+    void launcher.exit().then(() => panel?.showUpdates());
+  },
+  async showUpdateGuide() {
+    popovers.showPopup(null);
+    const shown = await showMacOsUpgradeMessage(
+      (value) => composer.setSettings(value),
+      (msg) => setStatus(msg),
+    );
+    if (!shown) {
+      await launcher.exit();
+      panel?.showUpdates();
+    }
+  },
   isRecordingShortcut: () => panel?.isRecordingShortcut() ?? false,
   requestCloseSettings: async () => { await panel?.requestClose(); },
   syncSettingsShortcut: () => panel?.syncShortcut(),
@@ -72,6 +95,16 @@ const ctx: AppContext = {
   selectDictationModeQuick: (mode) => popovers.selectDictationModeQuick(mode),
   useSkill: (skill) => popovers.useSkill(skill),
   handlePopupKeydown: (event) => popovers.handlePopupKeydown(event),
+  handleCommandKeydown: (event) => popovers.handleCommandKeydown(event),
+  attachFrom: (action) => popovers.attachFrom(action),
+
+  exitLauncher: () => launcher.exit(),
+  async hidePanel() {
+    await ipc.hidePanel();
+    // Hidden with an empty session: shrink to the launcher now so the next reveal shows it without a resize.
+    if (launcher.eligible()) await launcher.enter();
+  },
+  toggleSearch: () => composer.toggleSearch(),
 
   openAttachmentPreview: (id) => attachments.openAttachmentPreview(id),
   importPastedImage: (file, quietIfEmpty) => attachments.importPastedImage(file, quietIfEmpty),
@@ -97,7 +130,10 @@ const ctx: AppContext = {
   handleDictationPointerCancel: (id) => dictation.handlePointerCancel(id),
   handleDictationBlur: () => dictation.handleBlur(),
 
-  startVoiceCallFlow: () => voiceCall.startVoiceCallFlow(),
+  async startVoiceCallFlow() {
+    await launcher.exit();
+    await voiceCall.startVoiceCallFlow();
+  },
   stopVoiceCallFlow: () => voiceCall.stopVoiceCallFlow(),
   toggleVoiceMute: () => voiceCall.toggleVoiceMute(),
   setCallInputMode: (mode) => voiceCall.setCallInputMode(mode),
@@ -122,6 +158,29 @@ const voiceCall = createVoiceCall(ctx);
 const readAloud = createReadAloud(ctx);
 const composer = createComposer(ctx);
 const shortcuts = createShortcuts(ctx, () => popovers.closeWithFocus());
+const launcher = createLauncher(ctx);
+
+setBeforeModal(() => launcher.exit());
+observeDock(dom.panelRoot, required(".composer-wrap"), (height) => {
+  launcher.onDockHeight(height);
+  feed.onDockResize();
+});
+
+let probeTimer = 0;
+/** Clipboard type check (never its contents) on reveal and focus, for the offer chip and the @ menu. */
+function probeClipboardSoon() {
+  if (!isTauri()) return;
+  window.clearTimeout(probeTimer);
+  probeTimer = window.setTimeout(() => {
+    void ipc.clipboardProbe().then((probe) => {
+      const before = appState.clipboard;
+      if (before.image === probe.image && before.text === probe.text && before.change === probe.change) return;
+      appState.clipboard = { ...before, ...probe };
+      composer.renderComposer();
+    }).catch(() => {});
+  }, 150);
+}
+window.addEventListener("focus", probeClipboardSoon);
 
 feed.bind();
 popovers.bind();
@@ -147,8 +206,7 @@ async function initialize() {
     onVoiceEvent: (payload) => voiceChrome.applyVoiceEvent(payload),
     onUpdateState: (payload) => ctx.applyUpdateState(payload),
     onOpenSettingsUpdates: () => {
-      popovers.showPopup(null);
-      panel?.showUpdates();
+      ctx.showUpdates();
     },
     onRequestUpdateRestart: () => {
       if (appState.updateSnapshot.state.status === "ready_to_restart") {
@@ -162,8 +220,12 @@ async function initialize() {
       panel?.syncShortcut();
     },
     onPanelRevealed: () => {
-      if (!dom.settingsDialog.open) dom.question.focus();
-      void ipc.getSession().then((value) => composer.setSession(value)).catch(() => {});
+      if (!document.querySelector("dialog[open]")) dom.question.focus();
+      probeClipboardSoon();
+      void ipc.getSession().then((value) => {
+        composer.setSession(value);
+        if (launcher.eligible()) void launcher.enter();
+      }).catch(() => {});
     },
     onDragHover: (active) => attachments.setDropActive(active),
     onDragDrop: (paths) => {
@@ -177,6 +239,7 @@ async function initialize() {
   const data = await ipc.bootstrap();
   appState.session = data.session.sequence >= appState.session.sequence ? data.session : appState.session;
   appState.settings = data.settings;
+  applyAppearance(appState.settings.appearance);
   setLanguage(appState.settings.language);
   localizeMarkup(dom.root);
   composer.updateDynamicHints();
@@ -191,6 +254,9 @@ async function initialize() {
     onSkill: (skill) => popovers.useSkill(skill),
     onUpdateState: (snapshot) => ctx.applyUpdateState(snapshot),
     onRequestRestart: (version) => ctx.confirmRestartForUpdate(version),
+    onShowUpdateGuide: async (onStatus) => {
+      await showMacOsUpgradeMessage((value) => composer.setSettings(value), onStatus);
+    },
   });
 
   renderUpdateChrome();
@@ -200,6 +266,7 @@ async function initialize() {
   feed.renderFeed();
   composer.renderComposer();
   composer.sizeQuestion();
+  probeClipboardSoon();
   if (!currentProfile() && !appState.session.turns.length && !appState.session.draft.trim() && !appState.session.attachments.length) {
     required("#setup button.primary").focus();
   } else {

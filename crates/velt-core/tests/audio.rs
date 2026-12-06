@@ -136,12 +136,14 @@ fn assistant_lifecycle_and_turn_answer_lookup() {
 
 /// Live end-to-end evaluation against Fish Audio (`s3-pro`, `drama-3`, `s3-pro-free`,
 /// `transcribe-2-pro`, `transcribe-stream-2`, and `GET /model`).
+/// Reads `FISH_AUDIO_KEY` (or legacy `FISH_API_KEY`) from env or workspace `.env.test`.
 /// Run explicitly with:
-/// `FISH_API_KEY=... cargo test --test audio live_fish_audio_evaluation -- --ignored --nocapture`
+/// `cargo test --locked -p velt-core --test audio live_fish_audio_evaluation -- --ignored --nocapture`
 #[tokio::test]
-#[ignore = "requires live FISH_API_KEY env var"]
+#[ignore = "requires live FISH_AUDIO_KEY (or FISH_API_KEY) env var or .env.test"]
 async fn live_fish_audio_evaluation() {
-    let key = std::env::var("FISH_API_KEY").expect("FISH_API_KEY must be set");
+    let key = common::live_test_key(&["FISH_AUDIO_KEY", "FISH_API_KEY"])
+        .expect("FISH_AUDIO_KEY or FISH_API_KEY must be set in env or .env.test");
     let client = audio_http_client().unwrap();
 
     // 1. Key check (valid passes, bogus fails 401) + Voice catalog (GET /model)
@@ -199,14 +201,36 @@ async fn live_fish_audio_evaluation() {
         );
     }
 
-    // 3. Live WS TTS (wss://api.fish.audio/v1/tts/live) for BOTH s3-pro (ES) & drama-3 (EN w/ expressive cue)
+    // 2b. Invalid voice_id on REST TTS must map cleanly to error.voice_not_found
+    let bad_voice_settings = AudioSettings {
+        voice_id: "nonexistent_voice_id_12345".into(),
+        ..AudioSettings::default()
+    };
+    let bad_voice_err = fish::tts_rest_stream(
+        &client,
+        &key,
+        &bad_voice_settings,
+        "Hello",
+        &cancel,
+        |_| true,
+    )
+    .await
+    .expect_err("invalid voice_id must fail");
+    assert_eq!(bad_voice_err.0.key, "error.voice_not_found");
+
+    // 3. Live WS TTS (wss://api.fish.audio/v1/tts/live) for s3-pro (ES), drama-3 (EN w/ cue), and s3-pro-free
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message as WsMsg;
     let mut captured_es_24k: Vec<i16> = Vec::new();
     let mut captured_en_24k: Vec<i16> = Vec::new();
-    for model in [FishTtsModel::S3Pro, FishTtsModel::Drama3] {
+    for model in [
+        FishTtsModel::S3Pro,
+        FishTtsModel::Drama3,
+        FishTtsModel::S3ProFree,
+    ] {
         let settings = AudioSettings {
             tts_model: model,
+            tts_latency: FishLatency::Low, // verifies s3-pro-free clamps safely on WS too
             ..AudioSettings::default()
         };
         let t_conn = std::time::Instant::now();
@@ -214,10 +238,12 @@ async fn live_fish_audio_evaluation() {
             .await
             .unwrap_or_else(|e| panic!("WS TTS connect [{model:?}] failed: {e}"));
         let conn_ms = t_conn.elapsed().as_millis();
-        let text = if model == FishTtsModel::S3Pro {
-            "Hola desde Velt, ¿cómo puedo ayudarte hoy? "
-        } else {
-            "[warmly] Hello from Drama three! Voice mode is ready for your questions. "
+        let text = match model {
+            FishTtsModel::S3Pro => "Hola desde Velt, ¿cómo puedo ayudarte hoy? ",
+            FishTtsModel::Drama3 => {
+                "[warmly] Hello from Drama three! Voice mode is ready for your questions. "
+            }
+            FishTtsModel::S3ProFree => "Free tier live streaming works cleanly. ",
         };
         let t_send = std::time::Instant::now();
         ws.send(WsMsg::Binary(fish::encode_tts_text(text).unwrap().into()))
@@ -262,7 +288,7 @@ async fn live_fish_audio_evaluation() {
         );
         if model == FishTtsModel::S3Pro {
             captured_es_24k = pcm;
-        } else {
+        } else if model == FishTtsModel::Drama3 {
             captured_en_24k = pcm;
         }
     }
@@ -302,6 +328,19 @@ async fn live_fish_audio_evaluation() {
             "unexpected {label} batch transcript: {transcript}"
         );
     }
+
+    // 4b. Near-silence WAV must return empty text (not "[noise]") thanks to tag_audio_events=false
+    let quiet_pcm: Vec<i16> = (0..CAPTURE_SAMPLE_RATE as usize)
+        .map(|i| if i % 2 == 0 { 1 } else { -1 })
+        .collect();
+    let quiet_wav = wav::encode_pcm16_wav(&quiet_pcm, CAPTURE_SAMPLE_RATE).unwrap();
+    let quiet_text = fish::transcribe_wav(&client, &key, quiet_wav, None)
+        .await
+        .expect("transcribe_wav quiet failed");
+    assert!(
+        quiet_text.trim().is_empty(),
+        "expected empty transcript for near-silence, got: {quiet_text:?}"
+    );
 
     // 5. Realtime ASR WS (wss://api.fish.audio/v1/asr/realtime, transcribe-stream-2) — auto EOT (ES) + manual PTT finalize (EN)
     for (label, manual_ptt, pcm_16k) in [

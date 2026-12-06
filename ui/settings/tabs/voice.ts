@@ -2,7 +2,8 @@ import { Channel } from "@tauri-apps/api/core";
 import { ipc } from "../../ipc/commands";
 import { AudioVisualizer } from "../../lib/audio_viz";
 import {
-  confirmAction, dictationModeIcon, displayDictationShortcut, errorText, escape, icon, required,
+  confirmAction, dictationModeIcon, dictationShortcutConflict, displayDictationShortcut, displayShortcut,
+  errorText, escape, icon, required,
 } from "../../lib/dom";
 import { messageText, t } from "../../lib/i18n";
 import type { Message, TextKey } from "../../lib/i18n";
@@ -26,11 +27,14 @@ export class VoiceTab {
   private voiceCatalogHasMore = false;
   private voiceCatalogItems: FishVoiceSummary[] = [];
   private voiceCatalogRequest = 0;
+  private voiceCatalogDebounce = 0;
 
   constructor(private ctx: SettingsContext) {}
 
   onDialogClose() {
     this.stopMicTest();
+    window.clearTimeout(this.voiceCatalogDebounce);
+    this.voiceCatalogDebounce = 0;
     this.voiceCatalogOpen = false;
     this.voiceCatalogRequest += 1;
   }
@@ -135,8 +139,9 @@ export class VoiceTab {
 
           <div class="field-pair">
             <label>${escape(t("voice.dictation_shortcut"))}
-              <select name="dictation_shortcut">
+              <select name="dictation_shortcut" id="voice-dictation-shortcut">
                 <option value="primary_shift_v"${a.dictation_shortcut === "primary_shift_v" ? " selected" : ""}>${escape(t("voice.shortcut_primary_shift_v", { combo: displayDictationShortcut("primary_shift_v") }))}</option>
+                <option value="primary_shift_space"${a.dictation_shortcut === "primary_shift_space" ? " selected" : ""}>${escape(t("voice.shortcut_primary_shift_space", { combo: displayDictationShortcut("primary_shift_space") }))}</option>
                 <option value="ctrl_space"${a.dictation_shortcut === "ctrl_space" ? " selected" : ""}>${escape(t("voice.shortcut_ctrl_space"))}</option>
                 <option value="right_ctrl"${a.dictation_shortcut === "right_ctrl" ? " selected" : ""}>${escape(t("voice.shortcut_right_ctrl"))}</option>
                 <option value="alt_space"${a.dictation_shortcut === "alt_space" ? " selected" : ""}>${escape(t("voice.shortcut_alt_space", { combo: displayDictationShortcut("alt_space") }))}</option>
@@ -151,6 +156,7 @@ export class VoiceTab {
               </select>
             </label>
           </div>
+          <p id="dictation-shortcut-conflict" class="warn-text" role="status" hidden></p>
           <p class="muted">${escape(t("voice.dictation_shortcut_help"))}</p>
 
           <label data-auto-stop-only>${escape(t("voice.dictation_silence"))}
@@ -158,8 +164,8 @@ export class VoiceTab {
           </label>
 
           <div class="stack compact">
-            <label class="check"><input type="checkbox" name="auto_send_dictation"${checked(a.auto_send_dictation)}> ${escape(t("voice.auto_send"))}</label>
-            <label class="check"><input type="checkbox" name="dictation_sounds"${checked(a.dictation_sounds)}> ${escape(t("voice.dictation_sounds"))}</label>
+            <label class="check"><input type="checkbox" role="switch" name="auto_send_dictation"${checked(a.auto_send_dictation)}> ${escape(t("voice.auto_send"))}</label>
+            <label class="check"><input type="checkbox" role="switch" name="dictation_sounds"${checked(a.dictation_sounds)}> ${escape(t("voice.dictation_sounds"))}</label>
           </div>
 
           <h2 class="general-section">${escape(t("voice.behavior_section"))}</h2>
@@ -183,10 +189,10 @@ export class VoiceTab {
             </div>
           </fieldset>
           <div class="stack compact">
-            <label class="check"><input type="checkbox" name="echo_cancellation"${checked(a.echo_cancellation)}> ${escape(t("voice.echo_cancel"))}</label>
-            <label class="check"><input type="checkbox" name="barge_in"${checked(a.barge_in)}> ${escape(t("voice.barge_in"))}</label>
-            <label class="check"><input type="checkbox" name="expressive_cues"${checked(a.expressive_cues)}> ${escape(t("voice.expressive_cues"))}</label>
-            <label class="check"><input type="checkbox" name="stop_mic_on_hide"${checked(a.stop_mic_on_hide)}> ${escape(t("voice.stop_on_hide"))}</label>
+            <label class="check"><input type="checkbox" role="switch" name="echo_cancellation"${checked(a.echo_cancellation)}> ${escape(t("voice.echo_cancel"))}</label>
+            <label class="check"><input type="checkbox" role="switch" name="barge_in"${checked(a.barge_in)}> ${escape(t("voice.barge_in"))}</label>
+            <label class="check"><input type="checkbox" role="switch" name="expressive_cues"${checked(a.expressive_cues)}> ${escape(t("voice.expressive_cues"))}</label>
+            <label class="check"><input type="checkbox" role="switch" name="stop_mic_on_hide"${checked(a.stop_mic_on_hide)}> ${escape(t("voice.stop_on_hide"))}</label>
           </div>
 
           <h2 class="general-section">${escape(t("voice.output_section"))}</h2>
@@ -274,8 +280,22 @@ export class VoiceTab {
       </div>`;
 
     this.syncVoiceModelFields();
+    this.syncShortcutConflict();
     if (this.voiceCatalogOpen) this.renderVoiceCatalogItems();
     void this.refreshAudioDevices();
+  }
+
+  /** Warns when the chosen dictation shortcut is also the global shortcut, which takes the key first. */
+  syncShortcutConflict() {
+    const select = this.ctx.content.querySelector<HTMLSelectElement>("#voice-dictation-shortcut");
+    const warning = this.ctx.content.querySelector<HTMLElement>("#dictation-shortcut-conflict");
+    if (!select || !warning) return;
+    const conflict = dictationShortcutConflict(select.value as DictationShortcut, appState.shortcut);
+    const text = conflict ? t("voice.dictation_shortcut_conflict", { shortcut: displayShortcut(conflict) }) : "";
+    if (warning.textContent !== text) warning.textContent = text;
+    warning.hidden = !conflict;
+    if (conflict) select.setAttribute("aria-describedby", warning.id);
+    else select.removeAttribute("aria-describedby");
   }
 
   private audioDeviceOptions(kind: "input" | "output", selected: string): string {
@@ -395,6 +415,7 @@ export class VoiceTab {
   onChange(target: EventTarget | null) {
     if (target instanceof HTMLInputElement && target.name === "dictation_mode") this.syncVoiceModelFields();
     if (target instanceof HTMLSelectElement && target.name === "tts_model") this.syncVoiceModelFields();
+    if (target instanceof HTMLSelectElement && target.name === "dictation_shortcut") this.syncShortcutConflict();
   }
 
   onInput(input: HTMLInputElement | HTMLTextAreaElement) {
@@ -419,7 +440,11 @@ export class VoiceTab {
     }
     if (input.id === "voice-catalog-filter") {
       this.voiceCatalogQuery = input.value;
-      void this.loadVoiceCatalog(1, false);
+      window.clearTimeout(this.voiceCatalogDebounce);
+      this.voiceCatalogDebounce = window.setTimeout(() => {
+        this.voiceCatalogDebounce = 0;
+        void this.loadVoiceCatalog(1, false);
+      }, 250);
     }
   }
 
@@ -446,6 +471,8 @@ export class VoiceTab {
       return true;
     }
     if (action === "browse-voices") {
+      window.clearTimeout(this.voiceCatalogDebounce);
+      this.voiceCatalogDebounce = 0;
       this.voiceCatalogOpen = !this.voiceCatalogOpen;
       button.setAttribute("aria-expanded", String(this.voiceCatalogOpen));
       const box = this.ctx.content.querySelector<HTMLElement>("#voice-catalog");
@@ -457,6 +484,8 @@ export class VoiceTab {
       return true;
     }
     if (action === "voice-scope" && (id === "licensed" || id === "community" || id === "mine")) {
+      window.clearTimeout(this.voiceCatalogDebounce);
+      this.voiceCatalogDebounce = 0;
       this.voiceCatalogScope = id;
       for (const b of this.ctx.content.querySelectorAll<HTMLButtonElement>('[data-settings="voice-scope"]')) {
         b.setAttribute("aria-pressed", String(b.dataset.id === id));
