@@ -1,4 +1,4 @@
-import { emit, listen } from "@tauri-apps/api/event";
+import { emit, listen, TauriEvent } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import type { Event, Opening, Shortcut, UpdateSnapshot, VoiceEvent } from "../types";
 
@@ -11,6 +11,7 @@ export interface DesktopEventHandlers {
   onShortcutStatus: (shortcut: Shortcut) => void;
   onPanelRevealed: (opening: Opening) => void;
   onPanelHidden: () => void;
+  onWindowFocused: () => void;
   onBlurHide: () => void;
   onDragHover: (active: boolean) => void;
   onDragDrop: (paths: string[]) => void;
@@ -30,6 +31,7 @@ export async function subscribeDesktopEvents(handlers: DesktopEventHandlers): Pr
   await listen<Shortcut>("shortcut-status", ({ payload }) => handlers.onShortcutStatus(payload));
   await listen<Opening>("panel-revealed", ({ payload }) => handlers.onPanelRevealed(payload));
   await listen("panel-hidden", () => handlers.onPanelHidden());
+  await listen(TauriEvent.WINDOW_FOCUS, () => handlers.onWindowFocused());
   await listen("panel-blur-hide", () => handlers.onBlurHide());
   await getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload;

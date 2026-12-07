@@ -15,6 +15,7 @@ import { errorText, required, setBeforeModal } from "./lib/dom";
 import { localizeMarkup, setLanguage, t } from "./lib/i18n";
 import { SettingsPanel } from "./settings/panel";
 import type { SettingsTab } from "./settings/panel";
+import { createBlurGuard } from "./shell/blur_guard";
 import { observeDock } from "./shell/dock";
 import { createLauncher } from "./shell/launcher";
 import { setStatus, task } from "./shell/status";
@@ -188,31 +189,8 @@ function probeClipboardSoon() {
 }
 window.addEventListener("focus", probeClipboardSoon);
 
-// Native <select> popups (especially on WebKitGTK) temporarily blur the window while open;
-// track open select menus so auto-hide on focus loss does not dismiss Velt mid-selection.
-let selectPopupOpen = false;
-document.addEventListener("pointerdown", (event) => {
-  selectPopupOpen = event.target instanceof HTMLSelectElement;
-}, true);
-document.addEventListener("keydown", (event) => {
-  if (
-    event.target instanceof HTMLSelectElement
-    && (event.key === " " || event.key === "Enter" || event.key === "ArrowDown" || event.key === "ArrowUp")
-  ) {
-    selectPopupOpen = true;
-  } else if (event.key === "Escape") {
-    selectPopupOpen = false;
-  }
-}, true);
-document.addEventListener("change", (event) => {
-  if (event.target instanceof HTMLSelectElement) selectPopupOpen = false;
-}, true);
-document.addEventListener("focusout", (event) => {
-  if (event.target instanceof HTMLSelectElement) selectPopupOpen = false;
-}, true);
-window.addEventListener("focus", () => {
-  selectPopupOpen = false;
-});
+const blurGuard = createBlurGuard();
+blurGuard.bind();
 
 feed.bind();
 popovers.bind();
@@ -253,7 +231,7 @@ async function initialize() {
     },
     onPanelRevealed: (opening) => {
       appState.lastRevealedAt = performance.now();
-      selectPopupOpen = false;
+      blurGuard.reset(false);
       if (!document.querySelector("dialog[open]")) dom.question.focus();
       probeClipboardSoon();
       // Only the global shortcut asks for the quick input; the tray and a launch ask for the panel.
@@ -265,20 +243,30 @@ async function initialize() {
       }).catch(() => {});
     },
     onPanelHidden: () => {
-      selectPopupOpen = false;
+      blurGuard.reset(true);
+      attachments.setDropActive(false);
       popovers.showPopup(null);
       if (launcher.eligible()) void launcher.enter();
     },
+    onWindowFocused: () => blurGuard.onWindowFocused(),
     onBlurHide: () => {
-      if (!appState.settings.always_on_top && !selectPopupOpen) {
+      if (!appState.settings.always_on_top && !blurGuard.isInteractionActive()) {
         void ctx.hidePanel();
       }
     },
-    onDragHover: (active) => attachments.setDropActive(active),
+    onDragHover: (active) => {
+      blurGuard.setFileDropHover(active);
+      attachments.setDropActive(active);
+    },
     onDragDrop: (paths) => {
+      blurGuard.beginDropAttach();
       void task(async () => {
-        composer.setSession(await ipc.attachPaths(paths));
-        dom.question.focus();
+        try {
+          composer.setSession(await ipc.attachPaths(paths));
+          dom.question.focus();
+        } finally {
+          blurGuard.endDropAttach();
+        }
       });
     },
   });

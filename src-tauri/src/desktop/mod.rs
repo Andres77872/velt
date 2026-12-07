@@ -35,7 +35,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tauri::{AppHandle, Emitter, Listener, Manager, WebviewWindow};
+use tauri::{
+    AppHandle, DragDropEvent, Emitter, Listener, Manager, PhysicalPosition, PhysicalSize,
+    WebviewWindow,
+};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use velt_core::locale::Message;
 
@@ -92,6 +95,11 @@ pub struct Desktop {
     last_revealed: Mutex<Option<Instant>>,
     native_dialog_depth: AtomicUsize,
     last_dialog_closed: Mutex<Option<Instant>>,
+    drag_drop_active: AtomicBool,
+    last_drag_drop_ended: Mutex<Option<Instant>>,
+    last_window_pos: Mutex<Option<PhysicalPosition<i32>>>,
+    last_window_size: Mutex<Option<PhysicalSize<u32>>>,
+    last_window_transform: Mutex<Option<Instant>>,
     focus_epoch: AtomicU64,
 }
 
@@ -112,6 +120,11 @@ impl Desktop {
             last_revealed: Mutex::new(None),
             native_dialog_depth: AtomicUsize::new(0),
             last_dialog_closed: Mutex::new(None),
+            drag_drop_active: AtomicBool::new(false),
+            last_drag_drop_ended: Mutex::new(None),
+            last_window_pos: Mutex::new(None),
+            last_window_size: Mutex::new(None),
+            last_window_transform: Mutex::new(None),
             focus_epoch: AtomicU64::new(0),
         }
     }
@@ -291,6 +304,10 @@ const BLUR_HIDE_DELAY: Duration = Duration::from_millis(160);
 const REVEAL_BLUR_GRACE: Duration = Duration::from_millis(250);
 /// Grace window after closing a native OS file dialog while focus returns to Velt.
 const DIALOG_BLUR_GRACE: Duration = Duration::from_millis(400);
+/// Grace window after an OS file drag-and-drop ends (drop or leave) while focus settles.
+const DRAG_DROP_BLUR_GRACE: Duration = Duration::from_millis(400);
+/// Grace window after visible window move/resize activity (interactive WM drags/resizes).
+const WINDOW_TRANSFORM_BLUR_GRACE: Duration = Duration::from_millis(400);
 /// X11 global hotkey grabs briefly emit `FocusOut` (`NotifyGrab`) just before `Pressed` fires;
 /// treating a blur this fresh as still-focused ensures the shortcut reliably hides the active panel.
 const GRAB_BLUR_TOLERANCE: Duration = Duration::from_millis(120);
@@ -312,21 +329,95 @@ fn quick_toggle_action(visible: bool, focused: bool, recently_focused: bool) -> 
     }
 }
 
+fn within_grace(at: Option<Instant>, grace: Duration, now: Instant) -> bool {
+    at.is_some_and(|at| now.saturating_duration_since(at) < grace)
+}
+
+fn blur_hide_grace_active(
+    now: Instant,
+    last_dialog_closed: Option<Instant>,
+    last_drag_drop_ended: Option<Instant>,
+    last_window_transform: Option<Instant>,
+) -> bool {
+    within_grace(last_dialog_closed, DIALOG_BLUR_GRACE, now)
+        || within_grace(last_drag_drop_ended, DRAG_DROP_BLUR_GRACE, now)
+        || within_grace(last_window_transform, WINDOW_TRANSFORM_BLUR_GRACE, now)
+}
+
 fn blur_hide_wait(
     now: Instant,
     last_revealed: Option<Instant>,
     last_dialog_closed: Option<Instant>,
+    last_drag_drop_ended: Option<Instant>,
+    last_window_transform: Option<Instant>,
 ) -> Duration {
     let mut wait = BLUR_HIDE_DELAY;
-    if let Some(at) = last_revealed {
-        let remaining = REVEAL_BLUR_GRACE.saturating_sub(now.saturating_duration_since(at));
-        wait = wait.max(remaining);
-    }
-    if let Some(at) = last_dialog_closed {
-        let remaining = DIALOG_BLUR_GRACE.saturating_sub(now.saturating_duration_since(at));
-        wait = wait.max(remaining);
+    for (at, grace) in [
+        (last_revealed, REVEAL_BLUR_GRACE),
+        (last_dialog_closed, DIALOG_BLUR_GRACE),
+        (last_drag_drop_ended, DRAG_DROP_BLUR_GRACE),
+        (last_window_transform, WINDOW_TRANSFORM_BLUR_GRACE),
+    ] {
+        if let Some(at) = at {
+            let remaining = grace.saturating_sub(now.saturating_duration_since(at));
+            wait = wait.max(remaining);
+        }
     }
     wait
+}
+
+/// Installs platform-specific window listeners (e.g. GTK `window-state-event` on Linux so
+/// compositor activation changes trigger blur-hide even if keyboard focus left earlier during
+/// a popup or drag grab).
+pub fn attach_window_hooks(app: &AppHandle, window: &WebviewWindow) {
+    #[cfg(target_os = "linux")]
+    if let Ok(gtk_window) = window.gtk_window() {
+        use gtk::prelude::WidgetExt;
+        let handle = app.clone();
+        gtk_window.connect_window_state_event(move |_, event| {
+            if event
+                .changed_mask()
+                .contains(gtk::gdk::WindowState::FOCUSED)
+            {
+                let activated = event
+                    .new_window_state()
+                    .contains(gtk::gdk::WindowState::FOCUSED);
+                if activated {
+                    on_window_focus_changed(&handle, true);
+                } else if handle
+                    .get_webview_window("main")
+                    .is_some_and(|w| w.is_visible().unwrap_or(false))
+                {
+                    on_window_focus_changed(&handle, false);
+                }
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, window);
+}
+
+/// True when the window has keyboard focus or (on Linux Wayland/EWMH X11) still holds compositor
+/// activation (`GDK_WINDOW_STATE_FOCUSED`), which stays set during interactive WM move/resize
+/// grabs, `<select>` popups, and internal GTK DnD grabs while clearing as soon as another app
+/// takes focus.
+fn is_window_focused(window: &WebviewWindow) -> bool {
+    if window.is_focused().unwrap_or(false) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(gtk_window) = window.gtk_window() {
+        use gtk::prelude::WidgetExt;
+        if let Some(gdk_window) = gtk_window.window()
+            && gdk_window
+                .state()
+                .contains(gtk::gdk::WindowState::FOCUSED)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Stops any active mic (per settings), hides the main window, and notifies the page so popovers
@@ -337,7 +428,12 @@ pub fn hide_webview_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Re
     let desktop = app.state::<Desktop>();
     desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
     desktop.is_focused.store(false, Ordering::SeqCst);
+    desktop.drag_drop_active.store(false, Ordering::SeqCst);
     *desktop.last_blur.lock().unwrap() = None;
+    *desktop.last_drag_drop_ended.lock().unwrap() = None;
+    *desktop.last_window_pos.lock().unwrap() = None;
+    *desktop.last_window_size.lock().unwrap() = None;
+    *desktop.last_window_transform.lock().unwrap() = None;
     window.hide()?;
     let _ = window.emit("panel-hidden", ());
     Ok(())
@@ -359,7 +455,7 @@ pub fn toggle_quick(app: &AppHandle, token: Option<String>) {
         };
         let desktop = handle.state::<Desktop>();
         let visible = window.is_visible().unwrap_or(false);
-        let focused = window.is_focused().unwrap_or(false);
+        let focused = is_window_focused(&window);
         let recently_focused = desktop.was_focused_recently(GRAB_BLUR_TOLERANCE);
         match quick_toggle_action(visible, focused, recently_focused) {
             QuickToggleAction::Hide => {
@@ -377,6 +473,75 @@ pub fn toggle_quick(app: &AppHandle, token: Option<String>) {
     });
 }
 
+/// Tracks OS file drag-and-drop so focus loss while hovering or dropping never hides the window,
+/// and focuses the visible window once files are dropped onto it.
+pub fn on_window_drag_drop(app: &AppHandle, event: &DragDropEvent) {
+    let desktop = app.state::<Desktop>();
+    match event {
+        DragDropEvent::Enter { .. } | DragDropEvent::Over { .. } => {
+            desktop.drag_drop_active.store(true, Ordering::SeqCst);
+            desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+        }
+        DragDropEvent::Drop { .. } => {
+            desktop.drag_drop_active.store(false, Ordering::SeqCst);
+            *desktop.last_drag_drop_ended.lock().unwrap() = Some(Instant::now());
+            desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = handle.get_webview_window("main")
+                    && window.is_visible().unwrap_or(false)
+                {
+                    focus_window(&window);
+                }
+            });
+        }
+        DragDropEvent::Leave => {
+            desktop.drag_drop_active.store(false, Ordering::SeqCst);
+            *desktop.last_drag_drop_ended.lock().unwrap() = Some(Instant::now());
+        }
+        _ => {}
+    }
+}
+
+fn record_geometry_change<T: Copy + PartialEq>(slot: &mut Option<T>, next: T) -> bool {
+    let changed = slot.is_some_and(|prev| prev != next);
+    *slot = Some(next);
+    changed
+}
+
+/// Records real visible window moves so interactive WM drags on X11/Windows/macOS never trigger
+/// blur auto-hide. Ignores no-op `Moved` events emitted by GTK `configure-event` on Wayland
+/// focus changes (where coordinates remain unchanged).
+pub fn on_window_moved(app: &AppHandle, position: PhysicalPosition<i32>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let desktop = app.state::<Desktop>();
+    if record_geometry_change(&mut desktop.last_window_pos.lock().unwrap(), position) {
+        *desktop.last_window_transform.lock().unwrap() = Some(Instant::now());
+        desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Records real visible window resizes so interactive WM resizes never trigger blur auto-hide,
+/// while ignoring unchanged `Resized` events emitted on GTK `configure-event` focus changes.
+pub fn on_window_resized(app: &AppHandle, size: PhysicalSize<u32>) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if !window.is_visible().unwrap_or(false) {
+        return;
+    }
+    let desktop = app.state::<Desktop>();
+    if record_geometry_change(&mut desktop.last_window_size.lock().unwrap(), size) {
+        *desktop.last_window_transform.lock().unwrap() = Some(Instant::now());
+        desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
 pub fn on_window_focus_changed(app: &AppHandle, focused: bool) {
     let desktop = app.state::<Desktop>();
     let epoch = desktop.focus_epoch.fetch_add(1, Ordering::SeqCst) + 1;
@@ -390,6 +555,7 @@ pub fn on_window_focus_changed(app: &AppHandle, focused: bool) {
     *desktop.last_blur.lock().unwrap() = Some(now);
     if desktop.always_on_top.load(Ordering::SeqCst)
         || desktop.native_dialog_depth.load(Ordering::SeqCst) > 0
+        || desktop.drag_drop_active.load(Ordering::SeqCst)
     {
         return;
     }
@@ -397,6 +563,8 @@ pub fn on_window_focus_changed(app: &AppHandle, focused: bool) {
         now,
         *desktop.last_revealed.lock().unwrap(),
         *desktop.last_dialog_closed.lock().unwrap(),
+        *desktop.last_drag_drop_ended.lock().unwrap(),
+        *desktop.last_window_transform.lock().unwrap(),
     );
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -407,18 +575,22 @@ pub fn on_window_focus_changed(app: &AppHandle, focused: bool) {
             if desktop.focus_epoch.load(Ordering::SeqCst) != epoch
                 || desktop.always_on_top.load(Ordering::SeqCst)
                 || desktop.native_dialog_depth.load(Ordering::SeqCst) > 0
+                || desktop.drag_drop_active.load(Ordering::SeqCst)
             {
                 return;
             }
-            if let Some(at) = *desktop.last_dialog_closed.lock().unwrap()
-                && at.elapsed() < DIALOG_BLUR_GRACE
-            {
+            if blur_hide_grace_active(
+                Instant::now(),
+                *desktop.last_dialog_closed.lock().unwrap(),
+                *desktop.last_drag_drop_ended.lock().unwrap(),
+                *desktop.last_window_transform.lock().unwrap(),
+            ) {
                 return;
             }
             let Some(window) = app.get_webview_window("main") else {
                 return;
             };
-            if window.is_visible().unwrap_or(false) && !window.is_focused().unwrap_or(false) {
+            if window.is_visible().unwrap_or(false) && !is_window_focused(&window) {
                 let _ = window.emit("panel-blur-hide", ());
             }
         });
@@ -470,6 +642,20 @@ pub fn reveal(app: &AppHandle, token: Option<String>, opening: Opening) {
     });
 }
 
+fn focus_window(window: &WebviewWindow) {
+    let _ = window.set_focus();
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        // Re-assert foreground activation so global shortcuts, tray clicks, and drops reliably
+        // raise Velt above other Windows apps.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
+                windows::Win32::Foundation::HWND(hwnd.0),
+            );
+        }
+    }
+}
+
 /// Shows the window and gives it focus. Runs on the main thread.
 fn present(app: &AppHandle, window: &WebviewWindow, token: Option<&str>) {
     let desktop = app.state::<Desktop>();
@@ -490,24 +676,15 @@ fn present(app: &AppHandle, window: &WebviewWindow, token: Option<&str>) {
     if always_on_top {
         let _ = window.set_always_on_top(true);
     }
-    let _ = window.set_focus();
-    #[cfg(target_os = "windows")]
-    if let Ok(hwnd) = window.hwnd() {
-        // Re-assert foreground activation so global shortcuts and tray clicks reliably raise
-        // Velt above other Windows apps.
-        unsafe {
-            let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(
-                windows::Win32::Foundation::HWND(hwnd.0),
-            );
-        }
-    }
+    focus_window(window);
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        BLUR_HIDE_DELAY, DIALOG_BLUR_GRACE, Opening, QuickToggleAction, REVEAL_BLUR_GRACE,
-        blur_hide_wait, quick_toggle_action,
+        BLUR_HIDE_DELAY, DIALOG_BLUR_GRACE, DRAG_DROP_BLUR_GRACE, Opening, QuickToggleAction,
+        REVEAL_BLUR_GRACE, WINDOW_TRANSFORM_BLUR_GRACE, blur_hide_grace_active, blur_hide_wait,
+        quick_toggle_action, record_geometry_change,
     };
     use std::{
         str::FromStr,
@@ -567,12 +744,50 @@ mod tests {
     }
 
     #[test]
-    fn blur_hide_wait_respects_reveal_and_dialog_grace_windows() {
+    fn blur_hide_wait_respects_reveal_dialog_drag_and_transform_grace_windows() {
         let now = Instant::now();
-        assert_eq!(blur_hide_wait(now, None, None), BLUR_HIDE_DELAY);
-        assert_eq!(blur_hide_wait(now, Some(now), None), REVEAL_BLUR_GRACE);
-        assert_eq!(blur_hide_wait(now, None, Some(now)), DIALOG_BLUR_GRACE);
+        assert_eq!(blur_hide_wait(now, None, None, None, None), BLUR_HIDE_DELAY);
+        assert_eq!(
+            blur_hide_wait(now, Some(now), None, None, None),
+            REVEAL_BLUR_GRACE
+        );
+        assert_eq!(
+            blur_hide_wait(now, None, Some(now), None, None),
+            DIALOG_BLUR_GRACE
+        );
+        assert_eq!(
+            blur_hide_wait(now, None, None, Some(now), None),
+            DRAG_DROP_BLUR_GRACE
+        );
+        assert_eq!(
+            blur_hide_wait(now, None, None, None, Some(now)),
+            WINDOW_TRANSFORM_BLUR_GRACE
+        );
         let old = now.checked_sub(Duration::from_secs(5));
-        assert_eq!(blur_hide_wait(now, old, old), BLUR_HIDE_DELAY);
+        assert_eq!(blur_hide_wait(now, old, old, old, old), BLUR_HIDE_DELAY);
+    }
+
+    #[test]
+    fn blur_hide_grace_active_covers_dialog_drag_and_window_transform() {
+        let now = Instant::now();
+        let old = now.checked_sub(Duration::from_secs(5));
+        assert!(!blur_hide_grace_active(now, None, None, None));
+        assert!(!blur_hide_grace_active(now, old, old, old));
+        assert!(blur_hide_grace_active(now, Some(now), None, None));
+        assert!(blur_hide_grace_active(now, None, Some(now), None));
+        assert!(blur_hide_grace_active(now, None, None, Some(now)));
+    }
+
+    #[test]
+    fn geometry_change_ignores_initial_and_identical_configure_events() {
+        let mut pos = None;
+        // First observation (e.g. reveal or first configure) is not treated as a move.
+        assert!(!record_geometry_change(&mut pos, (0, 0)));
+        // Repeated identical configure events (e.g. Wayland focus-out deactivation) are ignored.
+        assert!(!record_geometry_change(&mut pos, (0, 0)));
+        // An actual move is detected.
+        assert!(record_geometry_change(&mut pos, (120, 80)));
+        // Repeating the new coordinates is ignored.
+        assert!(!record_geometry_change(&mut pos, (120, 80)));
     }
 }

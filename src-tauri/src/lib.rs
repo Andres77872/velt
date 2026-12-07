@@ -87,6 +87,7 @@ pub fn run() {
             app.manage(Desktop::new(shortcut.clone(), always_on_top));
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(always_on_top);
+                desktop::attach_window_hooks(&handle, &window);
             }
             if desktop::init(&handle).is_ok() {
                 desktop::bind(&handle, shortcut);
@@ -111,6 +112,15 @@ pub fn run() {
             }
             WindowEvent::Focused(focused) => {
                 desktop::on_window_focus_changed(window.app_handle(), *focused);
+            }
+            WindowEvent::DragDrop(event) => {
+                desktop::on_window_drag_drop(window.app_handle(), event);
+            }
+            WindowEvent::Moved(position) => {
+                desktop::on_window_moved(window.app_handle(), *position);
+            }
+            WindowEvent::Resized(size) => {
+                desktop::on_window_resized(window.app_handle(), *size);
             }
             _ => {}
         })
