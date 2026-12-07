@@ -38,13 +38,35 @@ pub fn body_with_voice(
     voice_mode: bool,
     expressive_cues: bool,
 ) -> Value {
-    build(
+    body_with_options(
         profile,
         messages,
         tools,
         choice,
-        &instructions(voice_mode, expressive_cues),
+        voice_mode,
+        expressive_cues,
+        None,
     )
+}
+
+pub fn body_with_options(
+    profile: &Profile,
+    messages: &[Value],
+    tools: &[Tool],
+    choice: ToolChoice,
+    voice_mode: bool,
+    expressive_cues: bool,
+    system_override: Option<&str>,
+) -> Value {
+    let default_rules;
+    let rules = match system_override {
+        Some(custom) => custom,
+        None => {
+            default_rules = instructions(voice_mode, expressive_cues);
+            &default_rules
+        }
+    };
+    build(profile, messages, tools, choice, rules)
 }
 
 /// One short, tool-free request for three follow-up questions about a finished answer.

@@ -1,7 +1,9 @@
+import { isTauri } from "@tauri-apps/api/core";
 import { ipc } from "../ipc/commands";
+import { detectActiveCommand, detectBareRequiredCommand, topQuickCommands } from "../lib/command_matcher";
 import {
   confirmAction, dictationModeIcon, dictationModeLabel, displayShortcut, escape, icon, isMac, keycaps,
-  primaryShortcut, required,
+  primaryShortcut, required, safeIcon,
 } from "../lib/dom";
 import { localizeMarkup, messageText, setLanguage, t } from "../lib/i18n";
 import { announce, resetAnnouncement, setStatus, task } from "../shell/status";
@@ -9,16 +11,35 @@ import { applyAppearance } from "../shell/theme";
 import { renderUpdateChrome } from "../shell/updates";
 import { appState, clipboardOffer, currentProfile, dictationHintText, isInlinePttActive } from "../state/store";
 import { searchRoute } from "../types";
-import type { Profile, Session, Settings, Skill } from "../types";
+import type { Profile, PromptCommand, Session, Settings, Skill } from "../types";
 import type { AppContext } from "./context";
 
 export function createComposer(ctx: AppContext) {
   let draftTimer = 0;
   let attachmentMarkup = "";
+  let lastActiveCommandKey = "";
+
+  function renderPinButtons() {
+    const pinned = Boolean(appState.settings.always_on_top);
+    const label = t(pinned ? "app.unpin" : "app.pin");
+    for (const selector of ["#pin-panel-button", "#launcher-pin-button"]) {
+      const button = required<HTMLButtonElement>(selector);
+      button.setAttribute("aria-pressed", String(pinned));
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    }
+  }
+
+  async function toggleAlwaysOnTop() {
+    const updated = await ipc.setAlwaysOnTop(!appState.settings.always_on_top);
+    setSettings(updated);
+  }
 
   function updateDynamicHints() {
     required("#new-chat-button").title = t("app.new_chat_hint", { shortcut: primaryShortcut("N") });
+    required("#expand-panel-button").title = t("app.open_full_app_hint", { shortcut: primaryShortcut("J") });
     required("#stop").title = t("app.stop_hint", { shortcut: primaryShortcut(".") });
+    renderPinButtons();
     const dictateBtn = required("#dictate-button");
     const hint = dictationHintText();
     dictateBtn.title = hint;
@@ -79,6 +100,10 @@ export function createComposer(ctx: AppContext) {
       button.dataset.id = skill.name;
       required("#suggest-skill-name").textContent = skill.name;
     }
+    const quickWrap = required("#suggest-commands");
+    const quick = topQuickCommands(appState.commands, 3);
+    quickWrap.innerHTML = quick.map((cmd) =>
+      `<button type="button" class="suggestion suggestion-cmd" data-action="use-command" data-id="${escape(cmd.id)}" title="${escape(cmd.description)}">${icon(safeIcon(cmd.icon))}<span class="cmd-mono">#${escape(cmd.slug)}</span></button>`).join("");
   }
 
   function updateNewChatButton() {
@@ -155,7 +180,26 @@ export function createComposer(ctx: AppContext) {
         <button class="mini" type="button" data-action="remove-attachment" data-id="${escape(file.id)}" aria-label="${escape(t("app.attachment_remove", { name: file.name }))}">${icon("x")}</button>
       </div>`).join("");
     const offer = clipboardOffer() && !active && voice.mode !== "call";
-    const markup = chips + (chosenSkill ? `<div class="attachment skill-chip">${icon("book-open")}
+    const activeCmd = !active && voice.mode !== "call"
+      ? detectActiveCommand(ctx.dom.question.value, appState.commands)
+      : null;
+    lastActiveCommandKey = activeCmd ? `${activeCmd.command.id}:${activeCmd.command.slug}` : "";
+    const cmdChip = activeCmd ? (() => {
+      const cmd = activeCmd.command;
+      const overrideProfile = cmd.profile_id
+        ? settings.profiles.find((p) => p.id === cmd.profile_id && p.id !== profile?.id)
+        : undefined;
+      const badges = [
+        cmd.context_mode === "isolated" ? t("cmd.chip_one_shot") : null,
+        cmd.web_search === "off" ? t("cmd.chip_no_search") : null,
+        overrideProfile?.name ?? null,
+      ].filter(Boolean).join(" · ");
+      const title = badges ? `${cmd.description} · ${badges}` : cmd.description;
+      return `<div class="attachment command-chip" title="${escape(title)}">${icon(safeIcon(cmd.icon))}
+        <span class="cmd-mono">#${escape(cmd.slug)}</span><span class="command-chip-meta">${escape(badges || cmd.description)}</span>
+        <button class="mini" type="button" data-action="clear-command" aria-label="${escape(t("app.command_remove"))}">${icon("x")}</button></div>`;
+    })() : "";
+    const markup = chips + cmdChip + (chosenSkill ? `<div class="attachment skill-chip">${icon("book-open")}
       <span>${escape(chosenSkill.name)}${referenceNames.length ? ` · ${t(referenceNames.length === 1 ? "app.ref_count_one" : "app.ref_count_many", { count: referenceNames.length })}` : ""}</span>
       <button class="mini" type="button" data-action="clear-skill" aria-label="${escape(t("app.skill_remove"))}">${icon("x")}</button></div>` : "")
       + (offer ? `<button type="button" class="attachment clipboard-offer" data-action="paste-image">${icon("clipboard-paste")}<span>${escape(t("app.clipboard_offer"))}</span>${keycaps([isMac() ? "Cmd" : "Ctrl", "V"])}</button>` : "");
@@ -164,7 +208,7 @@ export function createComposer(ctx: AppContext) {
       dockFiles.innerHTML = markup;
       attachmentMarkup = markup;
     }
-    const hasAttachments = Boolean(session.attachments.length || chosenSkill);
+    const hasAttachments = Boolean(session.attachments.length || chosenSkill || activeCmd);
     files.hidden = !hasAttachments && !offer;
     dockFiles.hidden = !hasAttachments && !offer;
 
@@ -182,6 +226,7 @@ export function createComposer(ctx: AppContext) {
     modelSelect.disabled = active;
     modelSelect.title = profile ? `${profile.name} · ${profile.model}` : "";
     required("#context-notice").hidden = !session.context_trimmed;
+    renderPinButtons();
     renderShortcut();
     ctx.renderVoiceChrome();
   }
@@ -218,6 +263,11 @@ export function createComposer(ctx: AppContext) {
     if (appState.popup === "skills") ctx.renderSkillOptions();
   }
 
+  function setCommands(values: PromptCommand[]) {
+    appState.commands = values;
+    renderComposer();
+  }
+
   function setSettings(value: Settings) {
     const changedLanguage = appState.settings.language !== value.language;
     appState.settings = value;
@@ -227,6 +277,9 @@ export function createComposer(ctx: AppContext) {
       localizeMarkup(ctx.dom.root);
       setStatus();
       resetAnnouncement();
+      if (isTauri()) {
+        void ipc.listCommands().then(setCommands).catch(() => {});
+      }
     }
     updateDynamicHints();
     renderComposer();
@@ -259,6 +312,21 @@ export function createComposer(ctx: AppContext) {
       ctx.dom.question.focus();
       return;
     }
+    const bareCommand = detectBareRequiredCommand(ctx.dom.question.value, appState.commands);
+    if (bareCommand) {
+      const prefix = `#${bareCommand.slug} `;
+      if (!ctx.dom.question.value.endsWith(" ")) {
+        ctx.dom.question.value = prefix;
+        sizeQuestion();
+        saveDraftSoon();
+        renderComposer();
+      }
+      ctx.showPopup(null);
+      setStatus(t("cmd.input_required_hint", { command: `#${bareCommand.slug}` }));
+      ctx.dom.question.focus();
+      ctx.dom.question.setSelectionRange(ctx.dom.question.value.length, ctx.dom.question.value.length);
+      return;
+    }
     const profile = currentProfile();
     if (!profile) {
       ctx.showSettings("connections");
@@ -267,6 +335,7 @@ export function createComposer(ctx: AppContext) {
     // The launcher grows into the panel in one native resize before the question is sent.
     await ctx.exitLauncher();
     const sentQuestion = ctx.dom.question.value;
+    const sentCommand = detectActiveCommand(sentQuestion, appState.commands);
     const sentSkill = appState.chosenSkill;
     appState.pending = true;
     renderComposer();
@@ -281,13 +350,16 @@ export function createComposer(ctx: AppContext) {
       });
       if (ctx.dom.question.value === sentQuestion) ctx.dom.question.value = "";
       else saveDraftSoon();
-      if (appState.chosenSkill === sentSkill) {
+      if (appState.chosenSkill === sentSkill && !sentCommand) {
         appState.chosenSkill = undefined;
         appState.referenceNames = [];
       }
       sizeQuestion();
       setSession(snapshot);
       ctx.revealLatest();
+      if (sentCommand && isTauri()) {
+        void ipc.listCommands().then(setCommands).catch(() => {});
+      }
     });
     appState.pending = false;
     renderComposer();
@@ -323,6 +395,9 @@ export function createComposer(ctx: AppContext) {
       updateSend();
       updateNewChatButton();
       saveDraftSoon();
+      const nextCmd = detectActiveCommand(ctx.dom.question.value, appState.commands);
+      const nextKey = nextCmd ? `${nextCmd.command.id}:${nextCmd.command.slug}` : "";
+      if (nextKey !== lastActiveCommandKey) renderComposer();
     });
   }
 
@@ -336,11 +411,13 @@ export function createComposer(ctx: AppContext) {
     clearDraftTimer,
     saveDraftSoon,
     setSkills,
+    setCommands,
     setSettings,
     setSession,
     submit,
     newChat,
     toggleSearch,
+    toggleAlwaysOnTop,
     bind,
   };
 }

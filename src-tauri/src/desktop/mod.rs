@@ -31,9 +31,9 @@ use std::{
     str::FromStr,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tauri::{AppHandle, Emitter, Listener, Manager, WebviewWindow};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
@@ -86,10 +86,17 @@ pub struct Desktop {
     native: Mutex<Option<Shortcut>>,
     #[cfg(target_os = "linux")]
     portal: Mutex<Option<tokio::sync::watch::Sender<String>>>,
+    always_on_top: AtomicBool,
+    is_focused: AtomicBool,
+    last_blur: Mutex<Option<Instant>>,
+    last_revealed: Mutex<Option<Instant>>,
+    native_dialog_depth: AtomicUsize,
+    last_dialog_closed: Mutex<Option<Instant>>,
+    focus_epoch: AtomicU64,
 }
 
 impl Desktop {
-    pub fn new(shortcut: String) -> Self {
+    pub fn new(shortcut: String, always_on_top: bool) -> Self {
         Self {
             status: Mutex::new(ShortcutStatus {
                 requested: shortcut,
@@ -99,8 +106,59 @@ impl Desktop {
             native: Mutex::new(None),
             #[cfg(target_os = "linux")]
             portal: Mutex::new(None),
+            always_on_top: AtomicBool::new(always_on_top),
+            is_focused: AtomicBool::new(false),
+            last_blur: Mutex::new(None),
+            last_revealed: Mutex::new(None),
+            native_dialog_depth: AtomicUsize::new(0),
+            last_dialog_closed: Mutex::new(None),
+            focus_epoch: AtomicU64::new(0),
         }
     }
+
+    fn was_focused_recently(&self, tolerance: Duration) -> bool {
+        if self.is_focused.load(Ordering::SeqCst) {
+            return true;
+        }
+        self.last_blur
+            .lock()
+            .unwrap()
+            .is_some_and(|at| at.elapsed() <= tolerance)
+    }
+}
+
+pub struct NativeDialogGuard {
+    app: AppHandle,
+}
+
+impl Drop for NativeDialogGuard {
+    fn drop(&mut self) {
+        let desktop = self.app.state::<Desktop>();
+        desktop.native_dialog_depth.fetch_sub(1, Ordering::SeqCst);
+        *desktop.last_dialog_closed.lock().unwrap() = Some(Instant::now());
+    }
+}
+
+/// Suppresses blur auto-hide while an OS file picker is open and briefly after it closes.
+pub fn enter_native_dialog(app: &AppHandle) -> NativeDialogGuard {
+    let desktop = app.state::<Desktop>();
+    desktop.native_dialog_depth.fetch_add(1, Ordering::SeqCst);
+    desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+    NativeDialogGuard { app: app.clone() }
+}
+
+pub fn set_always_on_top(app: &AppHandle, enabled: bool) {
+    let desktop = app.state::<Desktop>();
+    desktop.always_on_top.store(enabled, Ordering::SeqCst);
+    if enabled {
+        desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.set_always_on_top(enabled);
+        }
+    });
 }
 
 pub fn status(app: &AppHandle) -> ShortcutStatus {
@@ -141,7 +199,7 @@ pub fn init(app: &AppHandle) -> tauri::Result<()> {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, _, event| {
                     if event.state() == ShortcutState::Pressed {
-                        reveal(app, None, Opening::Quick);
+                        toggle_quick(app, None);
                     }
                 })
                 .build(),
@@ -203,12 +261,13 @@ pub fn bind(app: &AppHandle, requested: String) {
 
 /// What a reveal opens. The global shortcut asks for the quick input, which is the one-row
 /// launcher while the session is empty. Opening the app itself (the tray, a launch) asks for the
-/// full panel.
+/// full panel. `Focus` brings an already-visible window forward without reshaping it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Opening {
     Quick,
     Panel,
+    Focus,
 }
 
 impl Opening {
@@ -226,6 +285,145 @@ impl Opening {
 /// How long a hidden window waits for the page to put it back into its panel shape before it is
 /// shown anyway. The page answers within a few milliseconds; one that is still loading never does.
 const PANEL_READY_TIMEOUT: Duration = Duration::from_millis(50);
+/// Debounce before auto-hiding after focus loss so transient WM focus bounces settle.
+const BLUR_HIDE_DELAY: Duration = Duration::from_millis(160);
+/// Minimum grace window after revealing so WM activation handovers never bounce the window shut.
+const REVEAL_BLUR_GRACE: Duration = Duration::from_millis(250);
+/// Grace window after closing a native OS file dialog while focus returns to Velt.
+const DIALOG_BLUR_GRACE: Duration = Duration::from_millis(400);
+/// X11 global hotkey grabs briefly emit `FocusOut` (`NotifyGrab`) just before `Pressed` fires;
+/// treating a blur this fresh as still-focused ensures the shortcut reliably hides the active panel.
+const GRAB_BLUR_TOLERANCE: Duration = Duration::from_millis(120);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum QuickToggleAction {
+    Hide,
+    Focus,
+    RevealQuick,
+}
+
+fn quick_toggle_action(visible: bool, focused: bool, recently_focused: bool) -> QuickToggleAction {
+    if !visible {
+        QuickToggleAction::RevealQuick
+    } else if focused || recently_focused {
+        QuickToggleAction::Hide
+    } else {
+        QuickToggleAction::Focus
+    }
+}
+
+fn blur_hide_wait(
+    now: Instant,
+    last_revealed: Option<Instant>,
+    last_dialog_closed: Option<Instant>,
+) -> Duration {
+    let mut wait = BLUR_HIDE_DELAY;
+    if let Some(at) = last_revealed {
+        let remaining = REVEAL_BLUR_GRACE.saturating_sub(now.saturating_duration_since(at));
+        wait = wait.max(remaining);
+    }
+    if let Some(at) = last_dialog_closed {
+        let remaining = DIALOG_BLUR_GRACE.saturating_sub(now.saturating_duration_since(at));
+        wait = wait.max(remaining);
+    }
+    wait
+}
+
+/// Stops any active mic (per settings), hides the main window, and notifies the page so popovers
+/// close and an empty session pre-shrinks to the launcher shape while hidden.
+pub fn hide_webview_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
+    app.state::<crate::state::ManagedAudio>()
+        .on_panel_hidden(app);
+    let desktop = app.state::<Desktop>();
+    desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+    desktop.is_focused.store(false, Ordering::SeqCst);
+    *desktop.last_blur.lock().unwrap() = None;
+    window.hide()?;
+    let _ = window.emit("panel-hidden", ());
+    Ok(())
+}
+
+pub fn hide_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = hide_webview_window(app, &window);
+    }
+}
+
+/// Global shortcut toggle: opens the quick input when hidden, hides when visible and focused, or
+/// brings an unfocused visible window to the front without collapsing an open panel.
+pub fn toggle_quick(app: &AppHandle, token: Option<String>) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(window) = handle.get_webview_window("main") else {
+            return;
+        };
+        let desktop = handle.state::<Desktop>();
+        let visible = window.is_visible().unwrap_or(false);
+        let focused = window.is_focused().unwrap_or(false);
+        let recently_focused = desktop.was_focused_recently(GRAB_BLUR_TOLERANCE);
+        match quick_toggle_action(visible, focused, recently_focused) {
+            QuickToggleAction::Hide => {
+                let _ = hide_webview_window(&handle, &window);
+            }
+            QuickToggleAction::Focus => {
+                present(&handle, &window, token.as_deref());
+                let _ = window.emit("panel-revealed", Opening::Focus);
+            }
+            QuickToggleAction::RevealQuick => {
+                present(&handle, &window, token.as_deref());
+                let _ = window.emit("panel-revealed", Opening::Quick);
+            }
+        }
+    });
+}
+
+pub fn on_window_focus_changed(app: &AppHandle, focused: bool) {
+    let desktop = app.state::<Desktop>();
+    let epoch = desktop.focus_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+    if focused {
+        desktop.is_focused.store(true, Ordering::SeqCst);
+        *desktop.last_blur.lock().unwrap() = None;
+        return;
+    }
+    desktop.is_focused.store(false, Ordering::SeqCst);
+    let now = Instant::now();
+    *desktop.last_blur.lock().unwrap() = Some(now);
+    if desktop.always_on_top.load(Ordering::SeqCst)
+        || desktop.native_dialog_depth.load(Ordering::SeqCst) > 0
+    {
+        return;
+    }
+    let wait = blur_hide_wait(
+        now,
+        *desktop.last_revealed.lock().unwrap(),
+        *desktop.last_dialog_closed.lock().unwrap(),
+    );
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(wait).await;
+        let app = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            let desktop = app.state::<Desktop>();
+            if desktop.focus_epoch.load(Ordering::SeqCst) != epoch
+                || desktop.always_on_top.load(Ordering::SeqCst)
+                || desktop.native_dialog_depth.load(Ordering::SeqCst) > 0
+            {
+                return;
+            }
+            if let Some(at) = *desktop.last_dialog_closed.lock().unwrap()
+                && at.elapsed() < DIALOG_BLUR_GRACE
+            {
+                return;
+            }
+            let Some(window) = app.get_webview_window("main") else {
+                return;
+            };
+            if window.is_visible().unwrap_or(false) && !window.is_focused().unwrap_or(false) {
+                let _ = window.emit("panel-blur-hide", ());
+            }
+        });
+    });
+}
 
 pub fn reveal(app: &AppHandle, token: Option<String>, opening: Opening) {
     let handle = app.clone();
@@ -234,13 +432,13 @@ pub fn reveal(app: &AppHandle, token: Option<String>, opening: Opening) {
             return;
         };
         match opening {
-            Opening::Quick => {
-                present(&window, token.as_deref());
+            Opening::Quick | Opening::Focus => {
+                present(&handle, &window, token.as_deref());
                 let _ = window.emit("panel-revealed", opening);
             }
             Opening::Panel if window.is_visible().unwrap_or(true) => {
                 let _ = window.emit("panel-revealed", opening);
-                present(&window, token.as_deref());
+                present(&handle, &window, token.as_deref());
             }
             // A window hidden with an empty session waits in its launcher shape. The page grows it
             // back and answers "panel-ready"; showing it only then keeps the launcher's size, and
@@ -254,7 +452,7 @@ pub fn reveal(app: &AppHandle, token: Option<String>, opening: Opening) {
                     let (app, token) = (handle.clone(), token.clone());
                     let _ = handle.run_on_main_thread(move || {
                         if let Some(window) = app.get_webview_window("main") {
-                            present(&window, token.as_deref());
+                            present(&app, &window, token.as_deref());
                         }
                     });
                 };
@@ -273,7 +471,11 @@ pub fn reveal(app: &AppHandle, token: Option<String>, opening: Opening) {
 }
 
 /// Shows the window and gives it focus. Runs on the main thread.
-fn present(window: &WebviewWindow, token: Option<&str>) {
+fn present(app: &AppHandle, window: &WebviewWindow, token: Option<&str>) {
+    let desktop = app.state::<Desktop>();
+    desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
+    *desktop.last_revealed.lock().unwrap() = Some(Instant::now());
+    let always_on_top = desktop.always_on_top.load(Ordering::SeqCst);
     #[cfg(target_os = "linux")]
     if let Some(token) = token
         && let Ok(gtk_window) = window.gtk_window()
@@ -285,6 +487,9 @@ fn present(window: &WebviewWindow, token: Option<&str>) {
     let _ = token;
     let _ = window.unminimize();
     let _ = window.show();
+    if always_on_top {
+        let _ = window.set_always_on_top(true);
+    }
     let _ = window.set_focus();
     #[cfg(target_os = "windows")]
     if let Ok(hwnd) = window.hwnd() {
@@ -300,8 +505,14 @@ fn present(window: &WebviewWindow, token: Option<&str>) {
 
 #[cfg(test)]
 mod tests {
-    use super::Opening;
-    use std::str::FromStr;
+    use super::{
+        BLUR_HIDE_DELAY, DIALOG_BLUR_GRACE, Opening, QuickToggleAction, REVEAL_BLUR_GRACE,
+        blur_hide_wait, quick_toggle_action,
+    };
+    use std::{
+        str::FromStr,
+        time::{Duration, Instant},
+    };
     use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut};
     use velt_core::config::DEFAULT_SHORTCUT;
 
@@ -323,8 +534,45 @@ mod tests {
         assert_eq!(launch(&["velt", "--background"]), Opening::Panel);
         assert_eq!(launch(&["velt", "--activation-token=abc"]), Opening::Panel);
         assert_eq!(launch(&["velt", "--show"]), Opening::Quick);
-        assert_eq!(launch(&["velt", "--show", "--activation-token=abc"]), Opening::Quick);
+        assert_eq!(
+            launch(&["velt", "--show", "--activation-token=abc"]),
+            Opening::Quick
+        );
         // The program name is not an argument.
         assert_eq!(launch(&["--show"]), Opening::Panel);
+    }
+
+    #[test]
+    fn quick_toggle_hides_focused_focuses_unfocused_and_reveals_hidden() {
+        assert_eq!(
+            quick_toggle_action(false, false, false),
+            QuickToggleAction::RevealQuick
+        );
+        assert_eq!(
+            quick_toggle_action(false, true, true),
+            QuickToggleAction::RevealQuick
+        );
+        assert_eq!(
+            quick_toggle_action(true, true, false),
+            QuickToggleAction::Hide
+        );
+        assert_eq!(
+            quick_toggle_action(true, false, true),
+            QuickToggleAction::Hide
+        );
+        assert_eq!(
+            quick_toggle_action(true, false, false),
+            QuickToggleAction::Focus
+        );
+    }
+
+    #[test]
+    fn blur_hide_wait_respects_reveal_and_dialog_grace_windows() {
+        let now = Instant::now();
+        assert_eq!(blur_hide_wait(now, None, None), BLUR_HIDE_DELAY);
+        assert_eq!(blur_hide_wait(now, Some(now), None), REVEAL_BLUR_GRACE);
+        assert_eq!(blur_hide_wait(now, None, Some(now)), DIALOG_BLUR_GRACE);
+        let old = now.checked_sub(Duration::from_secs(5));
+        assert_eq!(blur_hide_wait(now, old, old), BLUR_HIDE_DELAY);
     }
 }

@@ -21,6 +21,7 @@ export function mountAppShell(): AppShellDom {
     <div id="voice-pill" class="voice-pill" hidden><span class="voice-dot" aria-hidden="true"></span><span id="voice-pill-text"></span></div>
     <div class="window-actions">
       <button type="button" class="icon-button" id="new-chat-button" data-action="new" data-label="app.new_chat">${icon("plus")}</button>
+      <button type="button" class="icon-button pin-button" id="pin-panel-button" data-action="toggle-pin" aria-pressed="false" data-label="app.pin" data-title="app.pin">${icon("pin")}</button>
       <button type="button" class="icon-button" id="settings-button" data-action="settings" data-label="app.settings">${icon("settings-2")}</button>
       <span class="divider"></span>
       <button type="button" class="icon-button" data-action="hide" data-label="app.hide" data-title="app.hide_hint">${icon("x")}</button>
@@ -138,6 +139,7 @@ export function mountAppShell(): AppShellDom {
     <div id="cmd-menu" class="popover cmd-menu" role="listbox" hidden></div>
     </div>
     <div class="suggestions" id="suggestions">
+      <span id="suggest-commands" class="suggest-commands"></span>
       <button type="button" class="suggestion" data-action="suggest-screenshot">${icon("image")}<span data-text="app.suggest_screenshot"></span>${keycaps([primary, "V"])}</button>
       <button type="button" class="suggestion" data-action="suggest-clipboard">${icon("clipboard")}<span data-text="app.suggest_clipboard"></span></button>
       <button type="button" class="suggestion" id="suggest-skill" data-action="choose-skill" hidden>${icon("book-open")}<span id="suggest-skill-name"></span></button>
@@ -155,7 +157,11 @@ export function mountAppShell(): AppShellDom {
       </div>
       <div class="foot-right">
         <span class="foot-keys panel-keys">${keycaps(["↵"])}<span data-text="key.send"></span>${keycaps(["⇧", "↵"])}<span data-text="key.new_line"></span></span>
-        <span class="foot-keys launcher-keys">${keycaps(["↵"])}<span data-text="key.ask"></span>${keycaps(["@"])}<span data-text="key.context"></span>${keycaps(["/"])}<span data-text="key.skills"></span>${keycaps(["Esc"])}<span data-text="key.hide"></span></span>
+        <span class="foot-keys launcher-keys">${keycaps(["↵"])}<span data-text="key.ask"></span>${keycaps(["#"])}<span data-text="key.commands"></span>${keycaps(["@"])}<span data-text="key.context"></span>${keycaps(["/"])}<span data-text="key.skills"></span>${keycaps(["Esc"])}<span data-text="key.hide"></span></span>
+        <span class="launcher-actions">
+          <button type="button" class="foot-mode-button launcher-pin" id="launcher-pin-button" data-action="toggle-pin" aria-pressed="false" data-label="app.pin" data-title="app.pin">${icon("pin")}</button>
+          <button type="button" class="foot-mode-button launcher-expand" id="expand-panel-button" data-action="expand-panel" data-label="app.open_full_app">${icon("maximize-2")}<span data-text="app.open_full_app_short"></span></button>
+        </span>
         <span id="shortcut" hidden></span>
       </div>
     </footer>
@@ -168,7 +174,7 @@ export function mountAppShell(): AppShellDom {
   <div class="settings-shell">
     <div class="settings-head"><h1 id="settings-title" data-text="app.settings"></h1><button type="button" class="icon-button" data-settings="close" data-label="app.close_settings" data-title="app.close_settings">${icon("x")}</button></div>
     <div class="tabs" role="tablist" data-label="app.settings_sections">
-      ${([["connections", "plug"], ["skills", "book-open"], ["tools", "globe"], ["voice", "mic"], ["general", "settings-2"]] as const).map(([tab, glyph]) =>
+      ${([["connections", "plug"], ["commands", "terminal"], ["skills", "book-open"], ["tools", "globe"], ["voice", "mic"], ["general", "settings-2"]] as const).map(([tab, glyph]) =>
         `<button type="button" role="tab" id="tab-${tab}" data-settings="tab" data-tab="${tab}" aria-controls="settings-content">${icon(glyph)}<span data-text="tab.${tab}"></span></button>`).join("")}
     </div>
     <div id="settings-content" class="settings-content" role="tabpanel"></div>

@@ -1,8 +1,9 @@
-import { escape, icon, required } from "../lib/dom";
+import { escape, icon, required, safeIcon } from "../lib/dom";
 import { messageText, t } from "../lib/i18n";
 import { syncAnswerBlocks } from "../lib/markdown";
 import {
-  appState, CONNECTION_ERROR_KEYS, currentProfile, ROUTE_ERROR_KEYS, SKILL_ERROR_KEYS, TOOLS_ERROR_KEYS,
+  appState, COMMAND_ERROR_KEYS, CONNECTION_ERROR_KEYS, currentProfile, ROUTE_ERROR_KEYS, SKILL_ERROR_KEYS,
+  TOOLS_ERROR_KEYS,
 } from "../state/store";
 import type { Citation, Event, Step, Turn } from "../types";
 import type { AppContext } from "./context";
@@ -32,6 +33,9 @@ function recoveryButtonMarkup(turn: Turn): string {
   }
   if (SKILL_ERROR_KEYS.has(key)) {
     return `<button type="button" class="quiet" data-action="recover-skills">${escape(t("app.open_skills"))}</button>`;
+  }
+  if (COMMAND_ERROR_KEYS.has(key)) {
+    return `<button type="button" class="quiet" data-action="recover-commands">${escape(t("app.open_commands"))}</button>`;
   }
   if (ROUTE_ERROR_KEYS.has(key)) {
     return `<button type="button" class="quiet" data-action="new">${escape(t("app.new_chat"))}</button>`;
@@ -69,6 +73,13 @@ function sentContextMarkup(turn: Turn) {
     items.push(`<span>${icon("mic")}${escape(label)}</span>`);
   }
   for (const name of turn.attachments) items.push(`<span>${icon("paperclip")}${escape(name)}</span>`);
+  if (turn.command) {
+    const details = [
+      turn.command.isolated ? t("cmd.chip_one_shot") : null,
+      turn.command.profile_name ?? null,
+    ].filter(Boolean).join(" · ");
+    items.push(`<span class="sent-command"${details ? ` title="${escape(details)}"` : ""}>${icon(safeIcon(turn.command.icon))}<span class="cmd-mono">#${escape(turn.command.slug)}</span></span>`);
+  }
   if (turn.skill) {
     items.push(`<span${turn.skill_revision ? ` title="${escape(turn.skill_revision)}"` : ""}>${icon("book-open")}${escape(turn.skill)}</span>`);
   }

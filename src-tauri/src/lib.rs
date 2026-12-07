@@ -10,12 +10,16 @@ mod vault;
 
 use audio::AudioService;
 use desktop::Desktop;
-use state::ManagedAudio;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Emitter, Manager, WindowEvent};
 use updater::UpdaterService;
 use vault::NativeVault;
-use velt_core::{config::Config, session::Assistant, skills::Skills};
+use velt_core::{
+    commands::{CommandUsageStore, Commands},
+    config::Config,
+    session::Assistant,
+    skills::Skills,
+};
 
 fn activation_token(args: &[String]) -> Option<String> {
     args.iter()
@@ -45,34 +49,45 @@ pub fn run() {
 
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
-            desktop::reveal(
-                app,
-                activation_token(&args),
-                desktop::Opening::from_launch_args(&args),
-            );
+            let token = activation_token(&args);
+            match desktop::Opening::from_launch_args(&args) {
+                desktop::Opening::Quick => desktop::toggle_quick(app, token),
+                opening => desktop::reveal(app, token, opening),
+            }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             let handle = app.handle().clone();
-            let config = Config::open(
-                app.path().app_config_dir()?.join("settings.json"),
-                Box::new(NativeVault),
-            )?;
+            let config_dir = app.path().app_config_dir()?;
+            let local_data_dir = app.path().app_local_data_dir()?;
+            let config = Config::open(config_dir.join("settings.json"), Box::new(NativeVault))?;
             let shortcut = config.view().shortcut;
+            let always_on_top = config.always_on_top();
             let language = config.language();
-            let library: PathBuf = app.path().app_local_data_dir()?.join("skills");
+            let library: PathBuf = local_data_dir.join("skills");
+            let prompt_commands = Commands::open(config_dir.join("commands.json"))?;
+            let command_usage = CommandUsageStore::open(local_data_dir.join("command_usage.json"));
             let events = handle.clone();
-            let assistant = Arc::new(Assistant::new(config, Skills::new(library), move |event| {
-                let _ = events.emit_to("main", "assistant-event", event);
-            })?);
+            let assistant = Arc::new(Assistant::with_commands(
+                config,
+                Skills::new(library),
+                prompt_commands,
+                command_usage,
+                move |event| {
+                    let _ = events.emit_to("main", "assistant-event", event);
+                },
+            )?);
             let updater = UpdaterService::new(&handle, Arc::clone(&assistant), portable_mode);
             let audio = Arc::new(AudioService::new(Arc::clone(&assistant))?);
             app.manage(assistant);
             app.manage(Arc::clone(&updater));
             app.manage(audio);
-            app.manage(Desktop::new(shortcut.clone()));
+            app.manage(Desktop::new(shortcut.clone(), always_on_top));
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_always_on_top(always_on_top);
+            }
             if desktop::init(&handle).is_ok() {
                 desktop::bind(&handle, shortcut);
             }
@@ -89,13 +104,15 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let handle = window.app_handle();
-                handle.state::<ManagedAudio>().on_panel_hidden(handle);
-                let _ = window.hide();
+                desktop::hide_window(window.app_handle());
             }
+            WindowEvent::Focused(focused) => {
+                desktop::on_window_focus_changed(window.app_handle(), *focused);
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
@@ -109,6 +126,7 @@ pub fn run() {
             commands::settings::set_shortcut,
             commands::settings::set_language,
             commands::settings::set_follow_ups,
+            commands::settings::set_always_on_top,
             commands::settings::set_appearance,
             commands::updates::get_update_state,
             commands::updates::check_for_updates,
@@ -163,7 +181,14 @@ pub fn run() {
             commands::skills::skill_reference,
             commands::skills::remove_skill_reference,
             commands::skills::delete_skill,
-            commands::skills::export_skill
+            commands::skills::export_skill,
+            commands::prompt_commands::list_commands,
+            commands::prompt_commands::save_command,
+            commands::prompt_commands::toggle_command,
+            commands::prompt_commands::reset_command,
+            commands::prompt_commands::delete_command,
+            commands::prompt_commands::export_commands,
+            commands::prompt_commands::import_commands
         ])
         .run(context);
     if let Err(error) = result {

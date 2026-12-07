@@ -4,11 +4,12 @@ Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick c
 
 ## Features
 
-- **Fast floating panel:** Summon and hide Velt from anywhere with a global shortcut while preserving your active session in memory.
+- **Fast floating panel:** Toggle Velt open and hidden from anywhere with `Ctrl+Shift+Space` (auto-hides when focus moves away, or pin it with **Keep always in front**) while preserving your active session in memory.
 - **Bring your own provider:** Connect **OpenAI**, **Anthropic**, **OpenRouter**, or any **OpenAI-compatible** endpoint (Chat Completions or Responses API) with dynamic model catalog loading or manual model IDs.
 - **Screenshots & attachments:** Paste screenshots from the clipboard, drag and drop files onto the panel, or attach images and text files directly.
 - **Cited web search:** Use hosted OpenAI/Anthropic web search or connect **Brave Search**, **Serper.dev**, **Exa**, or **Tavily** for tool-driven web answers with clickable citations.
-- **Reusable skills:** Create, edit, and import `SKILL.md` prompts with optional Markdown reference files and activate them per turn.
+- **Quick prompt commands (`#`):** Built-in one-shot text commands (`#toes`, `#toen`, `#explain`, `#rewrite`, `#extend`, `#fix`, `#shorten`, `#define`) plus custom user commands with fuzzy/alias/frecency autocomplete, fast isolated execution, and in-place editing/reset in **Settings → Commands**.
+- **Reusable skills (`/`):** Create, edit, and import `SKILL.md` prompts with optional Markdown reference files and activate them per turn.
 - **Voice Mode (Fish Audio):** Opt-in dictation (`transcribe-2-pro`), per-reply Read-Aloud, and low-latency hands-free or push-to-talk Voice Calls (`transcribe-stream-2` + `s3-pro`, `drama-3`, or `s3-pro-free`) with local WebRTC echo cancellation (`sonora`), neural VAD (`earshot`), and automatic same-language replies.
 - **Secure local credentials:** API keys are stored in your OS credential store (Secret Service on Linux, Keychain on macOS, Windows Credential Manager on Windows) or kept in memory for the current session only.
 - **Bilingual UI:** Switch between **English** and **Español** directly from Settings.
@@ -161,6 +162,7 @@ Built packages are placed under `target/release/bundle/`.
 | Interrupt assistant speech (in call) | `Ctrl+.` (Linux/Windows) / `Cmd+.` (macOS), or speak to barge in |
 | Push-to-Talk (when PTT enabled) | Hold `Space` while in Voice Call |
 | Open Settings | `Ctrl+,` (Linux/Windows) / `Cmd+,` (macOS) |
+| Copy latest reply | `Ctrl+Shift+C` (Linux/Windows) / `Cmd+Shift+C` (macOS) |
 | Zoom in / out / reset | `Ctrl`/`Cmd` + `+` / `-` / `0` |
 
 > On Wayland desktops where global shortcuts must be configured in system settings, **Settings → General** shows the current binding status and instructions for binding `velt --show`.
@@ -178,10 +180,10 @@ Built packages are placed under `target/release/bundle/`.
    - **Brave Search**, **Serper.dev**, **Exa**, or **Tavily:** Add a saved or session key for that provider and make sure **Function calling** is enabled on your connection.
 3. Ask normally in the composer—the footer displays the active search provider, and answers that query the web include clickable source links.
 
-### 5. Skills
+### 5. Quick Prompt Commands (`#`) & Skills (`/`)
 
-- Open **Settings → Skills** to create, edit, import, or delete `SKILL.md` files and attach Markdown references.
-- Pick a skill from the composer before sending a message and optionally include its reference files for that turn.
+- **Quick commands (`#`):** Type `#` in the composer for fast one-shot text tasks (for example, `#toen epítome`, `#toes ...`, `#explain ...`, `#rewrite ...`, `#extend ...`, `#fix ...`, `#shorten ...`, `#define ...`). Commands run isolated with web search off by default for instant, concise output. Open **Settings → Commands** to edit built-ins (with 1-click Reset), disable them, pin a fast connection profile, import/export JSON, or add your own custom `#` commands.
+- **Skills (`/`):** Open **Settings → Skills** to create, edit, import, or delete multi-step `SKILL.md` workflows with optional Markdown reference files, and activate them via `/` or `@`.
 
 ### 6. Voice Mode (Fish Audio)
 
@@ -201,7 +203,7 @@ Built packages are placed under `target/release/bundle/`.
 - Switch between **English** and **Español** in **Settings → General → Interface language**.
 - Conversations live in memory for the current session; use **Stop**, **Retry**, **Copy**, or **New chat** inside the panel, and **Quit** to end the session.
 - **Data locations:**
-  - Settings: OS application config directory (`$XDG_CONFIG_HOME/io.velt.desktop/settings.json` on Linux, `~/Library/Application Support/io.velt.desktop/settings.json` on macOS, `%APPDATA%\io.velt.desktop\settings.json` on Windows).
+  - Settings & commands: OS application config directory (`$XDG_CONFIG_HOME/io.velt.desktop/{settings,commands}.json` on Linux, `~/Library/Application Support/io.velt.desktop/{settings,commands}.json` on macOS, `%APPDATA%\io.velt.desktop\{settings,commands}.json` on Windows).
   - Skills: `$XDG_DATA_HOME/io.velt.desktop/skills/` (default `~/.local/share/io.velt.desktop/skills/`) on Linux, `~/Library/Application Support/io.velt.desktop/skills/` on macOS, `%LOCALAPPDATA%\io.velt.desktop\skills\` on Windows.
   - Portable executable (`_portable.exe`, or `--portable` / sibling `velt.portable`): stores `settings.json`, `skills\`, and WebView2 data in `velt-data\` next to the executable.
   - API keys: OS credential store (Secret Service / macOS Keychain / Windows Credential Manager) unless set to session-only.

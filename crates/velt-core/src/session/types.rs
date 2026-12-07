@@ -62,6 +62,16 @@ pub struct Step {
     pub ended_ms: Option<u64>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct TurnCommand {
+    pub id: String,
+    pub slug: String,
+    pub icon: String,
+    pub isolated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_name: Option<String>,
+}
+
 #[derive(Clone, Serialize)]
 pub struct Turn {
     pub id: String,
@@ -71,6 +81,8 @@ pub struct Turn {
     pub attachments: Vec<String>,
     pub skill: Option<String>,
     pub skill_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<TurnCommand>,
     pub state: &'static str,
     pub status: Option<Message>,
     pub search_service: Option<&'static str>,
@@ -185,11 +197,17 @@ pub(super) struct Replay {
 pub(super) struct Frozen {
     pub(super) profile: Profile,
     pub(super) input: Input,
+    pub(super) display_question: String,
     pub(super) tools: Vec<Tool>,
     pub(super) search_provider: Option<SearchProvider>,
     pub(super) voice_mode: bool,
     pub(super) expressive_cues: bool,
     pub(super) spoken_ms: Option<u64>,
+    pub(super) command: Option<TurnCommand>,
+    pub(super) command_system: Option<String>,
+    pub(super) isolated: bool,
+    pub(super) skip_follow_ups: bool,
+    pub(super) skip_history_commit: bool,
 }
 
 impl Frozen {

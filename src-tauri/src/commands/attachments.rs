@@ -15,7 +15,7 @@ use velt_core::{
 #[tauri::command]
 pub(crate) async fn attach_file(handle: AppHandle, app: State<'_, Managed>) -> Result<Snapshot> {
     let app = app.inner().clone();
-    dialog_worker(move || {
+    dialog_worker(handle, move |handle| {
         let language = app.config.language();
         let selected = handle
             .dialog()

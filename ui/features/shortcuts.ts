@@ -1,6 +1,6 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { ipc } from "../ipc/commands";
-import { confirmAction, MODIFIER_CODES, required } from "../lib/dom";
+import { confirmAction, matchesGlobalShortcut, MODIFIER_CODES, required } from "../lib/dom";
 import { t } from "../lib/i18n";
 import { flashCopied, setStatus, task } from "../shell/status";
 import { dismissUpdateBanner } from "../shell/updates";
@@ -31,6 +31,7 @@ export function createShortcuts(
       dismissUpdateBanner();
     }
     if (action === "manage-skills" || action === "recover-skills") ctx.showSettings("skills");
+    if (action === "recover-commands") ctx.showSettings("commands");
     if (action === "recover-connection") {
       ctx.showSettings("connections", appState.session.profile_id ?? appState.settings.selected_profile);
     }
@@ -72,7 +73,14 @@ export function createShortcuts(
     if (action === "listen-pause") await ctx.toggleReadAloudPause();
     if (action === "dismiss-alert") setStatus();
     if (action === "new") await ctx.newChat();
+    if (action === "expand-panel") {
+      ctx.showPopup(null);
+      await ctx.exitLauncher();
+      ctx.sizeQuestion();
+      ctx.dom.question.focus();
+    }
     if (action === "hide") await ctx.hidePanel();
+    if (action === "toggle-pin") await ctx.toggleAlwaysOnTop();
     if (action === "toggle-search") await ctx.toggleSearch();
     if (action === "suggest-screenshot" || action === "suggest-clipboard") {
       // Attach from the clipboard and draft the request; the reader sends it with Enter.
@@ -104,6 +112,11 @@ export function createShortcuts(
     if (action === "remove-attachment") {
       ctx.setSession(await ipc.removeAttachment(id));
       ctx.dom.question.focus();
+    }
+    if (action === "clear-command") ctx.clearActiveCommand();
+    if (action === "use-command" && id) {
+      const cmd = appState.commands.find((entry) => entry.id === id && entry.enabled);
+      if (cmd) ctx.useCommand(cmd);
     }
     if (action === "clear-skill") {
       appState.chosenSkill = undefined;
@@ -208,6 +221,17 @@ export function createShortcuts(
           return;
         }
       }
+      if (
+        isTauri()
+        && !ctx.isRecordingShortcut()
+        && !event.repeat
+        && performance.now() - appState.lastRevealedAt > 200
+        && matchesGlobalShortcut(event, appState.shortcut)
+      ) {
+        event.preventDefault();
+        void task(() => ctx.hidePanel());
+        return;
+      }
       const openDialogs = document.querySelectorAll("dialog[open]");
       if (openDialogs.length) {
         if (
@@ -291,6 +315,34 @@ export function createShortcuts(
         && ctx.isCallSpacePttTarget(event.target)
       ) {
         ctx.handleSpacePttDown(event);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "c") {
+        const selection = window.getSelection()?.toString();
+        if (!selection) {
+          const latest = [...appState.session.turns].reverse().find((turn) => turn.state === "complete" && turn.answer.trim());
+          if (latest) {
+            event.preventDefault();
+            if (!event.repeat) {
+              void task(async () => {
+                await ipc.copyText(latest.answer);
+                setStatus(t("app.copied"));
+              });
+            }
+            return;
+          }
+        }
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j" && appState.launcher) {
+        event.preventDefault();
+        if (!event.repeat) {
+          void task(async () => {
+            ctx.showPopup(null);
+            await ctx.exitLauncher();
+            ctx.sizeQuestion();
+            ctx.dom.question.focus();
+          });
+        }
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "n") {

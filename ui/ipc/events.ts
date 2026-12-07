@@ -10,6 +10,8 @@ export interface DesktopEventHandlers {
   onRequestUpdateRestart: () => void;
   onShortcutStatus: (shortcut: Shortcut) => void;
   onPanelRevealed: (opening: Opening) => void;
+  onPanelHidden: () => void;
+  onBlurHide: () => void;
   onDragHover: (active: boolean) => void;
   onDragDrop: (paths: string[]) => void;
 }
@@ -27,6 +29,8 @@ export async function subscribeDesktopEvents(handlers: DesktopEventHandlers): Pr
   await listen("request-update-restart", () => handlers.onRequestUpdateRestart());
   await listen<Shortcut>("shortcut-status", ({ payload }) => handlers.onShortcutStatus(payload));
   await listen<Opening>("panel-revealed", ({ payload }) => handlers.onPanelRevealed(payload));
+  await listen("panel-hidden", () => handlers.onPanelHidden());
+  await listen("panel-blur-hide", () => handlers.onBlurHide());
   await getCurrentWebview().onDragDropEvent((event) => {
     const payload = event.payload;
     if (document.querySelector("dialog[open]")) {

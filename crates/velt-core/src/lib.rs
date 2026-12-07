@@ -2,6 +2,7 @@
 
 pub mod attachments;
 pub mod audio;
+pub mod commands;
 pub mod config;
 pub(crate) mod http;
 pub mod locale;

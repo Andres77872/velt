@@ -65,6 +65,7 @@ const ctx: AppContext = {
   setSession: (next, restoreDraft) => composer.setSession(next, restoreDraft),
   setSettings: (value) => composer.setSettings(value),
   setSkills: (values) => composer.setSkills(values),
+  setCommands: (values) => composer.setCommands(values),
   applyUpdateState(snapshot: UpdateSnapshot) {
     appState.updateSnapshot = snapshot;
     renderUpdateChrome();
@@ -94,17 +95,21 @@ const ctx: AppContext = {
   renderDictationModeOptions: () => popovers.renderDictationModeOptions(),
   selectDictationModeQuick: (mode) => popovers.selectDictationModeQuick(mode),
   useSkill: (skill) => popovers.useSkill(skill),
+  useCommand: (command) => popovers.useCommand(command),
+  clearActiveCommand: () => popovers.clearActiveCommand(),
   handlePopupKeydown: (event) => popovers.handlePopupKeydown(event),
   handleCommandKeydown: (event) => popovers.handleCommandKeydown(event),
   attachFrom: (action) => popovers.attachFrom(action),
 
   exitLauncher: () => launcher.exit(),
   async hidePanel() {
+    popovers.showPopup(null);
     await ipc.hidePanel();
     // Hidden with an empty session: shrink to the launcher now so the next reveal shows it without a resize.
     if (launcher.eligible()) await launcher.enter();
   },
   toggleSearch: () => composer.toggleSearch(),
+  toggleAlwaysOnTop: () => composer.toggleAlwaysOnTop(),
 
   openAttachmentPreview: (id) => attachments.openAttachmentPreview(id),
   importPastedImage: (file, quietIfEmpty) => attachments.importPastedImage(file, quietIfEmpty),
@@ -183,6 +188,32 @@ function probeClipboardSoon() {
 }
 window.addEventListener("focus", probeClipboardSoon);
 
+// Native <select> popups (especially on WebKitGTK) temporarily blur the window while open;
+// track open select menus so auto-hide on focus loss does not dismiss Velt mid-selection.
+let selectPopupOpen = false;
+document.addEventListener("pointerdown", (event) => {
+  selectPopupOpen = event.target instanceof HTMLSelectElement;
+}, true);
+document.addEventListener("keydown", (event) => {
+  if (
+    event.target instanceof HTMLSelectElement
+    && (event.key === " " || event.key === "Enter" || event.key === "ArrowDown" || event.key === "ArrowUp")
+  ) {
+    selectPopupOpen = true;
+  } else if (event.key === "Escape") {
+    selectPopupOpen = false;
+  }
+}, true);
+document.addEventListener("change", (event) => {
+  if (event.target instanceof HTMLSelectElement) selectPopupOpen = false;
+}, true);
+document.addEventListener("focusout", (event) => {
+  if (event.target instanceof HTMLSelectElement) selectPopupOpen = false;
+}, true);
+window.addEventListener("focus", () => {
+  selectPopupOpen = false;
+});
+
 feed.bind();
 popovers.bind();
 attachments.bind();
@@ -221,15 +252,27 @@ async function initialize() {
       panel?.syncShortcut();
     },
     onPanelRevealed: (opening) => {
+      appState.lastRevealedAt = performance.now();
+      selectPopupOpen = false;
       if (!document.querySelector("dialog[open]")) dom.question.focus();
       probeClipboardSoon();
       // Only the global shortcut asks for the quick input; the tray and a launch ask for the panel.
-      // A hidden window is shown once this answer arrives, so it never appears launcher-sized.
+      // `focus` brings an already-visible window forward without reshaping it.
       if (opening === "panel") void launcher.openPanel().finally(() => announcePanelReady().catch(() => {}));
       void ipc.getSession().then((value) => {
         composer.setSession(value);
         if (opening === "quick" && launcher.eligible()) void launcher.enter();
       }).catch(() => {});
+    },
+    onPanelHidden: () => {
+      selectPopupOpen = false;
+      popovers.showPopup(null);
+      if (launcher.eligible()) void launcher.enter();
+    },
+    onBlurHide: () => {
+      if (!appState.settings.always_on_top && !selectPopupOpen) {
+        void ctx.hidePanel();
+      }
     },
     onDragHover: (active) => attachments.setDropActive(active),
     onDragDrop: (paths) => {
@@ -248,6 +291,7 @@ async function initialize() {
   localizeMarkup(dom.root);
   composer.updateDynamicHints();
   appState.skills = data.skills;
+  appState.commands = data.commands;
   appState.shortcut = data.shortcut;
   appState.updateSnapshot = data.update;
   appState.voice = data.voice;
@@ -256,6 +300,8 @@ async function initialize() {
     onSettings: (value) => composer.setSettings(value),
     onSkills: (value) => composer.setSkills(value),
     onSkill: (skill) => popovers.useSkill(skill),
+    onCommands: (value) => composer.setCommands(value),
+    onCommand: (command) => popovers.useCommand(command),
     onUpdateState: (snapshot) => ctx.applyUpdateState(snapshot),
     onRequestRestart: (version) => ctx.confirmRestartForUpdate(version),
     onShowUpdateGuide: async (onStatus) => {

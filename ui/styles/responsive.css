@@ -12,11 +12,12 @@
   .voice-dock-controls .secondary, .voice-end-btn, .dictation-actions .primary { padding-inline: 8px; }
   .voice-pill { max-width: 38%; padding-inline: 8px; }
   .ptt-inline .dictation-hint:not(.cancel-text), .dictation-bar:not(.transcribing) .dictation-hint { display: none; }
-  .foot-mode-button #dictation-mode-label { display: none; }
+  .foot-mode-button #dictation-mode-label, .launcher-expand > span { display: none; }
 }
 @container panel (max-width: 440px) {
   .session-info > span:first-child { display: none; }
   .foot-keys > span:not(.keys) { display: none; }
+  .cmd-arg { display: none; }
   .send-group { gap: var(--space-2); }
 }
 

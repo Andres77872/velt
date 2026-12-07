@@ -81,6 +81,10 @@ export class GeneralTab {
             <label class="check"><input type="checkbox" role="switch" id="follow-ups" aria-describedby="follow-ups-detail" ${appState.settings.follow_ups ? "checked" : ""}> ${escape(t("general.follow_ups"))}</label>
             <p id="follow-ups-detail" class="muted">${escape(t("general.follow_ups_detail"))}</p>
           </div>
+          <div class="switch-row">
+            <label class="check"><input type="checkbox" role="switch" id="always-on-top" aria-describedby="always-on-top-detail" ${appState.settings.always_on_top ? "checked" : ""}> ${escape(t("general.always_on_top"))}</label>
+            <p id="always-on-top-detail" class="muted">${escape(t("general.always_on_top_detail"))}</p>
+          </div>
         </section>
         <form data-form="shortcut" class="stack general-section">
           <h2>${escape(t("general.shortcut"))}</h2>
@@ -244,6 +248,14 @@ export class GeneralTab {
     if (input.isConnected) input.checked = Boolean(appState.settings.follow_ups);
   }
 
+  private async changeAlwaysOnTop(input: HTMLInputElement) {
+    const enabled = input.checked;
+    await this.ctx.runScoped("always-on-top", null, async () => {
+      this.ctx.replaceSettings(await ipc.setAlwaysOnTop(enabled));
+    });
+    if (input.isConnected) input.checked = Boolean(appState.settings.always_on_top);
+  }
+
   private async changeAppearance(appearance: Appearance, button: HTMLButtonElement) {
     await this.ctx.runScoped("appearance", button, async () => {
       this.ctx.replaceSettings(await ipc.setAppearance(appearance));
@@ -281,6 +293,10 @@ export class GeneralTab {
     }
     if (target instanceof HTMLInputElement && target.id === "follow-ups") {
       void this.changeFollowUps(target);
+      return true;
+    }
+    if (target instanceof HTMLInputElement && target.id === "always-on-top") {
+      void this.changeAlwaysOnTop(target);
       return true;
     }
     return false;

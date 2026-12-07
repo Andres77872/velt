@@ -608,9 +608,12 @@ fn follow_ups_and_appearance_default_off_and_system_for_older_settings_files() {
     let initial = config.view();
     assert!(!initial.follow_ups);
     assert!(!config.follow_ups());
+    assert!(!initial.always_on_top);
+    assert!(!config.always_on_top());
     assert_eq!(initial.appearance, Appearance::System);
     let wire = serde_json::to_value(&initial).unwrap();
     assert_eq!(wire["follow_ups"], json!(false));
+    assert_eq!(wire["always_on_top"], json!(false));
     assert_eq!(wire["appearance"], json!("system"));
     assert_eq!(
         wire["audio"]["dictation_shortcut"],
@@ -618,17 +621,22 @@ fn follow_ups_and_appearance_default_off_and_system_for_older_settings_files() {
     );
 
     assert!(config.set_follow_ups(true).unwrap().follow_ups);
+    assert!(config.set_always_on_top(true).unwrap().always_on_top);
+    assert!(config.always_on_top());
     assert_eq!(
         config.set_appearance(Appearance::Dark).unwrap().appearance,
         Appearance::Dark
     );
     let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(raw["follow_ups"], json!(true));
+    assert_eq!(raw["always_on_top"], json!(true));
     assert_eq!(raw["appearance"], json!("dark"));
 
     let reloaded = Config::open(path, Box::new(TestVault::default())).unwrap();
     let view = reloaded.view();
     assert!(view.follow_ups);
+    assert!(view.always_on_top);
+    assert!(reloaded.always_on_top());
     assert_eq!(view.appearance, Appearance::Dark);
     assert_eq!(view.language, Language::Spanish);
     assert_eq!(

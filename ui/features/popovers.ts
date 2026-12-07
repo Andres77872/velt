@@ -1,11 +1,13 @@
 import { ipc } from "../ipc/commands";
-import { dictationModeIcon, dictationModeLabel, escape, icon, keycaps, required } from "../lib/dom";
+import { highlightSlug, matchPromptCommands } from "../lib/command_matcher";
+import { dictationModeIcon, dictationModeLabel, escape, icon, keycaps, required, safeIcon } from "../lib/dom";
+import type { IconName } from "../lib/dom";
 import { t } from "../lib/i18n";
 import type { TextKey } from "../lib/i18n";
 import { announce, setStatus } from "../shell/status";
 import { appState, currentProfile } from "../state/store";
 import type { PopupKind } from "../state/store";
-import type { DictationMode, Skill } from "../types";
+import type { DictationMode, PromptCommand, Skill } from "../types";
 import type { AppContext } from "./context";
 
 type TriggeredPopup = Exclude<PopupKind, null | "command">;
@@ -16,19 +18,22 @@ const POPUP_ELEMENTS: Record<TriggeredPopup, { trigger: string; menu: string }> 
   "dictation-mode": { trigger: "#dictation-mode-button", menu: "#dictation-mode-menu" },
 };
 
-/** One row of the `@` (add context) or `/` (skills and commands) listbox. */
+/** One row of the `@` (context), `/` (skills and actions), or `#` (quick prompt commands) listbox. */
 interface CommandItem {
   group: TextKey;
-  glyph: Parameters<typeof icon>[0];
+  glyph: IconName;
   label: string;
+  labelHtml?: string;
+  argHint?: string;
   meta: string;
   mono: boolean;
+  requiresInput?: boolean;
   run: () => Promise<void> | void;
 }
 
 interface CommandMenu {
-  kind: "mention" | "slash";
-  /** Offset of the `@` or `/` that opened the menu. */
+  kind: "mention" | "slash" | "hash";
+  /** Offset of the `@`, `/`, or `#` that opened the menu. */
   start: number;
   items: CommandItem[];
   active: number;
@@ -36,6 +41,7 @@ interface CommandMenu {
 
 export function createPopovers(ctx: AppContext) {
   let command: CommandMenu | null = null;
+  let composing = false;
 
   function popupTrigger(which: TriggeredPopup) {
     return required(POPUP_ELEMENTS[which].trigger);
@@ -49,6 +55,14 @@ export function createPopovers(ctx: AppContext) {
     const which = appState.popup;
     if (!which) return;
     const menu = popupMenu(which);
+    // In Quick View (launcher), `#cmd-menu` participates in normal flow below the composer so
+    // `observeDock` grows the compact window cleanly without blowing open the full panel.
+    if (which === "command" && appState.launcher) {
+      menu.classList.remove("below");
+      menu.style.removeProperty("max-height");
+      menu.style.removeProperty("left");
+      return;
+    }
     // Footer menu: anchored to its own trigger.
     if (which === "dictation-mode") {
       const anchor = popupTrigger(which).getBoundingClientRect();
@@ -118,8 +132,8 @@ export function createPopovers(ctx: AppContext) {
   }
 
   function showPopup(which: PopupKind) {
-    if (which && appState.launcher) {
-      // Menus need room above the composer: grow the launcher into the panel first.
+    if (which && which !== "command" && appState.launcher) {
+      // Button popovers (Attach, Skills, Dictation) expand the launcher; inline `#cmd-menu` grows it downward.
       void ctx.exitLauncher().then(() => {
         if (appState.popup === which) positionPopup();
       });
@@ -152,6 +166,31 @@ export function createPopovers(ctx: AppContext) {
     }
   }
 
+  /** Pre-fills `#<slug> ` in `#question` while preserving any argument text already typed. */
+  function useCommand(cmd: PromptCommand) {
+    const field = ctx.dom.question;
+    const existing = field.value.replace(/^#[a-z0-9][a-z0-9_-]{0,31}[ \t]*/i, "");
+    const prefix = `#${cmd.slug} `;
+    field.value = prefix + existing;
+    const caret = existing ? field.value.length : prefix.length;
+    showPopup(null);
+    ctx.sizeQuestion();
+    ctx.saveDraftSoon();
+    ctx.renderComposer();
+    field.focus();
+    field.setSelectionRange(caret, caret);
+  }
+
+  /** Removes the leading `#<slug> ` prefix when clicking `×` on the active command chip. */
+  function clearActiveCommand() {
+    const field = ctx.dom.question;
+    field.value = field.value.replace(/^#[a-z0-9][a-z0-9_-]{0,31}[ \t\r\n]+/i, "");
+    ctx.sizeQuestion();
+    ctx.saveDraftSoon();
+    ctx.renderComposer();
+    field.focus();
+  }
+
   async function selectDictationModeQuick(mode: DictationMode) {
     showPopup(null);
     if (appState.settings.audio.dictation_mode === mode) {
@@ -175,13 +214,20 @@ export function createPopovers(ctx: AppContext) {
     return true;
   }
 
-  // ---- `@` and `/` listboxes, driven from the textarea with aria-activedescendant.
+  // ---- `#`, `@`, and `/` listboxes, driven from the textarea with aria-activedescendant.
 
-  /** The `@` or `/` token the caret is in, if any. `/` counts only at the very start of the field. */
+  /**
+   * The `#`, `/`, or `@` token the caret is in, if any.
+   * - `#` counts only at index 0 with strict `[a-z0-9_-]*` grammar so `# Heading`, `## H2`,
+   *   and `#[derive]` never trigger.
+   * - `/` counts only at index 0 for Skills and App Actions.
+   */
   function tokenAtCaret(): { kind: CommandMenu["kind"]; start: number; query: string } | null {
     const field = ctx.dom.question;
     if (field.selectionStart !== field.selectionEnd) return null;
     const before = field.value.slice(0, field.selectionStart);
+    const hash = /^#([a-z0-9_-]*)$/i.exec(before);
+    if (hash) return { kind: "hash", start: 0, query: hash[1].toLowerCase() };
     const slash = /^\/(\S*)$/.exec(before);
     if (slash) return { kind: "slash", start: 0, query: slash[1].toLowerCase() };
     const mention = /(^|\s)@(\S*)$/.exec(before);
@@ -199,6 +245,25 @@ export function createPopovers(ctx: AppContext) {
     ctx.sizeQuestion();
     ctx.saveDraftSoon();
     ctx.updateSend();
+  }
+
+  /** Completes `#<slug> ` (with trailing space), replacing the entire leading `#token` even mid-token. */
+  function acceptHashCommand(cmd: PromptCommand, executeIfZeroArg: boolean) {
+    const field = ctx.dom.question;
+    const wsIndex = field.value.search(/[ \t\r\n]/);
+    const rest = wsIndex < 0 ? "" : field.value.slice(wsIndex).replace(/^[ \t]+/, "");
+    const prefix = cmd.requires_input || rest.length > 0 ? `#${cmd.slug} ` : `#${cmd.slug}`;
+    field.value = prefix + rest;
+    const caret = prefix.length;
+    showPopup(null);
+    ctx.sizeQuestion();
+    ctx.saveDraftSoon();
+    ctx.renderComposer();
+    field.focus();
+    field.setSelectionRange(caret, caret);
+    if (executeIfZeroArg && !cmd.requires_input && !rest.trim()) {
+      void ctx.submit();
+    }
   }
 
   async function attachFrom(action: "attach-file" | "paste-image" | "paste-text") {
@@ -223,7 +288,24 @@ export function createPopovers(ctx: AppContext) {
       }));
   }
 
+  function hashItems(query: string): CommandItem[] {
+    return matchPromptCommands(query, appState.commands).map(({ command: cmd, matchedIndices, isRecent }) => ({
+      group: !query && isRecent ? "cmd.group_recent" : "cmd.group_commands",
+      glyph: safeIcon(cmd.icon),
+      label: `#${cmd.slug}`,
+      labelHtml: highlightSlug("#", cmd.slug, matchedIndices),
+      argHint: cmd.requires_input ? cmd.argument_hint : undefined,
+      meta: cmd.description,
+      mono: true,
+      requiresInput: cmd.requires_input,
+      run: () => acceptHashCommand(cmd, true),
+    }));
+  }
+
   function commandItems(kind: CommandMenu["kind"], query: string): CommandItem[] {
+    if (kind === "hash") {
+      return hashItems(query);
+    }
     if (kind === "slash") {
       const canCall = Boolean(currentProfile()) && appState.settings.fish_audio_key_state !== "missing"
         && appState.voice.mode === "idle" && !appState.session.active_id;
@@ -249,21 +331,37 @@ export function createPopovers(ctx: AppContext) {
   function renderCommandMenu() {
     if (!command) return;
     const box = required("#cmd-menu");
-    box.setAttribute("aria-label", t(command.kind === "slash" ? "command.commands" : "context.title"));
+    const ariaKey: TextKey = command.kind === "hash"
+      ? "cmd.group_commands"
+      : command.kind === "slash"
+        ? "command.commands"
+        : "context.title";
+    box.setAttribute("aria-label", t(ariaKey));
+    const activeItem = command.items[command.active];
+    const enterKey: TextKey = command.kind === "hash"
+      ? (activeItem?.requiresInput ? "key.select" : "key.run")
+      : command.kind === "slash"
+        ? "key.run"
+        : "key.add";
+    const showTabHint = command.kind === "hash" || command.kind === "slash";
+
     let group: TextKey | null = null;
     box.innerHTML = command.items.map((item, index) => {
       const heading = item.group !== group ? `<div class="cmd-group" role="presentation">${escape(t(item.group))}</div>` : "";
       group = item.group;
+      const nameMarkup = item.labelHtml ?? escape(item.label);
+      const argMarkup = item.argHint ? `<span class="cmd-arg">${escape(item.argHint)}</span>` : "";
       return `${heading}<div class="cmd-item" role="option" id="cmd-opt-${index}" data-cmd="${index}" aria-selected="${index === command!.active}">
-        ${icon(item.glyph)}<span class="cmd-name${item.mono ? " cmd-mono" : ""}">${escape(item.label)}</span>${item.meta ? `<span class="cmd-meta">${escape(item.meta)}</span>` : ""}</div>`;
-    }).join("") + `<div class="cmd-foot" aria-hidden="true">${keycaps(["↑", "↓"])}<span>${escape(t("key.move"))}</span>${keycaps(["↵"])}<span>${escape(t(command.kind === "slash" ? "key.run" : "key.add"))}</span>${keycaps(["Esc"])}<span>${escape(t("key.close"))}</span></div>`;
+        ${icon(item.glyph)}<span class="cmd-name${item.mono ? " cmd-mono" : ""}">${nameMarkup}</span>${argMarkup}${item.meta ? `<span class="cmd-meta">${escape(item.meta)}</span>` : ""}</div>`;
+    }).join("") + `<div class="cmd-foot" aria-hidden="true">${keycaps(["↑", "↓"])}<span>${escape(t("key.move"))}</span>${showTabHint ? `${keycaps(["Tab"])}<span>${escape(t("key.complete"))}</span>` : ""}${keycaps(["↵"])}<span>${escape(t(enterKey))}</span>${keycaps(["Esc"])}<span>${escape(t("key.close"))}</span></div>`;
     syncCommandAria();
     required(`#cmd-opt-${command.active}`, box).scrollIntoView({ block: "nearest" });
     positionPopup();
   }
 
-  /** Called on every input in the composer: opens, filters or closes the `@` / `/` menu. */
+  /** Called on every input in the composer: opens, filters or closes the `#`, `@`, or `/` menu. */
   function syncCommandMenu() {
+    if (composing) return;
     const token = tokenAtCaret();
     if (!token || appState.session.active_id || appState.dictationSession) {
       if (appState.popup === "command") showPopup(null);
@@ -271,7 +369,7 @@ export function createPopovers(ctx: AppContext) {
     }
     const items = commandItems(token.kind, token.query);
     if (!items.length) {
-      // Nothing matches: close so Enter sends the text as typed (`/etc/hosts` is a question).
+      // Nothing matches: close so Enter sends the text as typed (`#include`, `/etc/hosts`).
       if (appState.popup === "command") showPopup(null);
       return;
     }
@@ -285,6 +383,10 @@ export function createPopovers(ctx: AppContext) {
     const menu = command;
     const item = menu?.items[index];
     if (!menu || !item) return;
+    if (menu.kind === "hash") {
+      await item.run();
+      return;
+    }
     removeToken(menu);
     showPopup(null);
     ctx.dom.question.focus();
@@ -293,6 +395,7 @@ export function createPopovers(ctx: AppContext) {
 
   /** Keyboard routing while a listbox is open; runs before Enter-to-send. Returns true when handled. */
   function handleCommandKeydown(event: KeyboardEvent): boolean {
+    if (event.isComposing || composing) return false;
     if (appState.popup !== "command" || !command || event.target !== ctx.dom.question) return false;
     if (event.altKey || event.ctrlKey || event.metaKey) return false;
     const count = command.items.length;
@@ -310,6 +413,14 @@ export function createPopovers(ctx: AppContext) {
     }
     if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
       event.preventDefault();
+      if (command.kind === "hash") {
+        const active = command.items[command.active];
+        const cmd = appState.commands.find((entry) => entry.enabled && `#${entry.slug}` === active.label);
+        if (cmd) {
+          acceptHashCommand(cmd, event.key === "Enter");
+        }
+        return true;
+      }
       if (event.key === "Tab" && command.kind === "slash" && command.items[command.active].mono) {
         // Tab completes the name; Enter runs it.
         const field = ctx.dom.question;
@@ -378,9 +489,21 @@ export function createPopovers(ctx: AppContext) {
     field.setAttribute("aria-autocomplete", "list");
     field.setAttribute("aria-expanded", "false");
     required("#filter-skills").addEventListener("input", renderSkillOptions);
+    field.addEventListener("compositionstart", () => { composing = true; });
+    field.addEventListener("compositionend", () => {
+      composing = false;
+      syncCommandMenu();
+    });
     field.addEventListener("input", syncCommandMenu);
     field.addEventListener("click", () => {
-      if (appState.popup === "command" || field.value.includes("@") || field.value.startsWith("/")) syncCommandMenu();
+      if (
+        appState.popup === "command"
+        || field.value.includes("@")
+        || field.value.startsWith("/")
+        || field.value.startsWith("#")
+      ) {
+        syncCommandMenu();
+      }
     });
     const box = required("#cmd-menu");
     // Keep focus in the textarea while choosing with the pointer.
@@ -411,6 +534,9 @@ export function createPopovers(ctx: AppContext) {
     renderDictationModeOptions,
     selectDictationModeQuick,
     useSkill,
+    useCommand,
+    clearActiveCommand,
+    syncCommandMenu,
     closeWithFocus,
     handlePopupKeydown,
     handleCommandKeydown,

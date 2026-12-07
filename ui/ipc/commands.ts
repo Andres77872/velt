@@ -2,8 +2,8 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Language } from "../lib/i18n";
 import type {
   Appearance, AudioDevices, AudioSettings, Bootstrap, CatalogModel, ClipboardProbe, DictationMode, DictationResult,
-  FishTtsModel, Profile, SearchProvider, Session, Settings, Skill, SkillFile, UpdateSnapshot,
-  VoiceCatalogPage, VoiceInputMode, VoiceSnapshot,
+  FishTtsModel, ImportCommandsResult, Profile, PromptCommand, SaveCommandInput, SearchProvider, Session, Settings,
+  Skill, SkillFile, UpdateSnapshot, VoiceCatalogPage, VoiceInputMode, VoiceSnapshot,
 } from "../types";
 
 export interface ProfileDraftInput {
@@ -60,6 +60,7 @@ export const ipc = {
   setShortcut: (shortcut: string) => invoke<void>("set_shortcut", { shortcut }),
   setLanguage: (language: Language) => invoke<Settings>("set_language", { language }),
   setFollowUps: (enabled: boolean) => invoke<Settings>("set_follow_ups", { enabled }),
+  setAlwaysOnTop: (enabled: boolean) => invoke<Settings>("set_always_on_top", { enabled }),
   setAppearance: (appearance: Appearance) => invoke<Settings>("set_appearance", { appearance }),
 
   // Updates
@@ -119,4 +120,13 @@ export const ipc = {
     invoke<Skill[]>("remove_skill_reference", { name, filename }),
   deleteSkill: (name: string) => invoke<Skill[]>("delete_skill", { name }),
   exportSkill: (name: string) => invoke<void>("export_skill", { name }),
+
+  // Prompt Commands (#)
+  listCommands: () => invoke<PromptCommand[]>("list_commands"),
+  saveCommand: (input: SaveCommandInput) => invoke<PromptCommand[]>("save_command", { input }),
+  toggleCommand: (id: string, enabled: boolean) => invoke<PromptCommand[]>("toggle_command", { id, enabled }),
+  resetCommand: (id: string) => invoke<PromptCommand[]>("reset_command", { id }),
+  deleteCommand: (id: string) => invoke<PromptCommand[]>("delete_command", { id }),
+  exportCommands: () => invoke<boolean>("export_commands"),
+  importCommands: () => invoke<ImportCommandsResult | null>("import_commands"),
 };

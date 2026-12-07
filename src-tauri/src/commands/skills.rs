@@ -47,7 +47,7 @@ pub(crate) async fn import_skill(
     app: State<'_, Managed>,
 ) -> Result<Option<String>> {
     let app = app.inner().clone();
-    dialog_worker(move || {
+    dialog_worker(handle, move |handle| {
         let selected = handle
             .dialog()
             .file()
@@ -72,7 +72,7 @@ pub(crate) async fn skill_reference(
     name: String,
 ) -> Result<Vec<SkillSummary>> {
     let app = app.inner().clone();
-    dialog_worker(move || {
+    dialog_worker(handle, move |handle| {
         let selected = handle
             .dialog()
             .file()
@@ -99,7 +99,7 @@ pub(crate) async fn export_skill(
     name: String,
 ) -> Result<()> {
     let app = app.inner().clone();
-    dialog_worker(move || {
+    dialog_worker(handle, move |handle| {
         let selected = handle
             .dialog()
             .file()

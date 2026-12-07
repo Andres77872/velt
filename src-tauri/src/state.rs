@@ -2,7 +2,8 @@ use crate::{audio::AudioService, desktop::ShortcutStatus, updater::UpdaterServic
 use serde::Serialize;
 use std::sync::Arc;
 use velt_core::{
-    Error, Result, audio::VoiceSnapshot, config::SettingsView, session::{Assistant, Snapshot},
+    Error, Result, audio::VoiceSnapshot, commands::CommandView, config::SettingsView,
+    session::{Assistant, Snapshot},
     skills::SkillSummary, update::UpdateSnapshot,
 };
 
@@ -15,6 +16,7 @@ pub(crate) struct Bootstrap {
     pub(crate) session: Snapshot,
     pub(crate) settings: SettingsView,
     pub(crate) skills: Vec<SkillSummary>,
+    pub(crate) commands: Vec<CommandView>,
     pub(crate) shortcut: ShortcutStatus,
     pub(crate) update: UpdateSnapshot,
     pub(crate) voice: VoiceSnapshot,
@@ -31,22 +33,25 @@ pub(crate) async fn worker<T: Send + 'static>(
 /// Runs a blocking native dialog operation. On Windows, `rfd` initializes COM as
 /// `COINIT_APARTMENTTHREADED` on the calling thread; isolating dialogs on a dedicated short-lived
 /// OS thread avoids polluting Tokio's blocking pool across WASAPI / COM calls.
+/// Suppresses blur auto-hide for the lifetime of the dialog and briefly after it closes.
 pub(crate) async fn dialog_worker<T: Send + 'static>(
-    operation: impl FnOnce() -> Result<T> + Send + 'static,
+    handle: tauri::AppHandle,
+    operation: impl FnOnce(tauri::AppHandle) -> Result<T> + Send + 'static,
 ) -> Result<T> {
+    let _guard = crate::desktop::enter_native_dialog(&handle);
     #[cfg(target_os = "windows")]
     {
         let (tx, rx) = tokio::sync::oneshot::channel();
         std::thread::Builder::new()
             .name("velt-dialog".into())
             .spawn(move || {
-                let _ = tx.send(operation());
+                let _ = tx.send(operation(handle));
             })
             .map_err(|_| Error::message("error.worker"))?;
         rx.await.map_err(|_| Error::message("error.worker"))?
     }
     #[cfg(not(target_os = "windows"))]
     {
-        worker(operation).await
+        worker(move || operation(handle)).await
     }
 }

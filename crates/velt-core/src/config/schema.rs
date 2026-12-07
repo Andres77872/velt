@@ -46,6 +46,9 @@ pub(super) struct Settings {
     /// Opt-in: one extra short request after each answer to suggest follow-up questions.
     #[serde(default)]
     pub(super) follow_ups: bool,
+    /// Keep the window above other windows and skip auto-hiding when focus moves away.
+    #[serde(default)]
+    pub(super) always_on_top: bool,
     #[serde(default)]
     pub(super) appearance: Appearance,
 }
@@ -70,6 +73,7 @@ impl Default for Settings {
             audio: AudioSettings::default(),
             fish_audio_credential: None,
             follow_ups: false,
+            always_on_top: false,
             appearance: Appearance::default(),
         }
     }
@@ -94,5 +98,6 @@ pub struct SettingsView {
     pub audio: AudioSettings,
     pub fish_audio_key_state: &'static str,
     pub follow_ups: bool,
+    pub always_on_top: bool,
     pub appearance: Appearance,
 }

@@ -1,7 +1,7 @@
 import { displayDictationShortcut } from "../lib/dom";
 import { t } from "../lib/i18n";
 import type {
-  DictationMode, Profile, Session, Settings, Shortcut, Skill, UpdateSnapshot, VoiceSnapshot,
+  DictationMode, Profile, PromptCommand, Session, Settings, Shortcut, Skill, UpdateSnapshot, VoiceSnapshot,
 } from "../types";
 
 export const CONNECTION_ERROR_KEYS = new Set([
@@ -12,6 +12,9 @@ export const CONNECTION_ERROR_KEYS = new Set([
 ]);
 export const TOOLS_ERROR_KEYS = new Set(["error.search_key", "error.provider_search_empty"]);
 export const SKILL_ERROR_KEYS = new Set(["error.skill_disabled", "error.retry_skill", "error.retry_skill_deleted"]);
+export const COMMAND_ERROR_KEYS = new Set([
+  "error.retry_command_deleted", "error.retry_command_disabled", "error.command_missing",
+]);
 export const ROUTE_ERROR_KEYS = new Set(["error.connection_changed", "error.turn_route", "error.turn_count"]);
 export const VOICE_ERROR_KEYS = new Set([
   "error.fish_key_missing", "error.mic_permission", "error.mic_missing",
@@ -43,6 +46,7 @@ export interface AppState {
   settings: Settings;
   voice: VoiceSnapshot;
   skills: Skill[];
+  commands: PromptCommand[];
   shortcut: Shortcut;
   updateSnapshot: UpdateSnapshot;
   dismissedUpdateKey: string | null;
@@ -62,6 +66,8 @@ export interface AppState {
   suppressNextDictateClick: boolean;
   /** The window is the one-row quick-entry launcher (ui/shell/launcher.ts). */
   launcher: boolean;
+  /** Timestamp of the most recent panel reveal, used to ignore leaked global shortcut keydowns. */
+  lastRevealedAt: number;
   /** Skill chosen most recently in this run, offered as a suggestion on the ready screen. */
   recentSkill: string | null;
   /** Clipboard type check (never its contents); the offer hides after an attach until `change` moves. */
@@ -110,6 +116,7 @@ export const appState: AppState = {
     },
     fish_audio_key_state: "missing",
     follow_ups: false,
+    always_on_top: false,
     appearance: "system",
   },
   voice: {
@@ -126,6 +133,7 @@ export const appState: AppState = {
     error: null,
   },
   skills: [],
+  commands: [],
   shortcut: { requested: "Ctrl+Shift+Space", effective: null, detail: { key: "shortcut.binding" } },
   updateSnapshot: {
     current_version: "0.1.1",
@@ -151,6 +159,7 @@ export const appState: AppState = {
   dictationSession: null,
   suppressNextDictateClick: false,
   launcher: false,
+  lastRevealedAt: 0,
   recentSkill: null,
   clipboard: { image: false, text: false, change: 0, usedChange: null },
 };

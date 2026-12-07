@@ -123,6 +123,18 @@ pub(crate) async fn set_follow_ups(app: State<'_, Managed>, enabled: bool) -> Re
 }
 
 #[tauri::command]
+pub(crate) async fn set_always_on_top(
+    handle: AppHandle,
+    app: State<'_, Managed>,
+    enabled: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    let settings = worker(move || app.config.set_always_on_top(enabled)).await?;
+    desktop::set_always_on_top(&handle, enabled);
+    Ok(settings)
+}
+
+#[tauri::command]
 pub(crate) async fn set_appearance(
     app: State<'_, Managed>,
     appearance: Appearance,

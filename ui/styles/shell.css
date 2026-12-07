@@ -29,8 +29,9 @@ button.latest:hover:not(:disabled) { background: var(--raised-hover); color: var
 .ready-intro { display: grid; align-content: end; justify-items: start; gap: var(--space-8); width: 100%; max-width: 680px; margin: 0 auto; padding: 0 var(--space-16) 14px; flex: 1 1 40%; }
 .ready-intro h2 { font: var(--text-display); letter-spacing: var(--tracking-display); }
 .suggestions { display: flex; flex-wrap: nowrap; gap: var(--space-6); margin-top: 10px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
-.suggestion { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--border); background: var(--layer); color: var(--muted); font: var(--text-ui); }
-button.suggestion:hover:not(:disabled) { color: var(--text); border-color: var(--control-subtle); background: var(--layer); }
+.suggest-commands { display: contents; }
+.suggestion { flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; min-height: 32px; padding: 4px 10px; border-radius: var(--radius-pill); border: 1px solid var(--control-subtle); background: var(--layer); color: var(--muted); font: var(--text-ui); }
+button.suggestion:hover:not(:disabled) { color: var(--text); border-color: var(--control); background: var(--layer); }
 .suggestion svg { width: 14px; height: 14px; color: var(--accent); }
 
 /* First run: no connection yet. The composer below stays live. */
@@ -44,8 +45,17 @@ button.suggestion:hover:not(:disabled) { color: var(--text); border-color: var(-
 .setup-list li { display: flex; align-items: center; gap: var(--space-8); }
 .setup-list svg { width: 14px; height: 14px; color: var(--ok); }
 
-/* Footer hints: send keys in the panel, quick-entry keys in the launcher. */
-.panel[data-state="launcher"] .panel-keys, .panel:not([data-state="launcher"]) .launcher-keys { display: none; }
+/* Footer hints: send keys in the panel, quick-entry keys and launcher actions in the launcher. */
+.panel[data-state="launcher"] .panel-keys,
+.panel:not([data-state="launcher"]) .launcher-keys,
+.panel:not([data-state="launcher"]) .launcher-actions { display: none; }
+.launcher-actions { display: inline-flex; align-items: center; gap: var(--space-4); flex-shrink: 0; }
+.launcher-pin, .launcher-expand { flex-shrink: 0; }
+.launcher-pin { padding-inline: 6px; }
+button.pin-button[aria-pressed="true"],
+button.launcher-pin[aria-pressed="true"] { background: var(--selected); color: var(--accent); border-color: transparent; }
+button.pin-button[aria-pressed="true"]:hover:not(:disabled),
+button.launcher-pin[aria-pressed="true"]:hover:not(:disabled) { background: var(--selected); color: var(--accent); border-color: transparent; filter: brightness(1.08); }
 
 /* Launcher: the global shortcut opens the same window as one row (field, tools, model, mic, send) and a
    footer. ui/shell/launcher.ts sizes the window to the dock; sending grows it back into the panel.
@@ -60,6 +70,7 @@ button.suggestion:hover:not(:disabled) { color: var(--text); border-color: var(-
 .panel[data-state="launcher"] .composer textarea { flex: 1 1 200px; width: auto; min-width: 0; min-height: 48px; max-height: 140px; padding: 12px 6px 12px 15px; font-size: 18px; line-height: 24px; }
 .panel[data-state="launcher"] .attachments { max-height: 100px; padding: 9px 9px 0; }
 .panel[data-state="launcher"] .composer-actions { flex: 0 0 auto; min-height: 48px; padding: 6px 7px; }
+.panel[data-state="launcher"] .cmd-menu:not([hidden]) { position: static; width: 100%; max-height: 230px; margin-top: 6px; box-shadow: var(--shadow-raised); }
 .panel[data-state="launcher"] .foot { margin-top: 7px; padding-inline: 4px; }
 
 @keyframes fade { from { opacity: 0; } to { opacity: 1; } }

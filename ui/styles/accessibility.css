@@ -23,6 +23,8 @@
   .mode-toggle button[aria-pressed="true"],
   .shortcut-field button[aria-pressed="true"],
   .reply-actions button[aria-pressed="true"],
+  .pin-button[aria-pressed="true"],
+  .launcher-pin[aria-pressed="true"],
   .search-toggle[aria-pressed="true"],
   .chip-button[aria-expanded="true"],
   .cmd-item[aria-selected="true"],

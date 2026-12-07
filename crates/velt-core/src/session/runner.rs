@@ -40,15 +40,19 @@ impl Assistant {
                 Ok((done, key)) => (Ok(done), key),
                 Err(error) => (Err(error), None),
             };
-            // Follow-up suggestions are opt-in, skipped for spoken turns, and never hold up
-            // the answer: they run on their own task after the turn is complete.
+            // Follow-up suggestions are opt-in, skipped for spoken and one-shot command turns,
+            // and never hold up the answer: they run on their own task after the turn is complete.
             let follow_up_answer = match &result {
-                Ok((reply, _)) if !job.frozen.voice_mode && app.config.follow_ups() => {
+                Ok((reply, _))
+                    if !job.frozen.voice_mode
+                        && !job.frozen.skip_follow_ups
+                        && app.config.follow_ups() =>
+                {
                     Some(prefix(&reply.text, MAX_ANSWER).to_owned())
                 }
                 _ => None,
             };
-            app.finish(&job.id, result);
+            app.finish(&job.id, job.frozen.skip_history_commit, result);
             if let Some(answer) = follow_up_answer {
                 tokio::spawn(app.suggest_follow_ups(
                     job.id,
@@ -72,7 +76,11 @@ impl Assistant {
 
     async fn work(self: &Arc<Self>, job: &Job, key: Option<&str>) -> Result<(Reply, Replay)> {
         let mut input = job.frozen.input.clone();
-        let history = self.history_for(job, &input)?;
+        let history = if job.frozen.isolated {
+            &[][..]
+        } else {
+            self.history_for(job, &input)?
+        };
         let profile = &job.frozen.profile;
         let mut retry_empty = profile.provider == Provider::OpenRouter && profile.stream;
         let mut messages = vec![];
@@ -300,7 +308,7 @@ impl Assistant {
         );
         // The first text of an attempt, or the first after a hosted search, opens a step.
         let mut writing = false;
-        let reply = provider::infer_with_voice(
+        let reply = provider::infer_with_options(
             &self.client,
             profile,
             key,
@@ -309,6 +317,7 @@ impl Assistant {
             choice,
             job.frozen.voice_mode,
             job.frozen.expressive_cues,
+            job.frozen.command_system.as_deref(),
             |signal| match signal {
                 Signal::Text(text) => {
                     if !writing && !text.is_empty() {
@@ -349,7 +358,7 @@ impl Assistant {
             );
             let mut fallback = profile.clone();
             fallback.stream = false;
-            return provider::infer_with_voice(
+            return provider::infer_with_options(
                 &self.client,
                 &fallback,
                 key,
@@ -358,6 +367,7 @@ impl Assistant {
                 choice,
                 job.frozen.voice_mode,
                 job.frozen.expressive_cues,
+                job.frozen.command_system.as_deref(),
                 |_| {},
             )
             .await;
@@ -440,7 +450,7 @@ impl Assistant {
         (self.notify)(Event::Snapshot { snapshot });
     }
 
-    fn finish(&self, id: &str, result: Result<(Reply, Replay)>) {
+    fn finish(&self, id: &str, skip_history_commit: bool, result: Result<(Reply, Replay)>) {
         let lifecycle_event = match &result {
             Ok((reply, _)) => TurnLifecycle::Complete {
                 id: id.to_owned(),
@@ -461,20 +471,22 @@ impl Assistant {
                     turn.status = None;
                     turn.answer = prefix(&reply.text, MAX_ANSWER).to_owned();
                     turn.citations = reply.citations;
-                    state.history.push(Arc::new(replay));
-                    let bytes: usize = state.history.iter().map(|entry| entry.bytes).sum();
-                    let mut remaining = bytes;
-                    let mut remove = 0;
-                    for entry in &state.history {
-                        if remaining <= SESSION_BYTES {
-                            break;
+                    if !skip_history_commit {
+                        state.history.push(Arc::new(replay));
+                        let bytes: usize = state.history.iter().map(|entry| entry.bytes).sum();
+                        let mut remaining = bytes;
+                        let mut remove = 0;
+                        for entry in &state.history {
+                            if remaining <= SESSION_BYTES {
+                                break;
+                            }
+                            remaining -= entry.bytes;
+                            remove += 1;
                         }
-                        remaining -= entry.bytes;
-                        remove += 1;
-                    }
-                    if remove > 0 {
-                        state.history.drain(..remove);
-                        state.context_trimmed = true;
+                        if remove > 0 {
+                            state.history.drain(..remove);
+                            state.context_trimmed = true;
+                        }
                     }
                 }
                 Err(error) => {

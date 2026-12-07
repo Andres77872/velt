@@ -4,6 +4,7 @@
 .question-text { max-width: min(100%, 60ch); background: var(--raised); color: var(--text); border-radius: 16px 16px 6px 16px; padding: 10px 14px; font: var(--text-body); line-height: 1.5; letter-spacing: -0.005em; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sent-context { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-4) 10px; color: var(--muted); font-size: 11.5px; }
 .sent-context span { display: inline-flex; align-items: center; gap: var(--space-4); }
+.sent-context .sent-command { color: var(--accent); }
 .sent-context svg { width: 12px; height: 12px; }
 .reply { font: var(--text-body); letter-spacing: var(--tracking-body); }
 .answer { overflow-wrap: anywhere; min-width: 0; }

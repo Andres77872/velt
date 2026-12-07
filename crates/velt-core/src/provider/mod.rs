@@ -6,7 +6,9 @@ mod tests;
 mod types;
 
 pub use crate::http::{client, safe_url};
-pub use request::{assistant_text, body, body_with_voice, instructions, tool_result};
+pub use request::{
+    assistant_text, body, body_with_options, body_with_voice, instructions, tool_result,
+};
 pub(crate) use types::evidence_json;
 pub use types::{Call, CatalogModel, Citation, Evidence, Input, Reply, Signal, Tool, ToolChoice};
 
@@ -87,13 +89,42 @@ pub async fn infer_with_voice(
     expressive_cues: bool,
     signal: impl FnMut(Signal),
 ) -> Result<Reply> {
-    let body = body_with_voice(
+    infer_with_options(
+        client,
+        profile,
+        key,
+        messages,
+        tools,
+        choice,
+        voice_mode,
+        expressive_cues,
+        None,
+        signal,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn infer_with_options(
+    client: &Client,
+    profile: &Profile,
+    key: Option<&str>,
+    messages: &[Value],
+    tools: &[Tool],
+    choice: ToolChoice,
+    voice_mode: bool,
+    expressive_cues: bool,
+    system_override: Option<&str>,
+    signal: impl FnMut(Signal),
+) -> Result<Reply> {
+    let body = body_with_options(
         profile,
         messages,
         tools,
         choice,
         voice_mode,
         expressive_cues,
+        system_override,
     );
     infer_body(client, profile, key, &body, signal).await
 }

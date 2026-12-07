@@ -1,7 +1,9 @@
 import type { Message } from "../lib/i18n";
 import type { SettingsTab } from "../settings/panel";
 import type { AppShellDom } from "../shell/template";
-import type { DictationMode, Session, Settings, Skill, UpdateSnapshot, VoiceEvent, VoiceInputMode } from "../types";
+import type {
+  DictationMode, PromptCommand, Session, Settings, Skill, UpdateSnapshot, VoiceEvent, VoiceInputMode,
+} from "../types";
 import type { PopupKind } from "../state/store";
 
 export interface AppContext {
@@ -21,6 +23,7 @@ export interface AppContext {
   setSession(next: Session, restoreDraft?: boolean): void;
   setSettings(value: Settings): void;
   setSkills(values: Skill[]): void;
+  setCommands(values: PromptCommand[]): void;
   applyUpdateState(snapshot: UpdateSnapshot): void;
   confirmRestartForUpdate(version: string): Promise<void>;
 
@@ -47,6 +50,8 @@ export interface AppContext {
   renderDictationModeOptions(): void;
   selectDictationModeQuick(mode: DictationMode): Promise<void>;
   useSkill(skill: Skill): void;
+  useCommand(command: PromptCommand): void;
+  clearActiveCommand(): void;
   handlePopupKeydown(event: KeyboardEvent): void;
   handleCommandKeydown(event: KeyboardEvent): boolean;
   attachFrom(action: "attach-file" | "paste-image" | "paste-text"): Promise<void>;
@@ -55,6 +60,7 @@ export interface AppContext {
   exitLauncher(): Promise<void>;
   hidePanel(): Promise<void>;
   toggleSearch(): Promise<void>;
+  toggleAlwaysOnTop(): Promise<void>;
 
   // Attachments
   openAttachmentPreview(id: string): Promise<void>;

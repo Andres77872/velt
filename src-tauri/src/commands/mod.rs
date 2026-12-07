@@ -1,6 +1,7 @@
 pub(crate) mod attachments;
 pub(crate) mod audio;
 pub(crate) mod chat;
+pub(crate) mod prompt_commands;
 pub(crate) mod settings;
 pub(crate) mod skills;
 pub(crate) mod updates;
@@ -27,6 +28,7 @@ pub(crate) async fn bootstrap(
         Ok(Bootstrap {
             session: app.snapshot(),
             skills: app.skills.list(&settings.disabled_skills),
+            commands: app.list_commands(),
             settings,
             shortcut: desktop::status(&handle),
             update: updater.snapshot(),
@@ -37,14 +39,8 @@ pub(crate) async fn bootstrap(
 }
 
 #[tauri::command]
-pub(crate) fn hide_panel(
-    handle: AppHandle,
-    audio: State<'_, ManagedAudio>,
-    window: tauri::WebviewWindow,
-) -> Result<()> {
-    audio.on_panel_hidden(&handle);
-    window
-        .hide()
+pub(crate) fn hide_panel(handle: AppHandle, window: tauri::WebviewWindow) -> Result<()> {
+    desktop::hide_webview_window(&handle, &window)
         .map_err(|_| Error::message("error.panel_hide"))
 }
 

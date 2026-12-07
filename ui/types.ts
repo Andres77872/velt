@@ -215,6 +215,7 @@ export interface Settings {
   audio: AudioSettings;
   fish_audio_key_state: KeyState;
   follow_ups?: boolean;
+  always_on_top?: boolean;
   appearance?: Appearance;
 }
 
@@ -242,8 +243,8 @@ export interface Shortcut {
   detail: Message;
 }
 
-/** What a reveal asks for: the quick input (global shortcut) or the full panel (tray, launch). */
-export type Opening = "quick" | "panel";
+/** What a reveal asks for: quick input, full panel, or focus an already-visible window without reshaping it. */
+export type Opening = "quick" | "panel" | "focus";
 
 export interface Citation {
   id: string;
@@ -269,6 +270,63 @@ export interface Attachment {
   preview: string | null;
 }
 
+export type CommandWebSearch = "off" | "inherit";
+export type ContextMode = "isolated" | "thread";
+export type CommandOrigin = "builtin" | "custom";
+
+export interface PromptCommand {
+  id: string;
+  origin: CommandOrigin;
+  modified: boolean;
+  slug: string;
+  description: string;
+  argument_hint: string;
+  icon: string;
+  aliases: string[];
+  prompt: string;
+  requires_input: boolean;
+  web_search: CommandWebSearch;
+  context_mode: ContextMode;
+  profile_id: string | null;
+  enabled: boolean;
+  use_count: number;
+  last_used_ms: number | null;
+}
+
+export interface SaveCommandInput {
+  id?: string | null;
+  slug: string;
+  description: string;
+  argument_hint: string;
+  icon?: string | null;
+  aliases: string[];
+  prompt: string;
+  requires_input: boolean;
+  web_search: CommandWebSearch;
+  context_mode: ContextMode;
+  profile_id: string | null;
+  enabled: boolean;
+}
+
+export interface ImportCommandsSummary {
+  added: number;
+  updated_overrides: number;
+  skipped: number;
+}
+
+export interface ImportCommandsResult {
+  commands: PromptCommand[];
+  summary: ImportCommandsSummary;
+}
+
+export interface TurnCommand {
+  id: string;
+  slug: string;
+  icon: string;
+  isolated: boolean;
+  profile_name?: string | null;
+}
+
 export interface Turn {
   id: string;
   question: string;
@@ -277,6 +335,7 @@ export interface Turn {
   attachments: string[];
   skill: string | null;
   skill_revision: string | null;
+  command?: TurnCommand | null;
   state: "running" | "complete" | "failed" | "stopped";
   status: Message | null;
   search_service?: string | null;
@@ -300,6 +359,7 @@ export interface Bootstrap {
   session: Session;
   settings: Settings;
   skills: Skill[];
+  commands: PromptCommand[];
   shortcut: Shortcut;
   update: UpdateSnapshot;
   voice: VoiceSnapshot;

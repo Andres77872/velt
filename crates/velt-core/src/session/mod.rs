@@ -7,11 +7,12 @@ mod tests;
 mod tools;
 mod types;
 
-pub use types::{Ask, Event, Snapshot, Step, Turn, TurnLifecycle};
+pub use types::{Ask, Event, Snapshot, Step, Turn, TurnCommand, TurnLifecycle};
 
 use crate::{
     Error, Result,
     attachments::{Attachment, MAX_ATTACHMENTS, MAX_TURN_BYTES},
+    commands::{CommandUsageStore, CommandView, Commands},
     config::Config,
     http::{client, safe_url},
     locale::Message,
@@ -25,6 +26,8 @@ use types::{MAX_QUESTION, State, unique_attachment_name};
 pub struct Assistant {
     pub config: Config,
     pub skills: Skills,
+    pub commands: Commands,
+    pub command_usage: CommandUsageStore,
     client: Client,
     state: Mutex<State>,
     notify: Box<dyn Fn(Event) + Send + Sync>,
@@ -37,15 +40,38 @@ impl Assistant {
         skills: Skills,
         notify: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<Self> {
+        Self::with_commands(
+            config,
+            skills,
+            Commands::in_memory(),
+            CommandUsageStore::in_memory(),
+            notify,
+        )
+    }
+
+    pub fn with_commands(
+        config: Config,
+        skills: Skills,
+        commands: Commands,
+        command_usage: CommandUsageStore,
+        notify: impl Fn(Event) + Send + Sync + 'static,
+    ) -> Result<Self> {
         let (lifecycle, _) = tokio::sync::broadcast::channel(2048);
         Ok(Self {
             config,
             skills,
+            commands,
+            command_usage,
             client: client()?,
             state: Mutex::default(),
             notify: Box::new(notify),
             lifecycle,
         })
+    }
+
+    pub fn list_commands(&self) -> Vec<CommandView> {
+        self.commands
+            .list(self.config.language(), &self.command_usage)
     }
 
     pub fn subscribe_lifecycle(&self) -> tokio::sync::broadcast::Receiver<TurnLifecycle> {

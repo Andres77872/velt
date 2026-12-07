@@ -1,4 +1,4 @@
-use super::{Opening, reveal, update};
+use super::{toggle_quick, update};
 use tauri::{AppHandle, Manager};
 
 pub(super) async fn portal_loop(app: AppHandle, mut change: tokio::sync::watch::Receiver<String>) {
@@ -77,7 +77,7 @@ async fn use_portal(
                     let token = event.options().get("activation_token")
                         .and_then(|value| value.downcast_ref::<ashpd::wire::Str>().ok())
                         .map(|value| value.as_str().to_owned());
-                    reveal(app, token, Opening::Quick);
+                    toggle_quick(app, token);
                 }
             }
         }

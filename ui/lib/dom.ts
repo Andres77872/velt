@@ -1,9 +1,9 @@
 import {
   ArrowDown, ArrowUp, ArrowUpRight, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, CircleDot,
   Clipboard, ClipboardPaste, Copy, CornerDownRight, Download, ExternalLink, FileText, Globe, Hand, Image, Info,
-  Keyboard, KeyRound, LoaderCircle, Maximize2, Mic, MicOff, Monitor, Moon, Paperclip, Pause, Play, Plug,
-  Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Square, Sun, Terminal, Timer, Trash2, TriangleAlert,
-  Volume2, VolumeX, X,
+  Keyboard, KeyRound, Languages, Lightbulb, LoaderCircle, Maximize2, Mic, MicOff, Minimize2, Monitor, Moon,
+  Paperclip, Pause, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Square, Sun, Terminal, Timer,
+  Trash2, TriangleAlert, Volume2, VolumeX, X,
   createElement,
 } from "lucide";
 import { messageText, t } from "./i18n";
@@ -16,8 +16,9 @@ const glyphs = {
   "circle-dot": CircleDot, clipboard: Clipboard, "clipboard-paste": ClipboardPaste, copy: Copy,
   "corner-down-right": CornerDownRight, download: Download, "external-link": ExternalLink,
   "file-text": FileText, globe: Globe, hand: Hand, image: Image, info: Info, keyboard: Keyboard, "key-round": KeyRound,
-  "loader-circle": LoaderCircle, "maximize-2": Maximize2, mic: Mic, "mic-off": MicOff, monitor: Monitor,
-  moon: Moon, paperclip: Paperclip, pause: Pause, play: Play, plug: Plug, plus: Plus, "refresh-cw": RefreshCw,
+  languages: Languages, lightbulb: Lightbulb, "loader-circle": LoaderCircle, "maximize-2": Maximize2, mic: Mic,
+  "mic-off": MicOff, "minimize-2": Minimize2, monitor: Monitor,
+  moon: Moon, paperclip: Paperclip, pause: Pause, pin: Pin, play: Play, plug: Plug, plus: Plus, "refresh-cw": RefreshCw,
   "rotate-ccw": RotateCcw, "settings-2": Settings2, sparkles: Sparkles, square: Square, sun: Sun,
   terminal: Terminal, timer: Timer, "trash-2": Trash2, "triangle-alert": TriangleAlert,
   "volume-2": Volume2, "volume-x": VolumeX, x: X,
@@ -34,6 +35,10 @@ export type IconName = keyof typeof glyphs;
 
 export function icon(name: IconName): string {
   return iconMarkup[name];
+}
+
+export function safeIcon(name: string, fallback: IconName = "terminal"): IconName {
+  return Object.hasOwn(glyphs, name) ? (name as IconName) : fallback;
 }
 
 export function isMac(): boolean {
@@ -121,6 +126,17 @@ const chordModifiers: Record<string, string> = {
   super: "meta", meta: "meta", logo: "meta", cmd: "meta", command: "meta",
 };
 const primaryModifiers = new Set(["primary", "commandorcontrol", "commandorctrl", "cmdorctrl", "cmdorcontrol"]);
+const chordKeyAliases: Record<string, string> = {
+  return: "enter",
+  page_up: "pageup",
+  page_down: "pagedown",
+  up: "arrowup",
+  down: "arrowdown",
+  left: "arrowleft",
+  right: "arrowright",
+  apostrophe: "quote",
+  grave: "backquote",
+};
 
 /**
  * A shortcut as `ctrl+alt+shift+meta+key`, modifiers in that order, so spellings of one chord compare
@@ -131,7 +147,8 @@ export function shortcutChord(description: string): string | null {
   const gtk = description.match(/((?:<[\w-]+>)+)([\w-]+)$/u);
   const parts = gtk ? [...(gtk[1].match(/[\w-]+/g) ?? []), gtk[2]] : description.split("+").map((part) => part.trim());
   if (parts.some((part) => !/^[\w-]+$/u.test(part))) return null;
-  const key = parts.pop()?.toLowerCase().replace(/^(?:key|digit)(\w)$/u, "$1");
+  const rawKey = parts.pop()?.toLowerCase().replace(/^(?:key|digit)(\w)$/u, "$1");
+  const key = rawKey ? (chordKeyAliases[rawKey] ?? rawKey) : undefined;
   if (!key || Object.hasOwn(chordModifiers, key) || primaryModifiers.has(key)) return null;
   const mods = new Set<string>();
   for (const part of parts) {
@@ -141,6 +158,16 @@ export function shortcutChord(description: string): string | null {
     mods.add(mod);
   }
   return [...["ctrl", "alt", "shift", "meta"].filter((mod) => mods.has(mod)), key].join("+");
+}
+
+/** Whether a keyboard event matches the active global shortcut (effective binding, or requested fallback). */
+export function matchesGlobalShortcut(event: KeyboardEvent, global: Shortcut): boolean {
+  const { chord } = captureShortcut(event);
+  const pressed = chord ? shortcutChord(chord) : null;
+  if (!pressed) return false;
+  const effective = global.effective ? shortcutChord(global.effective) : null;
+  const bound = effective ?? shortcutChord(global.requested);
+  return bound !== null && pressed === bound;
 }
 
 /** The chord a dictation shortcut is pressed with, as `shortcutChord` writes it. Null for a lone modifier key. */

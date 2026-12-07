@@ -681,6 +681,7 @@ fn steps_stay_within_the_cap_and_merge_repeated_searches() {
         attachments: vec![],
         skill: None,
         skill_revision: None,
+        command: None,
         state: "running",
         status: None,
         search_service: None,
@@ -838,4 +839,154 @@ async fn follow_ups_stay_empty_when_disabled_for_spoken_turns_and_on_failure() {
     assert!(snapshot.turns.iter().all(|turn| turn.follow_ups.is_empty()));
     assert!(snapshot.turns.iter().all(|turn| turn.state == "complete"));
     assert_eq!(mock_http::take_requests().len(), 5);
+}
+
+#[tokio::test]
+async fn hash_command_executes_one_shot_isolated_without_search_or_followups_and_allows_fast_profile_mid_chat()
+ {
+    use crate::commands::{CommandWebSearch, ContextMode, SaveCommandInput};
+
+    mock_http::install(&[
+        (OPENROUTER_URL, STREAMED_ANSWER),
+        (OPENROUTER_URL, STREAMED_ANSWER),
+        (OPENROUTER_URL, STREAMED_ANSWER),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, main_profile_id) = openrouter_app(root.path(), true, |_| {});
+    // Enable follow-ups globally to verify # commands still skip the extra follow-up request.
+    app.config.set_follow_ups(true).unwrap();
+
+    // Add a second "Fast" OpenRouter profile and pin it to `#toen`.
+    let fast_view = app
+        .config
+        .save_profile(
+            serde_json::from_value(json!({
+                "name": "Fast Model",
+                "provider": "open_router",
+                "dialect": "chat_completions",
+                "model": "fixture/fast-mini",
+                "capabilities": { "functions": true },
+                "tools": { "web_search": true, "search_provider": "serper" }
+            }))
+            .unwrap(),
+            Some(Secret::new("fixture-fast-key".into())),
+            true,
+            false,
+        )
+        .unwrap();
+    let fast_profile_id = fast_view
+        .profiles
+        .iter()
+        .find(|entry| entry.profile.name == "Fast Model")
+        .unwrap()
+        .profile
+        .id
+        .clone();
+    let toen = app
+        .commands
+        .get("toen", crate::locale::Language::English, &app.command_usage)
+        .unwrap();
+    app.commands
+        .save(SaveCommandInput {
+            id: Some("toen".to_owned()),
+            slug: toen.slug,
+            description: toen.description,
+            argument_hint: toen.argument_hint,
+            icon: Some(toen.icon),
+            aliases: toen.aliases,
+            prompt: toen.prompt,
+            requires_input: true,
+            web_search: CommandWebSearch::Off,
+            context_mode: ContextMode::Isolated,
+            profile_id: Some(fast_profile_id.clone()),
+            enabled: true,
+        })
+        .unwrap();
+
+    // Turn 1: normal chat on main_profile_id (turns off follow-ups temporarily so request queue stays exact)
+    app.config.set_follow_ups(false).unwrap();
+    let t1 = completed_turn(&app, &main_profile_id, "Explain Rust lifetimes.").await;
+    assert!(t1.command.is_none());
+
+    // Turn 2: `#toen epítome` mid-chat with follow-ups re-enabled -> runs on Fast Model,
+    // strips tools, skips history, skips follow-ups, and keeps main_profile_id route intact!
+    app.config.set_follow_ups(true).unwrap();
+    let t2 = completed_turn(&app, &main_profile_id, "#toen epítome").await;
+    assert_eq!(t2.question, "epítome");
+    let cmd = t2.command.expect("command metadata");
+    assert_eq!(cmd.slug, "toen");
+    assert!(cmd.isolated);
+    assert_eq!(cmd.profile_name.as_deref(), Some("Fast Model"));
+    assert!(t2.search_service.is_none());
+
+    // Turn 3: normal follow-up chat continues seamlessly on main_profile_id with Turn 1 history!
+    app.config.set_follow_ups(false).unwrap();
+    let t3 = completed_turn(&app, &main_profile_id, "Give one more example.").await;
+    assert!(t3.command.is_none());
+
+    let requests = mock_http::take_requests();
+    assert_eq!(
+        requests.len(),
+        3,
+        "must not fire search or follow-up requests for #toen"
+    );
+
+    let cmd_body = json_body(&requests[1]);
+    assert_eq!(cmd_body["model"], "fixture/fast-mini");
+    assert!(cmd_body.get("tools").is_none(), "web_search must be stripped");
+    let cmd_messages = cmd_body["messages"].as_array().unwrap();
+    assert_eq!(
+        cmd_messages.len(),
+        2,
+        "isolated command sends only system + current user message (0 prior turns)"
+    );
+    assert!(
+        cmd_messages[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Translate the text into natural, idiomatic English.")
+    );
+    assert_eq!(
+        cmd_messages[1]["content"].as_str().unwrap(),
+        "<input>\nepítome\n</input>"
+    );
+
+    // Turn 3 replays Turn 1 only (never polluted by isolated Turn 2!)
+    let t3_body = json_body(&requests[2]);
+    let t3_messages = t3_body["messages"].as_array().unwrap();
+    let t3_serialized = t3_body.to_string();
+    assert!(t3_serialized.contains("Explain Rust lifetimes."));
+    assert!(!t3_serialized.contains("epítome"));
+    assert_eq!(t3_messages.len(), 4); // system + t1 user + t1 assistant + t3 user
+
+    // Usage counter recorded
+    let updated_toen = app
+        .commands
+        .get("toen", crate::locale::Language::English, &app.command_usage)
+        .unwrap();
+    assert_eq!(updated_toen.use_count, 1);
+}
+
+#[tokio::test]
+async fn hash_command_retry_checks_enablement() {
+    mock_http::install_with_status(&[(OPENROUTER_URL, 500, "{}")]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+
+    app.ask(ask(&profile_id, "#toen epítome")).await.unwrap();
+    let failed = eventually(|| {
+        let snapshot = app.snapshot();
+        (snapshot.active_id.is_none())
+            .then(|| snapshot.turns.last().cloned())
+            .flatten()
+    })
+    .await;
+    assert_eq!(failed.state, "failed");
+
+    app.commands.toggle("toen", false).unwrap();
+    let err = match app.retry(false).await {
+        Ok(_) => panic!("retry must fail when command is disabled"),
+        Err(err) => err,
+    };
+    assert_eq!(err.0.key, "error.retry_command_disabled");
 }

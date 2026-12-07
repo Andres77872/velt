@@ -167,6 +167,7 @@ impl Config {
                 stored.settings.fish_audio_credential.is_some(),
             ),
             follow_ups: stored.settings.follow_ups,
+            always_on_top: stored.settings.always_on_top,
             appearance: stored.settings.appearance,
         }
     }
@@ -209,6 +210,18 @@ impl Config {
     pub fn set_follow_ups(&self, enabled: bool) -> Result<SettingsView> {
         self.update(|next| {
             next.follow_ups = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn always_on_top(&self) -> bool {
+        self.stored.lock().unwrap().settings.always_on_top
+    }
+
+    pub fn set_always_on_top(&self, enabled: bool) -> Result<SettingsView> {
+        self.update(|next| {
+            next.always_on_top = enabled;
             Ok(())
         })?;
         Ok(self.view())

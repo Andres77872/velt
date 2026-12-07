@@ -2,9 +2,9 @@ import { confirmAction } from "../lib/dom";
 import { t } from "../lib/i18n";
 import type { TextKey } from "../lib/i18n";
 import { searchProviders } from "../types";
-import type { KeyState, Provider, SearchProvider, Settings, Skill, UpdateSnapshot } from "../types";
+import type { KeyState, PromptCommand, Provider, SearchProvider, Settings, Skill, UpdateSnapshot } from "../types";
 
-export type SettingsTab = "connections" | "skills" | "tools" | "voice" | "general";
+export type SettingsTab = "connections" | "commands" | "skills" | "tools" | "voice" | "general";
 
 export const providers = ["open_ai", "anthropic", "open_router", "compatible"] as const;
 
@@ -53,6 +53,8 @@ export interface SettingsCallbacks {
   onSettings: (value: Settings) => void;
   onSkills: (value: Skill[]) => void;
   onSkill: (skill: Skill) => void;
+  onCommands: (value: PromptCommand[]) => void;
+  onCommand: (command: PromptCommand) => void;
   onUpdateState: (snapshot: UpdateSnapshot) => void;
   onRequestRestart: (version: string) => Promise<void>;
   onShowUpdateGuide: (onStatus?: (message: string) => void) => Promise<void>;
@@ -75,8 +77,10 @@ export interface SettingsContext {
   render(): void;
   close(): Promise<void>;
   closeForSkill(skill: Skill): void;
+  closeForCommand(command: PromptCommand): void;
   replaceSettings(value: Settings): void;
   replaceSkills(value: Skill[]): void;
+  replaceCommands(value: PromptCommand[]): void;
   notifyUpdateState(snapshot: UpdateSnapshot): void;
   requestRestart(version: string): Promise<void>;
   showUpdateGuide(): Promise<void>;

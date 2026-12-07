@@ -4,6 +4,7 @@ import { appState } from "../state/store";
 import type { Settings, Skill, UpdateSnapshot } from "../types";
 import { discardEdits, hasEdits } from "./context";
 import type { SettingsCallbacks, SettingsContext, SettingsTab } from "./context";
+import { CommandsTab } from "./tabs/commands";
 import { ConnectionsTab } from "./tabs/connections";
 import { GeneralTab } from "./tabs/general";
 import { SkillsTab } from "./tabs/skills";
@@ -22,6 +23,7 @@ export class SettingsPanel {
   private returnFocus: HTMLElement | null = null;
 
   private connectionsTab: ConnectionsTab;
+  private commandsTab: CommandsTab;
   private skillsTab: SkillsTab;
   private toolsTab: ToolsTab;
   private voiceTab: VoiceTab;
@@ -48,8 +50,14 @@ export class SettingsPanel {
         this.dialog.close();
         this.callbacks.onSkill(skill);
       },
+      closeForCommand: (command) => {
+        this.returnFocus = null;
+        this.dialog.close();
+        this.callbacks.onCommand(command);
+      },
       replaceSettings: (value) => this.callbacks.onSettings(value),
       replaceSkills: (value) => this.callbacks.onSkills(value),
+      replaceCommands: (value) => this.callbacks.onCommands(value),
       notifyUpdateState: (snapshot) => this.callbacks.onUpdateState(snapshot),
       requestRestart: (version) => this.callbacks.onRequestRestart(version),
       showUpdateGuide: () => this.callbacks.onShowUpdateGuide((msg) => {
@@ -58,6 +66,7 @@ export class SettingsPanel {
     };
 
     this.connectionsTab = new ConnectionsTab(ctx);
+    this.commandsTab = new CommandsTab(ctx);
     this.skillsTab = new SkillsTab(ctx);
     this.toolsTab = new ToolsTab(ctx);
     this.voiceTab = new VoiceTab(ctx);
@@ -82,6 +91,7 @@ export class SettingsPanel {
     dialog.addEventListener("input", (event) => {
       const input = event.target as HTMLInputElement | HTMLTextAreaElement;
       this.connectionsTab.onInput(input);
+      this.commandsTab.onInput(input);
       this.skillsTab.onInput(input);
       this.voiceTab.onInput(input);
     });
@@ -90,6 +100,11 @@ export class SettingsPanel {
       if (this.generalTab.isRecordingShortcut()) {
         event.preventDefault();
         this.generalTab.stopRecordingShortcut(true);
+        return;
+      }
+      if (this.tab === "commands" && this.commandsTab.isEditingCommand()) {
+        event.preventDefault();
+        void this.commandsTab.leaveEditor();
         return;
       }
       if (this.tab === "skills" && this.skillsTab.isEditingSkill()) {
@@ -110,6 +125,7 @@ export class SettingsPanel {
       this.activeTasks.clear();
       this.connectionsTab.onDialogClose();
       this.content.replaceChildren();
+      this.commandsTab.resetEditor(true);
       this.skillsTab.resetEditor(true);
       if (this.returnFocus?.isConnected && this.returnFocus.getClientRects().length) this.returnFocus.focus();
       else required("#question").focus();
@@ -156,6 +172,7 @@ export class SettingsPanel {
       ? profileId
       : appState.settings.selected_profile || null;
     this.connectionsTab.setEditing(preferred);
+    this.commandsTab.resetEditor(false);
     this.skillsTab.resetEditor(false);
     this.activateTab(tab);
     if (!this.dialog.open) {
@@ -186,6 +203,7 @@ export class SettingsPanel {
       required(`#tab-${this.tab}`, this.dialog).focus();
       return;
     }
+    this.commandsTab.resetEditor(false);
     this.skillsTab.resetEditor(false);
     this.activateTab(tab);
   }
@@ -247,6 +265,7 @@ export class SettingsPanel {
     this.content.setAttribute("aria-labelledby", `tab-${this.tab}`);
     this.content.classList.toggle("connection-content", this.tab === "connections");
     if (this.tab === "connections") this.connectionsTab.render();
+    if (this.tab === "commands") this.commandsTab.render();
     if (this.tab === "skills") this.skillsTab.render();
     if (this.tab === "tools") this.toolsTab.render(appState.settings.selected_profile);
     if (this.tab === "voice") this.voiceTab.render();
@@ -284,6 +303,7 @@ export class SettingsPanel {
       return;
     }
     if (await this.connectionsTab.onButton(action, id, button)) return;
+    if (await this.commandsTab.onButton(action, id, button)) return;
     if (await this.skillsTab.onButton(action, id, button)) return;
     if (await this.toolsTab.onButton(action, id, button)) return;
     if (await this.voiceTab.onButton(action, id, button)) return;
@@ -296,6 +316,7 @@ export class SettingsPanel {
     const formType = form.dataset.form ?? "form";
     await this.runScoped(`submit:${formType}`, submitButton, async (isCurrent) => {
       if (formType === "profile") await this.connectionsTab.onSubmit(data, isCurrent);
+      else if (formType === "command") await this.commandsTab.onSubmit(data, isCurrent);
       else if (formType === "tools") await this.toolsTab.onSubmitTools(form, data, isCurrent);
       else if (formType === "search-key") await this.toolsTab.onSubmitSearchKey(form, data, isCurrent);
       else if (formType === "skill") await this.skillsTab.onSubmit(isCurrent);
