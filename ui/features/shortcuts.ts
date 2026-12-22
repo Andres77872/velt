@@ -37,6 +37,7 @@ export function createShortcuts(
     }
     if (action === "recover-tools") ctx.showSettings("tools");
     if (action === "open-voice-settings") { setStatus(); ctx.showSettings("voice"); }
+    if (action === "enable-vision") await ctx.enableVision();
     if (action === "dictate-start") {
       if (appState.suppressNextDictateClick) {
         appState.suppressNextDictateClick = false;

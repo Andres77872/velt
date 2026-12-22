@@ -4,7 +4,7 @@ Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick c
 
 ## Features
 
-- **Fast floating panel:** Toggle Velt open and hidden from anywhere with `Ctrl+Shift+Space` (auto-hides when focus moves away, or pin it with **Keep always in front**) while preserving your active session in memory.
+- **Fast floating panel:** Toggle Velt open and hidden from anywhere with `Ctrl+Shift+Space` (hides when you switch to another app unless something is typed or in progress; turn that off in **Settings → General**, or pin it with **Keep always in front**) while preserving your active session in memory.
 - **Bring your own provider:** Connect **OpenAI**, **Anthropic**, **OpenRouter**, or any **OpenAI-compatible** endpoint (Chat Completions or Responses API) with dynamic model catalog loading or manual model IDs.
 - **Screenshots & attachments:** Paste screenshots from the clipboard, drag and drop files onto the panel, or attach images and text files directly.
 - **Cited web search:** Use hosted OpenAI/Anthropic web search or connect **Brave Search**, **Serper.dev**, **Exa**, or **Tavily** for tool-driven web answers with clickable citations.
@@ -145,8 +145,8 @@ Built packages are placed under `target/release/bundle/`.
 1. Open **Settings** (`Ctrl+,` on Linux/Windows or `Cmd+,` on macOS) and go to **Connections**.
 2. Choose **OpenAI**, **Anthropic**, **OpenRouter**, or **OpenAI-compatible**.
 3. Enter your API key (saved to the OS credential store by default, or enable **Use for this session** to keep it in memory until you quit).
-4. Click **Load models** to browse and filter available models, or type a model ID manually.
-5. Enable the **Model capabilities** your model supports (images, function calling, provider web search), use **Test connection** to verify, and click **Save connection**.
+4. Click **Load models** and pick one, or type a model ID. Picking a model turns on the capabilities it is known to support (images, function calling, provider web search).
+5. Check **Model capabilities**, which you can always change, use **Test connection** to verify, and click **Save connection**.
 
 ### 2. Everyday shortcuts & controls
 
@@ -171,6 +171,9 @@ Built packages are placed under `target/release/bundle/`.
 
 - Paste an image directly into the composer, drag and drop image or text files onto the panel, or click **Attach** to pick a file or pull image/text content from the clipboard.
 - Click an attached image chip to preview it at full resolution.
+- Paste long text as it is: what doesn't fit in the question (16,000 characters) is added as an attachment, up to 96 KiB, and sent whole with it.
+- Text files, up to 96 KiB each, are also sent whole. Later questions in the same chat send them again, so long files use more tokens; start a new chat when you no longer need them.
+- On **Anthropic** connections, messages with 16 KiB of text or more go through its prompt cache: that text costs 25% more the first time, and a tenth of the usual price or less in questions asked within five minutes of the previous one.
 
 ### 4. Web search & citations
 
@@ -178,7 +181,8 @@ Built packages are placed under `target/release/bundle/`.
 2. Select a search provider:
    - **Automatic:** Uses hosted OpenAI or Anthropic search when available, otherwise falls back to Brave Search.
    - **Brave Search**, **Serper.dev**, **Exa**, or **Tavily:** Add a saved or session key for that provider and make sure **Function calling** is enabled on your connection.
-3. Ask normally in the composer—the footer displays the active search provider, and answers that query the web include clickable source links.
+3. Turn search on or off with **Search** in the composer. If the connection has no way to search yet, the button opens the settings it needs.
+4. Ask normally in the composer—the footer displays the active search provider, and answers that query the web include clickable source links.
 
 ### 5. Quick Prompt Commands (`#`) & Skills (`/`)
 
@@ -196,7 +200,7 @@ Built packages are placed under `target/release/bundle/`.
 4. Use voice without leaving chat:
    - **Dictate:** Click the microphone icon in the composer (or press `Ctrl`/`Cmd+Shift+V`) to transcribe speech directly into the composer.
    - **Read Aloud:** Click **Listen** under any completed assistant reply to stream speech with pause/resume and stop controls.
-   - **Voice Call:** When the composer is empty, click the waveform button (or press `Ctrl`/`Cmd+Shift+L`) to open the compact Voice Call dock above the conversation. Velt keeps the transcript, screenshots, and web search visible while prompting your LLM to give concise spoken answers in whatever language you speak.
+   - **Voice Call:** Click the waveform button beside the microphone (or press `Ctrl`/`Cmd+Shift+L`) to open the compact Voice Call dock above the conversation. Velt keeps the transcript, screenshots, and web search visible while prompting your LLM to give concise spoken answers in whatever language you speak.
 
 ### 7. Language, session & local data
 

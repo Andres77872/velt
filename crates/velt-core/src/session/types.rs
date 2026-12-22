@@ -1,8 +1,8 @@
 use crate::{
-    attachments::{Attachment, AttachmentView},
+    attachments::{Attachment, AttachmentView, MAX_ATTACHMENTS, MAX_TEXT_BYTES},
     config::{Profile, Provider, SearchProvider, Secret},
     locale::Message,
-    provider::{Citation, Input, Tool},
+    provider::{self, Citation, Input, Tool},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -14,9 +14,15 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const SESSION_BYTES: usize = 32 * 1024 * 1024;
 pub(super) const REPLAY_BYTES: usize = 10 * 1024 * 1024;
+/// Text sent by the person that a request can carry, from this question and earlier ones: typed, pasted
+/// and read from files. A question with every attachment at its limit stays for the ones that follow.
+pub(super) const REPLAY_SENT_BYTES: usize = MAX_ATTACHMENTS * MAX_TEXT_BYTES + 64 * 1024;
+/// The rest of the text of a request: answers, skills and web evidence.
 pub(super) const REPLAY_TEXT_BYTES: usize = 192 * 1024;
 pub(super) const MAX_TURNS: usize = 64;
-pub(super) const MAX_QUESTION: usize = 16 * 1024;
+/// Characters, like the `maxlength` of the question field, which counts UTF-16 units: whatever fits
+/// there fits here. Pasted text travels as an attachment and has its own limit.
+pub(super) const MAX_QUESTION: usize = 16_000;
 pub(super) const MAX_ANSWER: usize = 256 * 1024;
 pub(super) const ATTEMPT_TIME: Duration = Duration::from_secs(75);
 pub(super) const FOLLOW_UP_TIME: Duration = Duration::from_secs(15);
@@ -186,10 +192,24 @@ pub enum Event {
     },
 }
 
+/// What a request opens with. The turns that follow never change and none is skipped, so two requests that
+/// open the same way say the same up to any turn that both carry.
+#[derive(PartialEq)]
+pub(super) struct Opening {
+    pub(super) instructions: String,
+    pub(super) tools: Vec<Tool>,
+    /// The turn it starts at: the oldest ones are left out when they don't fit.
+    pub(super) first_turn: String,
+}
+
 pub(super) struct Replay {
+    pub(super) id: String,
+    /// What the answer was written with.
+    pub(super) opening: Opening,
     pub(super) input: Input,
     pub(super) after: Vec<Value>,
     pub(super) bytes: usize,
+    pub(super) sent_bytes: usize,
     pub(super) text_bytes: usize,
 }
 
@@ -198,12 +218,16 @@ pub(super) struct Frozen {
     pub(super) profile: Profile,
     pub(super) input: Input,
     pub(super) display_question: String,
+    /// Names shown with the turn. `input` no longer lists pasted text, which joined the question.
+    pub(super) attachment_names: Vec<String>,
     pub(super) tools: Vec<Tool>,
     pub(super) search_provider: Option<SearchProvider>,
     pub(super) voice_mode: bool,
     pub(super) expressive_cues: bool,
     pub(super) spoken_ms: Option<u64>,
     pub(super) command: Option<TurnCommand>,
+    /// What the command works on, pasted text included, for a retry to render it again.
+    pub(super) command_argument: String,
     pub(super) command_system: Option<String>,
     pub(super) isolated: bool,
     pub(super) skip_follow_ups: bool,
@@ -211,6 +235,14 @@ pub(super) struct Frozen {
 }
 
 impl Frozen {
+    /// A command brings its own instructions.
+    pub(super) fn instructions(&self) -> String {
+        match &self.command_system {
+            Some(system) => system.clone(),
+            None => provider::instructions(self.voice_mode, self.expressive_cues),
+        }
+    }
+
     pub(super) fn search_service(&self) -> Option<&'static str> {
         if let Some(provider) = self.search_provider {
             Some(provider.name())

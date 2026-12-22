@@ -17,7 +17,6 @@ use crate::{
     http::{client, safe_url},
     locale::Message,
     skills::Skills,
-    util::prefix,
 };
 use reqwest::Client;
 use std::sync::{Arc, Mutex};
@@ -95,7 +94,7 @@ impl Assistant {
 
     pub fn save_draft(&self, text: String) {
         let mut state = self.state.lock().unwrap();
-        state.draft = prefix(&text, MAX_QUESTION).to_owned();
+        state.draft = text.chars().take(MAX_QUESTION).collect();
     }
 
     pub fn add_attachment(&self, attachment: Attachment) -> Result<Snapshot> {

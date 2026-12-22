@@ -16,7 +16,7 @@ use velt_core::{
     },
     config::{Config, Profile, Secret},
     locale::Language,
-    provider::{self, Input, ToolChoice},
+    provider::{self, Input, Tool, ToolChoice},
     session::{Ask, Assistant, Turn, TurnLifecycle},
     skills::Skills,
 };
@@ -33,8 +33,7 @@ fn openrouter_profile(model: &str, functions: bool, vision: bool) -> Profile {
             "vision_functions": vision && functions
         },
         "tools": {
-            "web_search": false,
-            "read_attachment": true
+            "web_search": false
         }
     }))
     .unwrap();
@@ -60,7 +59,7 @@ async fn wait_complete_turn(app: &Arc<Assistant>, timeout_secs: u64) -> Turn {
 }
 
 /// Live OpenRouter API key, catalog, connection probe, streaming/non-streaming chat,
-/// tool calling (`read_attachment`), vision, and reasoning-model evaluation.
+/// long text files, tool calling (`search_web`), vision, and reasoning-model evaluation.
 /// Reads `OPENROUTER_KEY` from env or workspace `.env.test`.
 /// Run explicitly with:
 /// `cargo test --locked -p velt-core --test openrouter live_openrouter_key_and_provider_evaluation -- --ignored --nocapture`
@@ -80,7 +79,8 @@ async fn live_openrouter_key_and_provider_evaluation() {
     let draft_base = openrouter_profile("openai/gpt-4o-mini", true, true);
     let catalog = app
         .list_models(draft_base.clone(), Some(Secret::new(key.clone())), false)
-        .await;
+        .await
+        .expect("OpenRouter models catalog");
     assert!(!catalog.is_empty(), "expected OpenRouter models catalog");
     eprintln!("[LIVE] OpenRouter /models -> {} models", catalog.len());
 
@@ -174,8 +174,6 @@ async fn live_openrouter_key_and_provider_evaluation() {
         attachments: vec![],
         skill: None,
         evidence: vec![],
-        deferred_text: false,
-        retained_excerpt: String::new(),
     }
     .message(non_stream.dialect);
     let non_stream_reply = provider::infer(
@@ -191,7 +189,7 @@ async fn live_openrouter_key_and_provider_evaluation() {
     .expect("non-streaming OpenRouter infer failed");
     assert!(non_stream_reply.text.to_uppercase().contains("PONG"));
 
-    // 5. Client tool calling (`read_attachment`)
+    // 5. A long text file goes whole: what the question asks for is near its end
     app.new_chat();
     let mut log_text = String::new();
     for i in 1..=600 {
@@ -205,7 +203,7 @@ async fn live_openrouter_key_and_provider_evaluation() {
         .unwrap();
     app.ask(Ask {
         profile_id: profile_id.clone(),
-        question: "Use read_attachment to read line 550 of server.log and return the exact secret token.".into(),
+        question: "Which secret token does server.log contain? Return the exact token.".into(),
         skill: None,
         references: vec![],
         voice_mode: false,
@@ -213,14 +211,55 @@ async fn live_openrouter_key_and_provider_evaluation() {
     })
     .await
     .unwrap();
-    let tool_turn = wait_complete_turn(&app, 45).await;
+    let file_turn = wait_complete_turn(&app, 45).await;
     assert!(
-        tool_turn.answer.contains("ORION-7742"),
-        "expected read_attachment token, got: {:?}",
-        tool_turn.answer
+        file_turn.answer.contains("ORION-7742"),
+        "expected the token of line 550, got: {:?}",
+        file_turn.answer
     );
 
-    // 6. Vision (`image_url`)
+    // 6. Client tool calling (`search_web`), with a prepared result instead of a search
+    let search_profile = app.config.profile(&profile_id).unwrap();
+    let question = Input {
+        question: "Search the web and tell me the latest stable version of Zephyr Quill.".into(),
+        attachments: vec![],
+        skill: None,
+        evidence: vec![],
+    };
+    let mut messages = vec![question.message(search_profile.dialect)];
+    let requested = provider::infer(
+        &client,
+        &search_profile,
+        Some(&key),
+        &messages,
+        &[Tool::SearchWeb],
+        ToolChoice::Auto,
+        |_| {},
+    )
+    .await
+    .expect("tool request failed");
+    assert_eq!(requested.calls.len(), 1, "expected one search_web call");
+    assert_eq!(requested.calls[0].name, "search_web");
+    messages.extend(requested.items);
+    messages.push(provider::tool_result(
+        search_profile.dialect,
+        &requested.calls[0].id,
+        r#"[{"id":"S1","title":"Zephyr Quill releases","url":"https://example.com/releases","excerpt":"The latest stable version is 7.4.2."}]"#,
+    ));
+    let answered = provider::infer(
+        &client,
+        &search_profile,
+        Some(&key),
+        &messages,
+        &[Tool::SearchWeb],
+        ToolChoice::None,
+        |_| {},
+    )
+    .await
+    .expect("answer with the tool result failed");
+    assert!(answered.text.contains("7.4.2"), "got: {:?}", answered.text);
+
+    // 7. Vision (`image_url`)
     app.new_chat();
     let mut rgba = Vec::with_capacity(16 * 16 * 4);
     for _ in 0..(16 * 16) {
@@ -245,7 +284,7 @@ async fn live_openrouter_key_and_provider_evaluation() {
         vision_turn.answer
     );
 
-    // 7. Reasoning model streaming check (if available in catalog)
+    // 8. Reasoning model streaming check (if available in catalog)
     if let Some(reason_model) = ["deepseek/deepseek-r1-0528", "openai/o4-mini"]
         .into_iter()
         .find(|id| catalog.iter().any(|m| m.id == *id))
@@ -256,8 +295,6 @@ async fn live_openrouter_key_and_provider_evaluation() {
             attachments: vec![],
             skill: None,
             evidence: vec![],
-            deferred_text: false,
-            retained_excerpt: String::new(),
         }
         .message(r_profile.dialect);
         let reply = provider::infer(

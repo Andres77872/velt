@@ -90,6 +90,7 @@ COMMIT;
 ```
 
 - **Crash-recovery lifecycle:** Record `running` turn before HTTP dispatch; accumulate streaming deltas in RAM (never write per token); atomically commit `complete` + `continuation_items` on finish; on startup (after acquiring single-instance lock), mark any leftover `running` attempts as `interrupted` without auto-retrying.
+- **Claude's reasoning in a saved chat:** Store with each turn how its request opened (`Opening`: instructions, tools and first turn). Claude's reasoning only goes back after the same, and an update of Velt can change the instructions of a chat that is already saved.
 - **Attachments, backups & security:** Add a dedicated app-owned attachment table gated on retention policy; export live databases via SQLite's online backup API (especially under WAL); keep key refs and opaque replay items out of user Markdown exports; evaluate SQLCipher with a vault-stored key if app-level encryption at rest is required.
 
 ---
@@ -129,7 +130,7 @@ COMMIT;
 6. **Design system & i18n polish:**
    - Wire model-pill readiness dot (`.profile-picker::before` in `composer.css:60`) to switch from `--ok` to `--warn` when the selected connection has no API key.
    - Format step durations (`feed.ts:42-44`) via `Intl.NumberFormat` so Spanish shows `4,2 s` instead of `4.2 s`; use `--font-mono` + `tabular-nums` on `.dictation-timer` (`voice.css:56`).
-   - Optionally convert Skills tab Enable/Disable button (`skills.ts:114`) to `role="switch"`, disable Tools `read_attachment` switch when `!capabilities.functions`, and wire or prune unused locale keys (`context.lines_one`, `context.lines_many`, `steps.show`, `steps.hide`, `citation.preview`, `key.complete`) and dead CSS (`.voice-dock-time`, `.cmd-thumb`).
+   - Optionally convert Skills tab Enable/Disable button (`skills.ts:114`) to `role="switch"`, and wire or prune unused locale keys (`context.lines_one`, `context.lines_many`, `steps.show`, `steps.hide`, `citation.preview`, `key.complete`) and dead CSS (`.voice-dock-time`, `.cmd-thumb`).
    - Show live modifier preview (`Ctrl + Shift + …`) while holding keys in `GeneralTab` shortcut recorder (`ui/settings/tabs/general.ts:299`); guard `ToolsTab.renderToolsProfile` / `renderSearchKey` (`tools.ts:32,81`) with a generation check; align Spanish `error.vault_locked` wording (`locales/es.json:101`) verbatim with `"Usar solo en esta sesión"`.
    - Optional future enhancement: rounded transparent undecorated window (`16 px` corners on platforms supporting window transparency).
 7. **Shortcut parser test coverage (`src-tauri/src/desktop/mod.rs`):** Expand `Shortcut::from_str` unit tests to cover every token/chord emitted by `ui/lib/dom.ts::captureShortcut` (including macOS `Control+Option+Space`, `Cmd+K`, arrows, and punctuation).

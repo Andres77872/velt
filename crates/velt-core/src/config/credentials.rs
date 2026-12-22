@@ -138,19 +138,21 @@ impl Config {
             .map(Some)
     }
 
+    /// The route of a draft and the key to list its models with. The key is an error when the saved one
+    /// can't be read, because a catalog that asks for none still loads.
     pub fn catalog_connection(
         &self,
         mut draft: Profile,
         key: Option<Secret>,
         clear_key: bool,
-    ) -> Result<(Profile, Option<Secret>)> {
+    ) -> Result<(Profile, Result<Option<Secret>>)> {
         draft.normalize_route()?;
         if draft.auth == Auth::None || clear_key {
-            return Ok((draft, None));
+            return Ok((draft, Ok(None)));
         }
         if let Some(key) = key {
             validate_key(&key)?;
-            return Ok((draft, Some(key)));
+            return Ok((draft, Ok(Some(key))));
         }
 
         let (session_key, reference) = {
@@ -161,14 +163,18 @@ impl Config {
                 .iter()
                 .find(|profile| profile.id == draft.id && profile.binding() == draft.binding());
             let Some(current) = current else {
-                return Ok((draft, None));
+                return Ok((draft, Ok(None)));
             };
             (
                 stored.session_keys.get(&current.id).cloned(),
                 current.credential.clone(),
             )
         };
-        let key = session_key.or_else(|| reference.and_then(|id| self.vault.get(&id).ok()));
+        let key = match (session_key, reference) {
+            (Some(key), _) => Ok(Some(key)),
+            (None, Some(id)) => self.vault.get(&id).map(Some),
+            (None, None) => Ok(None),
+        };
         Ok((draft, key))
     }
 

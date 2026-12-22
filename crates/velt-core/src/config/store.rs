@@ -168,6 +168,7 @@ impl Config {
             ),
             follow_ups: stored.settings.follow_ups,
             always_on_top: stored.settings.always_on_top,
+            hide_on_blur: stored.settings.hide_on_blur,
             appearance: stored.settings.appearance,
         }
     }
@@ -222,6 +223,14 @@ impl Config {
     pub fn set_always_on_top(&self, enabled: bool) -> Result<SettingsView> {
         self.update(|next| {
             next.always_on_top = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn set_hide_on_blur(&self, enabled: bool) -> Result<SettingsView> {
+        self.update(|next| {
+            next.hide_on_blur = enabled;
             Ok(())
         })?;
         Ok(self.view())

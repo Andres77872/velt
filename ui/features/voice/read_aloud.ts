@@ -13,7 +13,7 @@ export function createReadAloud(ctx: AppContext) {
       return;
     }
     if (appState.settings.fish_audio_key_state === "missing") {
-      setStatus(t("error.fish_key_missing"), true, true);
+      setStatus(t("error.fish_key_missing"), true, "open-voice-settings");
       return;
     }
     const channel = new Channel<ArrayBuffer>();

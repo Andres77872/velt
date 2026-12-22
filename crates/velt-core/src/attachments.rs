@@ -13,8 +13,8 @@ use uuid::Uuid;
 pub const MAX_ATTACHMENTS: usize = 4;
 pub const MAX_IMPORT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_TURN_BYTES: usize = 6 * 1024 * 1024;
-pub const INLINE_TEXT_BYTES: usize = 8 * 1024;
-const MAX_TEXT_BYTES: usize = 96 * 1024;
+/// Limit of one text file or one paste. Both are sent whole, and again with the questions that follow.
+pub(crate) const MAX_TEXT_BYTES: usize = 96 * 1024;
 const MAX_PIXELS: u64 = 12_000_000;
 const MAX_EDGE: u32 = 4096;
 
@@ -30,6 +30,9 @@ pub struct Attachment {
     pub id: String,
     pub name: String,
     pub content: Content,
+    /// Text pasted by the user. It is part of the question, so a `#` command works on it, while a text
+    /// file goes next to the question under its name.
+    pub pasted: bool,
     preview: Option<String>,
 }
 
@@ -38,6 +41,7 @@ pub struct AttachmentView {
     pub id: String,
     pub name: String,
     pub kind: &'static str,
+    pub pasted: bool,
     pub bytes: usize,
     pub preview: Option<String>,
 }
@@ -66,6 +70,7 @@ impl Attachment {
             } else {
                 "text"
             },
+            pasted: self.pasted,
             bytes: self.bytes(),
             preview: self.preview.clone(),
         }
@@ -121,12 +126,29 @@ pub fn from_text(name: &str, text: String) -> Result<Attachment> {
     if text.trim().is_empty() || text.contains('\0') || text.len() > MAX_TEXT_BYTES {
         return Err(Error::message("error.text_size"));
     }
-    Ok(Attachment {
+    Ok(text_attachment(name, text, false))
+}
+
+/// Text from the clipboard, including what does not fit in the question field.
+pub fn from_pasted_text(name: &str, text: String) -> Result<Attachment> {
+    let text = text.replace('\0', "");
+    if text.trim().is_empty() {
+        return Err(Error::message("error.clipboard_text"));
+    }
+    if text.len() > MAX_TEXT_BYTES {
+        return Err(Error::message("error.paste_size"));
+    }
+    Ok(text_attachment(name, text, true))
+}
+
+fn text_attachment(name: &str, text: String, pasted: bool) -> Attachment {
+    Attachment {
         id: Uuid::new_v4().to_string(),
         name: short_name(name),
         content: Content::Text(text),
+        pasted,
         preview: None,
-    })
+    }
 }
 
 pub fn from_image(name: &str, bytes: Vec<u8>) -> Result<Attachment> {
@@ -205,6 +227,7 @@ fn normalize(name: &str, image: DynamicImage, jpeg: bool) -> Result<Attachment> 
         id: Uuid::new_v4().to_string(),
         name: short_name(name),
         content: Content::Image { bytes, media_type },
+        pasted: false,
         preview: Some(format!(
             "data:image/png;base64,{}",
             STANDARD.encode(thumb.into_inner())

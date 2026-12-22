@@ -85,6 +85,10 @@ export class GeneralTab {
             <label class="check"><input type="checkbox" role="switch" id="always-on-top" aria-describedby="always-on-top-detail" ${appState.settings.always_on_top ? "checked" : ""}> ${escape(t("general.always_on_top"))}</label>
             <p id="always-on-top-detail" class="muted">${escape(t("general.always_on_top_detail"))}</p>
           </div>
+          <div class="switch-row">
+            <label class="check"><input type="checkbox" role="switch" id="hide-on-blur" aria-describedby="hide-on-blur-detail" ${appState.settings.hide_on_blur ? "checked" : ""}> ${escape(t("general.hide_on_blur"))}</label>
+            <p id="hide-on-blur-detail" class="muted">${escape(t("general.hide_on_blur_detail"))}</p>
+          </div>
         </section>
         <form data-form="shortcut" class="stack general-section">
           <h2>${escape(t("general.shortcut"))}</h2>
@@ -256,6 +260,14 @@ export class GeneralTab {
     if (input.isConnected) input.checked = Boolean(appState.settings.always_on_top);
   }
 
+  private async changeHideOnBlur(input: HTMLInputElement) {
+    const enabled = input.checked;
+    await this.ctx.runScoped("hide-on-blur", null, async () => {
+      this.ctx.replaceSettings(await ipc.setHideOnBlur(enabled));
+    });
+    if (input.isConnected) input.checked = appState.settings.hide_on_blur;
+  }
+
   private async changeAppearance(appearance: Appearance, button: HTMLButtonElement) {
     await this.ctx.runScoped("appearance", button, async () => {
       this.ctx.replaceSettings(await ipc.setAppearance(appearance));
@@ -297,6 +309,10 @@ export class GeneralTab {
     }
     if (target instanceof HTMLInputElement && target.id === "always-on-top") {
       void this.changeAlwaysOnTop(target);
+      return true;
+    }
+    if (target instanceof HTMLInputElement && target.id === "hide-on-blur") {
+      void this.changeHideOnBlur(target);
       return true;
     }
     return false;

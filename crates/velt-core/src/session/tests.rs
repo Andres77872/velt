@@ -214,8 +214,6 @@ fn explicit_search_route_takes_priority_and_retry_preserves_the_destination() {
         attachments: vec![],
         skill: None,
         evidence: vec![],
-        deferred_text: false,
-        retained_excerpt: String::new(),
     };
     let app = Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap();
     let automatic = app
@@ -308,8 +306,6 @@ fn attachment_image_lookup_deduplication_and_deleted_skill_retry() {
         attachments: vec![],
         skill: Some(Arc::new(selected)),
         evidence: vec![],
-        deferred_text: false,
-        retained_excerpt: String::new(),
     };
     let frozen = app.plan(saved_profile, input, true, false).unwrap();
     Assistant::start(&mut app.state.lock().unwrap(), frozen, false);
@@ -409,85 +405,38 @@ async fn openrouter_probe_connection_retries_empty_stream_and_maps_402_credits()
 }
 
 #[test]
-fn validate_call_and_read_attachment_enforce_permissions_and_bounds() {
-    use super::tools::{read_attachment, validate_call};
+fn a_turn_accepts_one_call_to_a_tool_it_allows() {
+    use super::tools::validate_call;
     use crate::provider::Call;
 
-    let att = crate::attachments::from_text("log.txt", "l1\nl2\nl3\nl4\n".into()).unwrap();
-    let att_id = att.id.clone();
-    let input = Input {
-        question: "read".into(),
-        attachments: vec![Arc::new(att)],
-        skill: None,
-        evidence: vec![],
-        deferred_text: true,
-        retained_excerpt: String::new(),
-    };
-
-    let make_c1 = || Call {
+    let call = |name: &str| Call {
         id: "1".into(),
-        name: "read_attachment".into(),
-        args: json!({"attachment_id": att_id, "start_line": 2, "end_line": 3}),
-    };
-    let make_c2 = || Call {
-        id: "2".into(),
-        name: "search_web".into(),
+        name: name.into(),
         args: json!({"query": "rust"}),
     };
+    let rejected =
+        |tools: &[Tool], calls: &[Call]| validate_call(tools, calls).err().unwrap().0.key;
+    let allowed = [Tool::SearchWeb];
     assert_eq!(
-        validate_call(&[Tool::ReadAttachment], &[make_c1(), make_c2()])
-            .err()
-            .unwrap()
-            .0
-            .key,
+        rejected(&allowed, &[call("search_web"), call("search_web")]),
         "error.one_tool_call"
     );
     assert_eq!(
-        validate_call(&[Tool::ReadAttachment], &[make_c2()])
-            .err()
-            .unwrap()
-            .0
-            .key,
+        rejected(&allowed, &[call("read_file")]),
         "error.tool_permission"
     );
-    let c1 = make_c1();
-    let (tool, validated) = validate_call(&[Tool::ReadAttachment], std::slice::from_ref(&c1)).unwrap();
-    assert_eq!(tool, Tool::ReadAttachment);
     assert_eq!(
-        read_attachment(&input, validated).unwrap(),
-        ("log.txt".to_owned(), "l2\nl3".to_owned())
+        rejected(&[Tool::HostedSearch], &[call("search_web")]),
+        "error.tool_permission"
     );
-
-    let bad_zero = Call {
-        id: "3".into(),
-        name: "read_attachment".into(),
-        args: json!({"attachment_id": input.attachments[0].id, "start_line": 0, "end_line": 1}),
-    };
-    assert_eq!(
-        read_attachment(&input, &bad_zero).unwrap_err().0.key,
-        "error.line_limit"
-    );
-    let bad_span = Call {
-        id: "4".into(),
-        name: "read_attachment".into(),
-        args: json!({"attachment_id": input.attachments[0].id, "start_line": 1, "end_line": 201}),
-    };
-    assert_eq!(
-        read_attachment(&input, &bad_span).unwrap_err().0.key,
-        "error.line_limit"
-    );
-    let bad_id = Call {
-        id: "5".into(),
-        name: "read_attachment".into(),
-        args: json!({"attachment_id": "missing", "start_line": 1, "end_line": 2}),
-    };
-    assert_eq!(
-        read_attachment(&input, &bad_id).unwrap_err().0.key,
-        "error.text_unavailable"
-    );
+    let calls = [call("search_web")];
+    let (tool, accepted) = validate_call(&allowed, &calls).unwrap();
+    assert_eq!(tool, Tool::SearchWeb);
+    assert_eq!(accepted.args["query"], "rust");
 }
 
 const OPENROUTER_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
+const ANTHROPIC_URL: &str = "https://api.anthropic.com/v1/messages";
 const SERPER_URL: &str = "https://google.serper.dev/search";
 const STREAMED_ANSWER: &str = concat!(
     r#"data: {"choices":[{"delta":{"content":"A direct answer."},"finish_reason":"stop"}]}"#,
@@ -500,9 +449,19 @@ fn openrouter_app(
     search: bool,
     notify: impl Fn(Event) + Send + Sync + 'static,
 ) -> (Arc<Assistant>, String) {
+    provider_app(root, "open_router", "chat_completions", search, notify)
+}
+
+fn provider_app(
+    root: &std::path::Path,
+    provider: &str,
+    dialect: &str,
+    search: bool,
+    notify: impl Fn(Event) + Send + Sync + 'static,
+) -> (Arc<Assistant>, String) {
     let config = Config::open(root.join("settings.json"), Box::new(SessionVault)).unwrap();
     let profile = serde_json::from_value(json!({
-        "name":"Fixture", "provider":"open_router", "dialect":"chat_completions",
+        "name":"Fixture", "provider":provider, "dialect":dialect,
         "model":"anthropic/claude-sonnet-5.5",
         "capabilities":{"functions":true},
         "tools":{"web_search":search,"search_provider":"serper"}
@@ -666,8 +625,6 @@ fn input(question: &str) -> Input {
         attachments: vec![],
         skill: None,
         evidence: vec![],
-        deferred_text: false,
-        retained_excerpt: String::new(),
     }
 }
 
@@ -989,4 +946,664 @@ async fn hash_command_retry_checks_enablement() {
         Err(err) => err,
     };
     assert_eq!(err.0.key, "error.retry_command_disabled");
+}
+
+#[tokio::test]
+async fn pasted_text_is_sent_whole_as_part_of_the_question() {
+    mock_http::install(&[
+        (OPENROUTER_URL, STREAMED_ANSWER),
+        (OPENROUTER_URL, STREAMED_ANSWER),
+        (OPENROUTER_URL, STREAMED_ANSWER),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    // Longer than the question field.
+    let pasted = format!("{}Último párrafo.", "Línea con tilde.\n".repeat(2_000));
+    let paste = || {
+        let file = crate::attachments::from_pasted_text("Clipboard text", pasted.clone()).unwrap();
+        let view = app.add_attachment(file).unwrap().attachments.remove(0);
+        assert!(view.pasted);
+        assert_eq!(view.kind, "text");
+    };
+
+    // Typed question: the chat shows what was typed and names the text.
+    paste();
+    let typed = completed_turn(&app, &profile_id, "Resume esto").await;
+    assert_eq!(typed.question, "Resume esto");
+    assert_eq!(typed.attachments, ["Clipboard text"]);
+    assert!(app.snapshot().attachments.is_empty());
+
+    // Nothing typed: the text is the question and the chat shows its start.
+    paste();
+    let alone = completed_turn(&app, &profile_id, "").await;
+    assert!(alone.question.starts_with("Línea con tilde.\n"));
+    assert!(alone.question.ends_with('…'));
+    assert!(alone.question.chars().count() <= 281);
+
+    // A command works on it, inside the tag that marks its input as data.
+    paste();
+    let command = completed_turn(&app, &profile_id, "#toen").await;
+    assert_eq!(command.command.unwrap().slug, "toen");
+    assert_eq!(command.attachments, ["Clipboard text"]);
+    assert_eq!(command.question, alone.question);
+
+    let sent: Vec<String> = mock_http::take_requests()
+        .iter()
+        .map(|request| {
+            let body = json_body(request);
+            assert!(body.get("tools").is_none(), "nothing is left to read later");
+            let message = body["messages"].as_array().unwrap().last().unwrap().clone();
+            message["content"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            format!("Resume esto\n\n{pasted}"),
+            pasted.clone(),
+            format!("<input>\n{pasted}\n</input>"),
+        ]
+    );
+
+    // Without pasted text the command still asks for its input.
+    let missing = app.ask(ask(&profile_id, "#toen ")).await.err().unwrap();
+    assert_eq!(missing.0.key, "error.command_input_required");
+}
+
+#[tokio::test]
+async fn retrying_a_command_keeps_the_pasted_text() {
+    mock_http::install_with_status(&[
+        (OPENROUTER_URL, 500, "{}"),
+        (OPENROUTER_URL, 200, STREAMED_ANSWER),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    let pasted = "Texto largo. ".repeat(1_500);
+    app.add_attachment(
+        crate::attachments::from_pasted_text("Clipboard text", pasted.clone()).unwrap(),
+    )
+    .unwrap();
+    let settled = || {
+        let mut snapshot = app.snapshot();
+        snapshot
+            .active_id
+            .is_none()
+            .then(|| snapshot.turns.pop())
+            .flatten()
+    };
+    app.ask(ask(&profile_id, "#toen Con tono formal"))
+        .await
+        .unwrap();
+    assert_eq!(eventually(settled).await.state, "failed");
+
+    app.retry(false).await.unwrap();
+    let retried = eventually(settled).await;
+    assert_eq!(retried.state, "complete");
+    assert_eq!(retried.question, "Con tono formal");
+    assert_eq!(retried.attachments, ["Clipboard text"]);
+    let requests = mock_http::take_requests();
+    let expected = format!("<input>\nCon tono formal\n\n{pasted}\n</input>");
+    for request in &requests {
+        let body = json_body(request);
+        assert_eq!(body["messages"][1]["content"], json!(expected));
+    }
+    assert_eq!(requests.len(), 2);
+}
+
+#[tokio::test]
+async fn question_and_paste_limits_count_what_the_user_sees() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    // Two bytes per character: the limit is on characters, like the one of the field.
+    let full = "á".repeat(16_000);
+    app.save_draft(format!("{full}á"));
+    assert_eq!(app.snapshot().draft, full);
+    let long = app
+        .ask(ask(&profile_id, &format!("{full}á")))
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(long.0.key, "error.question_size");
+    mock_http::install(&[(OPENROUTER_URL, STREAMED_ANSWER)]);
+    assert_eq!(
+        completed_turn(&app, &profile_id, &full).await.state,
+        "complete"
+    );
+
+    let paste = |text: &str| crate::attachments::from_pasted_text("Clipboard text", text.into());
+    let error = |text: &str| paste(text).err().unwrap().0.key;
+    assert_eq!(error(" \n"), "error.clipboard_text");
+    assert_eq!(error(&"á".repeat(48 * 1024 + 1)), "error.paste_size");
+    assert_eq!(paste("a\0b").unwrap().bytes(), 2);
+}
+
+#[tokio::test]
+async fn a_catalog_that_fails_says_why() {
+    const MODELS_URL: &str = "https://gateway.example/v1/models";
+    /// Takes keys and never gives them back, like a keyring locked after saving.
+    struct LockedVault;
+    impl Vault for LockedVault {
+        fn get(&self, _: &str) -> Result<Secret> {
+            Err(Error::message("error.vault_locked"))
+        }
+        fn put(&self, _: &str, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn remove(&self, _: &str) {}
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::open(root.path().join("settings.json"), Box::new(LockedVault)).unwrap();
+    let draft: Profile = serde_json::from_value(json!({
+        "name": "Gateway", "provider": "compatible", "dialect": "chat_completions",
+        "model": "local", "base_url": "https://gateway.example/v1"
+    }))
+    .unwrap();
+    let saved = config
+        .save_profile(draft, Some(Secret::new("saved-key".into())), false, false)
+        .unwrap()
+        .profiles
+        .remove(0)
+        .profile;
+    let app =
+        Arc::new(Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap());
+    let list_from = async |profile: &Profile, typed: Option<&str>, status: u16, body| {
+        mock_http::install_with_status(&[(MODELS_URL, status, body)]);
+        let typed = typed.map(|key| Secret::new(key.into()));
+        let listed = app.list_models(profile.clone(), typed, false).await;
+        mock_http::take_requests();
+        listed.map_err(|error| error.0.key)
+    };
+    let list = async |typed, status, body| list_from(&saved, typed, status, body).await;
+
+    for (status, body, key) in [
+        (401, "{}", "error.http_auth"),
+        (404, "{}", "error.http_not_found"),
+        (500, "{}", "error.http_service"),
+        (200, "<html>", "error.response_json"),
+    ] {
+        assert_eq!(
+            list(Some("typed-key"), status, body).await.unwrap_err(),
+            key
+        );
+    }
+    // The saved key can't be read. A server that asks for one gets the reason; an open one still lists.
+    assert_eq!(
+        list(None, 401, "{}").await.unwrap_err(),
+        "error.vault_locked"
+    );
+    assert_eq!(
+        list(None, 404, "{}").await.unwrap_err(),
+        "error.http_not_found"
+    );
+    let open = list(None, 200, r#"{"data":[{"id":"local"}]}"#)
+        .await
+        .unwrap();
+    assert_eq!(open[0].id, "local");
+    // A connection that isn't saved yet has no key at all.
+    let mut unsaved = saved.clone();
+    unsaved.id.clear();
+    let missing = list_from(&unsaved, None, 401, "{}").await.unwrap_err();
+    assert_eq!(missing, "error.key_required");
+}
+
+/// A text file of `bytes`, with its own first and last lines.
+fn text_file(name: &str, bytes: usize) -> crate::attachments::Attachment {
+    let (first, last) = (
+        format!("First line of {name}\n"),
+        format!("Last line of {name}"),
+    );
+    let filler = "Línea con tilde.\n";
+    let lines = (bytes - first.len() - last.len()) / filler.len();
+    let mut text = first + &filler.repeat(lines);
+    text.push_str(&"x".repeat(bytes - text.len() - last.len()));
+    text.push_str(&last);
+    assert_eq!(text.len(), bytes);
+    crate::attachments::from_text(name, text).unwrap()
+}
+
+fn text_of(file: &crate::attachments::Attachment) -> String {
+    let crate::attachments::Content::Text(text) = &file.content else {
+        panic!("a text file");
+    };
+    text.clone()
+}
+
+/// The text of each message after the system one, for a request in the Chat Completions format.
+fn sent_messages(request: &reqwest::Request) -> Vec<String> {
+    let body = json_body(request);
+    assert!(body.get("tools").is_none(), "nothing is left to read later");
+    body["messages"].as_array().unwrap()[1..]
+        .iter()
+        .map(|message| message["content"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn text_files_are_sent_whole_and_stay_for_the_next_questions() {
+    mock_http::install(&[(OPENROUTER_URL, STREAMED_ANSWER); 4]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    let attach_full = |round: usize| {
+        let files: Vec<_> = (1..=crate::attachments::MAX_ATTACHMENTS)
+            .map(|n| {
+                text_file(
+                    &format!("log-{round}-{n}.txt"),
+                    crate::attachments::MAX_TEXT_BYTES,
+                )
+            })
+            .collect();
+        let texts: Vec<String> = files.iter().map(text_of).collect();
+        app.add_attachments(files).unwrap();
+        texts
+    };
+
+    // Every file at its limit, and still there for the question that follows.
+    let first = attach_full(1);
+    let turn = completed_turn(&app, &profile_id, "Compara los cuatro").await;
+    assert_eq!(turn.attachments.len(), first.len());
+    completed_turn(&app, &profile_id, "¿Y el último?").await;
+    assert!(!app.snapshot().context_trimmed);
+
+    // As much text again does not fit with the earlier one: the oldest goes, and the chat says so.
+    let second = attach_full(2);
+    completed_turn(&app, &profile_id, "Ahora estos").await;
+    assert!(app.snapshot().context_trimmed);
+    completed_turn(&app, &profile_id, "¿Y el último de estos?").await;
+
+    let requests = mock_http::take_requests();
+    let sent: Vec<_> = requests.iter().map(sent_messages).collect();
+    let question = |typed: &str, round: usize, texts: &[String]| {
+        let files: String = texts
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let name = format!("log-{round}-{}.txt", index + 1);
+                format!("\n\nText attachment {name}:\n{text}\n[End of {name}]")
+            })
+            .collect();
+        format!("{typed}{files}")
+    };
+    let asked = question("Compara los cuatro", 1, &first);
+    let answer = "A direct answer.";
+    assert!(sent[0] == [asked.as_str()]);
+    assert!(sent[1] == [asked.as_str(), answer, "¿Y el último?"]);
+    // The question without files is newer than the full one, but nothing older than it is kept.
+    let asked = question("Ahora estos", 2, &second);
+    assert!(sent[2] == ["¿Y el último?", answer, &asked]);
+    assert!(
+        sent[3]
+            == [
+                "¿Y el último?",
+                answer,
+                &asked,
+                answer,
+                "¿Y el último de estos?"
+            ]
+    );
+}
+
+#[tokio::test]
+async fn anthropic_finds_a_long_file_in_its_cache_on_the_next_question() {
+    const TOOL_REPLY: &str = concat!(
+        r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"search_web","input":{}}}"#,
+        "\n\n",
+        r#"data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"Rust release notes\"}"}}"#,
+        "\n\n",
+        r#"data: {"type":"content_block_stop","index":0}"#,
+        "\n\n",
+        r#"data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}"#,
+        "\n\n",
+        r#"data: {"type":"message_stop"}"#,
+        "\n\n",
+    );
+    const SEARCH_REPLY: &str = r#"{"organic":[{"title":"Rust release notes","link":"https://example.com/releases","snippet":"Official release fixture."}]}"#;
+    const ANSWER_REPLY: &str = concat!(
+        r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":"It is current [S1]."}}"#,
+        "\n\n",
+        r#"data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#,
+        "\n\n",
+        r#"data: {"type":"message_stop"}"#,
+        "\n\n",
+    );
+    mock_http::install(&[
+        (ANTHROPIC_URL, TOOL_REPLY),
+        (SERPER_URL, SEARCH_REPLY),
+        (ANTHROPIC_URL, ANSWER_REPLY),
+        (ANTHROPIC_URL, ANSWER_REPLY),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = provider_app(root.path(), "anthropic", "messages", true, |_| {});
+    app.add_attachment(text_file("changes.log", 20 * 1024))
+        .unwrap();
+    completed_turn(&app, &profile_id, "¿Está al día?").await;
+    completed_turn(&app, &profile_id, "¿Y qué cambió?").await;
+
+    let requests = mock_http::take_requests();
+    let [asked, answered, followed] = [0, 2, 3].map(|index| json_body(&requests[index]));
+    let marked = &asked["messages"][0]["content"][0];
+    assert_eq!(marked["cache_control"], json!({"type":"ephemeral"}));
+    assert!(marked["text"].as_str().unwrap().contains("changes.log"));
+
+    // Everything up to the end of the file is what the first request left in the cache.
+    for part in ["model", "system", "tools", "tool_choice"] {
+        assert_eq!(followed[part], asked[part], "{part}");
+    }
+    let question = followed["messages"][0]["content"].as_array().unwrap();
+    assert!(question[0] == *marked);
+    let evidence = question[1]["text"].as_str().unwrap();
+    assert!(evidence.contains("https://example.com/releases"));
+
+    // The answer written from the search has the tools off, so it could not read it nor leave it.
+    assert_eq!(answered["tool_choice"], json!({"type":"none"}));
+    for (body, marks) in [(&asked, 1), (&answered, 0), (&followed, 1)] {
+        assert_eq!(body.to_string().matches("cache_control").count(), marks);
+    }
+}
+
+#[tokio::test]
+async fn a_chat_without_files_is_trimmed_by_its_answers() {
+    // Three answers that together go over the limit of the text that is not the person's.
+    let long_answer = "a".repeat(types::REPLAY_TEXT_BYTES * 2 / 5);
+    let reply: &'static str = Box::leak(
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({"choices":[{"delta":{"content":long_answer},"finish_reason":"stop"}]})
+        )
+        .into_boxed_str(),
+    );
+    mock_http::install(&[(OPENROUTER_URL, reply); 4]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    for (question, trimmed) in [
+        ("Uno", false),
+        ("Dos", false),
+        ("Tres", false),
+        ("Cuatro", true),
+    ] {
+        completed_turn(&app, &profile_id, question).await;
+        assert_eq!(app.snapshot().context_trimmed, trimmed, "{question}");
+    }
+    let requests = mock_http::take_requests();
+    let long_answer = long_answer.as_str();
+    assert!(sent_messages(&requests[3]) == ["Dos", long_answer, "Tres", long_answer, "Cuatro"]);
+}
+
+#[tokio::test]
+async fn a_long_question_that_fails_says_that_the_length_may_be_the_cause() {
+    use super::runner::explain_length;
+
+    mock_http::install_with_status(&[
+        (OPENROUTER_URL, 400, "{}"),
+        (OPENROUTER_URL, 400, "{}"),
+        (OPENROUTER_URL, 200, STREAMED_ANSWER),
+        (OPENROUTER_URL, 413, "{}"),
+    ]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = openrouter_app(root.path(), false, |_| {});
+    let status = async |question: &str| {
+        app.ask(ask(&profile_id, question)).await.unwrap();
+        let turn = eventually(|| {
+            let mut snapshot = app.snapshot();
+            snapshot
+                .active_id
+                .is_none()
+                .then(|| snapshot.turns.pop())
+                .flatten()
+        })
+        .await;
+        turn.status.map(|status| status.key)
+    };
+    assert_eq!(status("Hola").await, Some("error.http_parameters"));
+    let attach = || app.add_attachment(text_file("log.txt", 20 * 1024)).unwrap();
+    attach();
+    assert_eq!(
+        status("Resume el archivo").await,
+        Some("error.context_size")
+    );
+    // The text of earlier questions counts as well: it goes in the same request.
+    attach();
+    assert_eq!(status("Resume el archivo").await, None);
+    assert_eq!(status("¿Y el final?").await, Some("error.context_size"));
+    mock_http::take_requests();
+
+    let explained =
+        |key: &'static str, bytes: usize| explain_length(Error::message(key), bytes).0.key;
+    let long = 64 * 1024;
+    assert_eq!(
+        explained("error.network_timeout", long),
+        "error.context_time"
+    );
+    assert_eq!(
+        explained("error.network_timeout", 1024),
+        "error.network_timeout"
+    );
+    for unrelated in [
+        "error.http_auth",
+        "error.http_rate",
+        "error.network_connect",
+    ] {
+        assert_eq!(explained(unrelated, long), unrelated);
+    }
+}
+
+/// What Claude writes with its reasoning first, signed apart from every other reply. With a search, it
+/// asks for one instead of answering.
+fn signed_reply(dialect: &str, signature: &str, search: bool) -> &'static str {
+    let arguments = r#"{"query":"Rust release notes"}"#;
+    let events = if dialect == "messages" {
+        let (block, stop_reason) = if search {
+            let query: Value = serde_json::from_str(arguments).unwrap();
+            let call = json!({"type":"tool_use","id":"call_1","name":"search_web","input":query});
+            (call, "tool_use")
+        } else {
+            (json!({"type":"text","text":"Una respuesta."}), "end_turn")
+        };
+        let reasoning = json!({"type":"thinking","thinking":"","signature":signature});
+        vec![
+            json!({"type":"content_block_start","index":0,"content_block":reasoning}),
+            json!({"type":"content_block_start","index":1,"content_block":block}),
+            json!({"type":"message_delta","delta":{"stop_reason":stop_reason}}),
+            json!({"type":"message_stop"}),
+        ]
+    } else {
+        let (mut delta, finish_reason) = if search {
+            let call = json!({"index":0,"id":"call_1","type":"function","function":{"name":"search_web","arguments":arguments}});
+            (json!({"tool_calls":[call]}), "tool_calls")
+        } else {
+            (json!({"content":"Una respuesta."}), "stop")
+        };
+        delta["reasoning_details"] =
+            json!([{"type":"reasoning.text","text":"","signature":signature,"index":0}]);
+        vec![json!({"choices":[{"delta":delta,"finish_reason":finish_reason}]})]
+    };
+    let body: String = events
+        .iter()
+        .map(|event| format!("data: {event}\n\n"))
+        .collect();
+    Box::leak(body.into_boxed_str())
+}
+
+/// Each piece of signed reasoning in a request, with everything it is tied to: the instructions, the
+/// tools, all that comes before it and the piece before it. The marks for the cache don't count.
+fn signed_reasoning(body: &Value) -> Vec<(String, Value)> {
+    let mut before = vec![json!([body["system"], body["tools"]])];
+    let mut signed: Vec<(String, Value)> = vec![];
+    for message in body["messages"].as_array().unwrap() {
+        let mut message = message.clone();
+        let mut pieces = vec![];
+        if let Some(details) = message.as_object_mut().unwrap().remove("reasoning_details") {
+            pieces.extend(details.as_array().unwrap().iter().cloned());
+        }
+        match message["content"].as_array() {
+            Some(blocks) => pieces.extend(blocks.iter().cloned()),
+            None => pieces.push(message.clone()),
+        }
+        for mut piece in pieces {
+            if let Some(signature) = piece["signature"].as_str() {
+                let previous = signed.last().map(|(signature, _)| signature);
+                let tied_to = json!([before, previous]);
+                signed.push((signature.to_owned(), tied_to));
+            } else {
+                piece.as_object_mut().unwrap().remove("cache_control");
+                before.push(json!([message["role"], piece]));
+            }
+        }
+    }
+    signed
+}
+
+/// The reasoning that each request sends back. Fails where Claude refuses the request: a piece goes back
+/// only after exactly what it was written after.
+/// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking/prefix-checks
+fn accepted_reasoning(requests: &[Value], replies: &[&str]) -> Vec<Vec<String>> {
+    assert_eq!(requests.len(), replies.len());
+    let mut written = std::collections::HashMap::new();
+    let mut sent_back = vec![];
+    for (request, reply) in requests.iter().zip(replies) {
+        let mut conversation = request.clone();
+        conversation["messages"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"role":"assistant","content":[{"signature":reply}]}));
+        let mut signed = signed_reasoning(&conversation);
+        let (reply, tied_to) = signed.pop().unwrap();
+        for (signature, now) in &signed {
+            assert!(
+                written[signature] == *now,
+                "the reasoning of reply {signature} is bound to a different conversation than the one that asks for reply {reply}"
+            );
+        }
+        written.insert(reply, tied_to);
+        sent_back.push(signed.into_iter().map(|(signature, _)| signature).collect());
+    }
+    sent_back
+}
+
+#[tokio::test]
+async fn claude_gets_its_reasoning_back_only_after_what_it_was_written_after() {
+    const SEARCH_REPLY: &str = r#"{"organic":[{"title":"Rust release notes","link":"https://example.com/releases","snippet":"Official release fixture."}]}"#;
+    let replies = [
+        "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    ];
+    for (provider, dialect, url) in [
+        ("anthropic", "messages", ANTHROPIC_URL),
+        ("open_router", "chat_completions", OPENROUTER_URL),
+    ] {
+        let mut responses: Vec<_> = replies
+            .iter()
+            .map(|signature| (url, signed_reply(dialect, signature, *signature == "12")))
+            .collect();
+        responses.insert(12, (SERPER_URL, SEARCH_REPLY));
+        mock_http::install(&responses);
+        let root = tempfile::tempdir().unwrap();
+        let (app, profile_id) = provider_app(root.path(), provider, dialect, true, |_| {});
+        let command = json!({
+            "slug":"breve", "description":"Una línea", "prompt":"Responde en una línea.",
+            "web_search":"inherit", "context_mode":"thread"
+        });
+        app.commands
+            .save(serde_json::from_value(command).unwrap())
+            .unwrap();
+        let spoken = |question: &str| Ask {
+            voice_mode: true,
+            ..ask(&profile_id, question)
+        };
+        let configure = |change: fn(&mut Profile)| {
+            let mut profile = app.config.profile(&profile_id).unwrap();
+            change(&mut profile);
+            app.config
+                .save_profile(profile, None, false, false)
+                .unwrap();
+        };
+
+        completed_turn(&app, &profile_id, "Uno").await;
+        completed_turn(&app, &profile_id, "Dos").await;
+        completed_ask(&app, spoken("Tres")).await;
+        completed_ask(&app, spoken("Cuatro")).await;
+        completed_turn(&app, &profile_id, "Cinco").await;
+        configure(|profile| profile.tools.web_search = false);
+        completed_turn(&app, &profile_id, "Seis").await;
+        completed_turn(&app, &profile_id, "Siete").await;
+        configure(|profile| profile.tools.web_search = true);
+        completed_turn(&app, &profile_id, "Ocho").await;
+        completed_turn(&app, &profile_id, "#breve Nueve").await;
+        completed_turn(&app, &profile_id, "Diez").await;
+        let mut audio = app.config.audio_settings();
+        audio.expressive_cues = true;
+        app.config.save_audio_settings(audio).unwrap();
+        completed_ask(&app, spoken("Once")).await;
+        let searched = completed_turn(&app, &profile_id, "Doce").await;
+        assert_eq!(searched.citations.len(), 1);
+        completed_turn(&app, &profile_id, "Trece").await;
+        configure(|profile| profile.capabilities.vision = true);
+        let image = crate::attachments::from_rgba(2, 2, vec![255; 16]).unwrap();
+        app.add_attachment(image).unwrap();
+        completed_turn(&app, &profile_id, "Catorce").await;
+        completed_turn(&app, &profile_id, "Quince").await;
+
+        let requests: Vec<_> = mock_http::take_requests()
+            .iter()
+            .filter(|request| request.url().as_str() == url)
+            .map(json_body)
+            .collect();
+        let expected: [&[&str]; 16] = [
+            &[],
+            &["1"],
+            // A call, then typing again: each side gets back its own.
+            &[],
+            &["3"],
+            &["1", "2"],
+            // Without search and with it again.
+            &[],
+            &["6"],
+            &["1", "2", "5"],
+            // A command brings its own instructions.
+            &[],
+            &["1", "2", "5", "8"],
+            // A call with other instructions than the first one.
+            &[],
+            // A search: its reasoning goes back while it is open, and not after its answer.
+            &["1", "2", "5", "8", "10"],
+            &["1", "2", "5", "8", "10", "12"],
+            &["1", "2", "5", "8", "10"],
+            // An image, when the model can't search with it: the same as without search.
+            &["6", "7"],
+            &["1", "2", "5", "8", "10", "14"],
+        ];
+        assert_eq!(accepted_reasoning(&requests, &replies), expected);
+        // Only the reasoning is left out: the questions and answers are always there.
+        let last = requests.last().unwrap()["messages"].to_string();
+        assert_eq!(last.matches("Una respuesta.").count(), 14, "{provider}");
+    }
+}
+
+#[tokio::test]
+async fn claude_does_not_get_back_the_reasoning_that_followed_a_trimmed_question() {
+    let replies = ["1", "2", "3", "4"];
+    mock_http::install(
+        &replies.map(|signature| (ANTHROPIC_URL, signed_reply("messages", signature, false))),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile_id) = provider_app(root.path(), "anthropic", "messages", false, |_| {});
+    let attach_full = || {
+        let files = (1..=crate::attachments::MAX_ATTACHMENTS)
+            .map(|n| text_file(&format!("{n}.txt"), crate::attachments::MAX_TEXT_BYTES))
+            .collect();
+        app.add_attachments(files).unwrap();
+    };
+    attach_full();
+    completed_turn(&app, &profile_id, "Uno").await;
+    completed_turn(&app, &profile_id, "Dos").await;
+    // The files of the first question don't fit any more, so the chat starts at the second.
+    attach_full();
+    completed_turn(&app, &profile_id, "Tres").await;
+    assert!(app.snapshot().context_trimmed);
+    completed_turn(&app, &profile_id, "Cuatro").await;
+
+    let requests: Vec<_> = mock_http::take_requests().iter().map(json_body).collect();
+    let expected: [&[&str]; 4] = [&[], &["1"], &[], &["3"]];
+    assert_eq!(accepted_reasoning(&requests, &replies), expected);
+    let messages = |index: usize| requests[index]["messages"].as_array().unwrap().len();
+    assert_eq!([0, 1, 2, 3].map(messages), [1, 3, 3, 5]);
 }

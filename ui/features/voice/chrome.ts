@@ -187,7 +187,9 @@ export function createVoiceChrome(ctx: AppContext) {
 
       const muteBtn = required<HTMLButtonElement>("#voice-mute-btn");
       muteBtn.setAttribute("aria-pressed", String(voice.muted));
-      muteBtn.innerHTML = `${icon(voice.muted ? "mic-off" : "mic")}<span id="voice-mute-label">${escape(t(voice.muted ? "voice.unmute" : "voice.mute"))}</span>`;
+      const muteLabel = t(voice.muted ? "voice.unmute" : "voice.mute");
+      muteBtn.title = muteLabel;
+      muteBtn.innerHTML = `${icon(voice.muted ? "mic-off" : "mic")}<span id="voice-mute-label">${escape(muteLabel)}</span>`;
 
       required("#voice-mode-auto").setAttribute("aria-pressed", String(voice.input_mode === "hands_free"));
       required("#voice-mode-ptt").setAttribute("aria-pressed", String(voice.input_mode === "push_to_talk"));
@@ -265,7 +267,7 @@ export function createVoiceChrome(ctx: AppContext) {
     }
     if (appState.voice.error) {
       const isVoiceConfig = VOICE_ERROR_KEYS.has(appState.voice.error.key);
-      setStatus(messageText(appState.voice.error), true, isVoiceConfig);
+      setStatus(messageText(appState.voice.error), true, isVoiceConfig ? "open-voice-settings" : undefined);
       announce(messageText(appState.voice.error));
     } else if (prev.mode !== appState.voice.mode || prev.phase !== appState.voice.phase) {
       if (appState.voice.mode === "idle" && prev.mode === "call") {

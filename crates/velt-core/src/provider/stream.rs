@@ -6,6 +6,24 @@ use crate::{Error, Result, config::Dialect};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+/// An error that arrives inside the stream, after a successful status. OpenAI sends there that the text
+/// does not fit in the model, and OpenRouter types it in `metadata`: the code is read, not the message.
+fn reported_error(event: &Value, otherwise: &'static str) -> Error {
+    let too_long = [
+        "/code",
+        "/error/code",
+        "/error/metadata/error_type",
+        "/response/error/code",
+    ]
+    .iter()
+    .any(|path| event.pointer(path).and_then(Value::as_str) == Some("context_length_exceeded"));
+    Error::message(if too_long {
+        "error.context_size"
+    } else {
+        otherwise
+    })
+}
+
 pub(super) struct StreamReply {
     dialect: Dialect,
     blocks: BTreeMap<u64, Value>,
@@ -48,7 +66,7 @@ impl StreamReply {
         if event.get("error").is_some_and(|error| !error.is_null())
             || field(&event, "type") == "error"
         {
-            return Err(Error::message("error.provider_stream"));
+            return Err(reported_error(&event, "error.provider_stream"));
         }
         match self.dialect {
             Dialect::Responses => match field(&event, "type") {
@@ -63,7 +81,7 @@ impl StreamReply {
                     self.terminal = true;
                 }
                 "response.failed" | "response.incomplete" => {
-                    return Err(Error::message("error.model_stopped"));
+                    return Err(reported_error(&event, "error.model_stopped"));
                 }
                 _ => {}
             },

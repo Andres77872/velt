@@ -8,8 +8,8 @@
   .composer button.search-toggle[aria-pressed="true"] > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .suggestion .keys { display: none; }
   .step-meta { display: none; }
-  .voice-dock-controls .secondary span, .voice-end-btn span, .dictation-actions .primary span { display: none; }
-  .voice-dock-controls .secondary, .voice-end-btn, .dictation-actions .primary { padding-inline: 8px; }
+  .voice-dock-controls .secondary span, .voice-end-btn span, .dictation-actions .primary span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .voice-dock-controls .secondary, .voice-end-btn, .dictation-actions .primary { position: relative; padding-inline: 8px; }
   .voice-pill { max-width: 38%; padding-inline: 8px; }
   .ptt-inline .dictation-hint:not(.cancel-text), .dictation-bar:not(.transcribing) .dictation-hint { display: none; }
   .foot-mode-button #dictation-mode-label, .launcher-expand > span { display: none; }

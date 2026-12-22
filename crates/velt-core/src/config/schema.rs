@@ -49,12 +49,19 @@ pub(super) struct Settings {
     /// Keep the window above other windows and skip auto-hiding when focus moves away.
     #[serde(default)]
     pub(super) always_on_top: bool,
+    /// Hide the window when focus moves to another app and it holds nothing typed or in progress.
+    #[serde(default = "default_hide_on_blur")]
+    pub(super) hide_on_blur: bool,
     #[serde(default)]
     pub(super) appearance: Appearance,
 }
 
 fn default_shortcut() -> String {
     DEFAULT_SHORTCUT.to_owned()
+}
+
+fn default_hide_on_blur() -> bool {
+    true
 }
 
 impl Default for Settings {
@@ -74,6 +81,7 @@ impl Default for Settings {
             fish_audio_credential: None,
             follow_ups: false,
             always_on_top: false,
+            hide_on_blur: default_hide_on_blur(),
             appearance: Appearance::default(),
         }
     }
@@ -99,5 +107,6 @@ pub struct SettingsView {
     pub fish_audio_key_state: &'static str,
     pub follow_ups: bool,
     pub always_on_top: bool,
+    pub hide_on_blur: bool,
     pub appearance: Appearance,
 }

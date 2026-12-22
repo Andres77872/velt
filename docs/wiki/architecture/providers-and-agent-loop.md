@@ -11,14 +11,15 @@ Configured per profile in [`crates/velt-core/src/config/profile.rs`](../../../cr
 | Provider (`Provider`) | Endpoint | Dialect (`Dialect`) | Auth & Headers | Key Wire Details |
 | --- | --- | --- | --- | --- |
 | **`open_ai`** | `https://api.openai.com/v1/responses` | `Responses` | `Authorization: Bearer <key>` | `store: false`, `include: ["reasoning.encrypted_content"]`, `max_output_tokens: 4096`, `parallel_tool_calls: false`; hosted search `{"type": "web_search"}` with `max_tool_calls: 1`. |
-| **`anthropic`** | `https://api.anthropic.com/v1/messages` | `Messages` | `x-api-key` / Bearer (`anthropic-version: 2026-10-21`, optional `anthropic-workspace-id`) | `max_tokens: 4096`, `disable_parallel_tool_use: true`; omits `temperature`/`top_p`/`top_k` (per `2026-10-21` sampling restrictions); hosted search `web_search_20250305` with `max_uses: 1`. |
+| **`anthropic`** | `https://api.anthropic.com/v1/messages` | `Messages` | `x-api-key` / Bearer (`anthropic-version: 2026-10-21`, optional `anthropic-workspace-id`) | `max_tokens: 4096`, `disable_parallel_tool_use: true`; omits `temperature`/`top_p`/`top_k` (per `2026-10-21` sampling restrictions); hosted search `web_search_20250305` with `max_uses: 1`; long texts marked for the prompt cache (see [§4](#4-attachments--image-pipeline)). |
 | **`open_router`** | `https://openrouter.ai/api/v1/chat/completions` | `ChatCompletions` | `Authorization: Bearer <key>` + `http-referer: https://github.com/Andres77872/velt`, `x-title: Velt` | `parallel_tool_calls: false`; coalesces streamed `reasoning_details` deltas; automatic non-streaming fallback if SSE closes empty. |
 | **`compatible`** | User HTTPS base URL *(HTTP allowed only for loopback or `Auth::None`)* | `ChatCompletions` or `Responses` | `Bearer`, custom `Header` *(blocks reserved headers/prefixes)*, or `None` | Preserves URL path prefixes; supports `stream: false` toggle for non-SSE servers. |
 
 ### Model Catalog & Connection Probing
 
-- **Dynamic model catalog (`list_models`):** Queries `GET <base>/models` (`limit=1000` on Anthropic, capped at 2,048 returned model IDs, 6 s timeout). Reuses stored/session credentials read-only only when `profile.id == draft.id && profile.binding() == draft.binding()`.
-- **Connection test (`test_connection` / `test_connection_draft` in `session/probe.rs`):** Sends a minimal `"Reply with OK."` request against the saved or draft profile using the same strict route-binding rule. Model capabilities (`vision`, `functions`, `hosted_search`, `vision_search`, `vision_functions`) are explicit user checkboxes in Settings → Connections rather than synthetic multi-probe guesses.
+- **Dynamic model catalog (`list_models`):** Queries `GET <base>/models` (`limit=1000` on Anthropic, capped at 2,048 returned model IDs, 6 s timeout). Reuses stored/session credentials read-only only when `profile.id == draft.id && profile.binding() == draft.binding()`. A failure returns its cause (key refused, missing or unreadable, no network, timeout, no such endpoint) instead of an empty list.
+- **Model capabilities (`ModelSupport` in `provider/catalog.rs`):** Each catalog entry carries what is stated about `vision`, `functions` and `hosted_search`, and nothing where nothing is stated. Anthropic publishes it in `capabilities`; OpenRouter, and compatible servers that copy it, in `architecture.input_modalities` and `supported_parameters`. OpenAI lists only IDs, so a table of known families stands in, and a new family needs an entry there.
+- **Connection test (`test_connection` / `test_connection_draft` in `session/probe.rs`):** Sends a minimal `"Reply with OK."` request against the saved or draft profile using the same strict route-binding rule. The five capability checkboxes in Settings → Connections (`vision`, `functions`, `hosted_search`, `vision_search`, `vision_functions`) decide what a turn may use. Picking a catalog model fills them in and the user can change them; Velt never probes a model to guess them.
 
 ---
 
@@ -32,7 +33,7 @@ flowchart LR
     Plan --> Req1["Model Request 1\n(ToolChoice::Auto, parallel disabled)"]
     Req1 -->|"Final answer"| Finish["Commit Turn & Replay\n(+ optional async follow-ups)"]
     Req1 -->|"Anthropic pause_turn"| Req2["Model Request 2\n(counts against budget)"]
-    Req1 -->|"1 client tool call\n(search_web or read_attachment)"| Exec["Rust Executes Tool\n(bounded excerpt / search evidence)"]
+    Req1 -->|"1 client tool call\n(search_web)"| Exec["Rust Executes Tool\n(search evidence)"]
     Exec --> Reset["Reset preamble\n(TurnLifecycle::AnswerReset)"]
     Reset --> Req2Synth["Model Request 2\n(ToolChoice::None, schemas retained)"]
     Req2Synth --> Finish
@@ -48,8 +49,8 @@ flowchart LR
 | **Model requests per turn** | Max **2** normal requests (Anthropic `pause_turn` counts toward budget) + at most **1** non-streaming OpenRouter empty-stream recovery | `session/runner.rs` |
 | **Synthesis pass** | Always sets `ToolChoice::None` while keeping tool schemas in the request so models interpret tool results reliably | `provider/request.rs` |
 | **Attempt & HTTP timeouts** | `ATTEMPT_TIME = 75 s`, HTTP `connect_timeout = 8 s`, `read_timeout = 30 s`, `redirect::Policy::none()` | `http.rs`, `session/types.rs` |
-| **Message & stream caps** | `MAX_QUESTION = 16 KiB`, `MAX_ANSWER = 256 KiB`, `MAX_REPLY_BYTES = 4 MiB`, `MAX_STEPS = 12` | `session/types.rs` |
-| **Session & replay budgets** | `SESSION_BYTES = 32 MiB`, `REPLAY_BYTES = 10 MiB`, `REPLAY_TEXT_BYTES = 192 KiB`, `MAX_TURNS = 64` | `session/types.rs` |
+| **Message & stream caps** | `MAX_QUESTION = 16,000 characters` (pasted text apart), `MAX_ANSWER = 256 KiB`, `MAX_REPLY_BYTES = 4 MiB`, `MAX_STEPS = 12` | `session/types.rs` |
+| **Session & replay budgets** | `SESSION_BYTES = 32 MiB`, `REPLAY_BYTES = 10 MiB`, `REPLAY_SENT_BYTES = 448 KiB` (text the user sent: typed, pasted and from files), `REPLAY_TEXT_BYTES = 192 KiB` (answers, skills and web evidence), `MAX_TURNS = 64` | `session/types.rs` |
 | **Opt-in follow-ups** | 1 extra non-streaming, tool-free request (`FOLLOW_UP_TIME = 15 s`) after completion; skipped in `voice_mode` | `session/follow_ups.rs` |
 
 ### App-Owned Conversation Replay
@@ -57,8 +58,14 @@ flowchart LR
 Velt keeps both a **display transcript** (`Turn` structs with steps, citations, and answer text) and ordered provider **continuation items** (`Replay`):
 
 - **OpenAI Responses:** Sends `store: false` and replays accepted inputs + ordered `output` items including `reasoning.encrypted_content` and `function_call_output`.
-- **Anthropic Messages:** Replays exact `messages` turns preserving signed `thinking` blocks, exact assistant blocks, and paired `tool_result` user messages.
+- **Anthropic Messages:** Replays exact `messages` turns preserving signed `thinking` blocks, exact assistant blocks, and paired `tool_result` user messages. Web evidence goes in a block of its own after the question.
 - **Chat Completions / OpenRouter:** Replays `messages` including assistant tool calls, matching tool messages, and coalesced `reasoning_details`.
+- **When Claude's reasoning is left out:** Claude ties its reasoning to the instructions, the tools and everything said before it. If any of that changed, its newer models refuse the whole request with a 400 ([preserved thinking](https://platform.claude.com/docs/en/build-with-claude/preserved-thinking)). So each `Replay` records how the request for its answer opened: instructions, tools and first turn (`Opening` in `session/types.rs`). A request sends the reasoning of the turns that opened the same way, and only the answer of the others (`without_bound_reasoning()` in `provider/request.rs`). Nothing is deleted: that reasoning is sent again once the chat goes back to how it was.
+  - **What changes the opening:** going from typing to a voice call or back, a `#` command that follows the thread, switching search on or off, retrying without search, a question with an image when the connection can't search with images, and trimming the oldest turns.
+  - **Where:** every Claude model on Anthropic connections and through OpenRouter, which passes that error on and doesn't remove the reasoning. That of other models always goes back.
+  - **Cost:** without that reasoning Claude may think again about what it had already worked out, and spend more tokens.
+  - **Rule for new features:** `Opening` works because the turns after the first one are always sent the same. Anything that rewrites or skips one of them must also leave out Claude's reasoning after it.
+- **Trimming (`history_for`):** Each question carries the earlier turns that fit in the replay budgets, newest first; when some are left out, the chat says so (`context_trimmed`). `REPLAY_SENT_BYTES` holds a question with four files at their limit, so the next question still has the files it is about.
 - **Route lock (`Profile::same_route`):** Follow-ups and retries require the same profile route (provider, base URL, dialect, model, workspace/header binding). Changing routes keeps the old transcript readable and prompts a fresh chat.
 - **Voice lifecycle broadcast:** `runner.rs` publishes `TurnLifecycle` events (`Started`, `Delta`, `ToolStarted`, `AnswerReset`, `Complete`, `Stopped`, `Failed`) over a `broadcast::channel(2048)` consumed by the Voice Call orchestrator.
 
@@ -67,10 +74,6 @@ Velt keeps both a **display transcript** (`Turn` structs with steps, citations, 
 ## 3. Built-In Tools & Web Search Connectors
 
 Tools are dispatched only when the **intersection** of profile capabilities, per-profile tool settings (Settings → Tools), available credentials, and turn resources allows them:
-
-### `read_attachment` (`session/tools.rs`)
-- Enabled only when the active turn includes text attachments exceeding `INLINE_TEXT_BYTES` (`8 KiB`).
-- Reads bounded line slices from the in-memory attachment snapshot: max **200 lines** and **16 KiB** per call. Never reads arbitrary filesystem paths.
 
 ### Web Search (`crates/velt-core/src/search.rs` & Hosted Search)
 
@@ -93,7 +96,14 @@ Tools are dispatched only when the **intersection** of profile capabilities, per
 
 Implemented in [`crates/velt-core/src/attachments.rs`](../../../crates/velt-core/src/attachments.rs) and [`src-tauri/src/commands/attachments.rs`](../../../src-tauri/src/commands/attachments.rs):
 
-- **Limits:** `MAX_ATTACHMENTS = 4`, `MAX_IMPORT_BYTES = 16 MiB` per file, `MAX_TURN_BYTES = 6 MiB` combined per turn, `INLINE_TEXT_BYTES = 8 KiB`, `MAX_TEXT_BYTES = 96 KiB`, `MAX_PIXELS = 12,000,000` (12 MP), `MAX_EDGE = 4096 px`.
+- **Limits:** `MAX_ATTACHMENTS = 4`, `MAX_IMPORT_BYTES = 16 MiB` per file, `MAX_TURN_BYTES = 6 MiB` combined per turn, `MAX_TEXT_BYTES = 96 KiB` per text file or paste, `MAX_PIXELS = 12,000,000` (12 MP), `MAX_EDGE = 4096 px`.
+- **Pasted text vs. text files:** `compose()` (`session/plan.rs`) joins pasted text to the question, or to the argument of a `#` command, so a command works on it. When nothing was typed, the chat shows its first 280 characters as the question. A text *file* goes after the question under its name (`Input::context_text()`). Both are sent whole, and again with every later question that carries that turn.
+- **Long texts in Anthropic's prompt cache:** When a message carries 16 KiB of text or more (question, paste, files and skill together), `mark_long_texts()` (`provider/request.rs`) adds `cache_control: {"type": "ephemeral"}` to it. Anthropic then keeps the request up to that text for five minutes, counted from the start of the last request that used it.
+  - **Cost:** that part costs 25% more the first time, and 10% of the usual price or less, depending on the model, each time it is read. After five minutes without use it is written, and paid, as the first time.
+  - **Which ones:** the last three. Anthropic takes four marks in a request and adds one of its own after a hosted search.
+  - **Where there is none:** `#` commands, which bring their own instructions, and the synthesis pass, which turns the tools off. Instructions, tools and `tool_choice` are part of what has to match, so nothing else in the chat could read what those requests left.
+  - **What makes it start again:** switching search on or off, adding the first image of the chat, going from typing to a voice call or back, and trimming the oldest turns.
+- **Text that doesn't fit in the model:** Velt doesn't know the context size of a model, so it finds out from the refusal. One that arrives inside the stream names the cause (`context_length_exceeded`, read by `reported_error()` in `provider/stream.rs`). Otherwise the status is a general 400, 413 or 422, or a slow local server times out: if the request carries 16 KiB of text or more, `explain_length()` (`session/runner.rs`) says that the length may be the cause (`error.context_size`, `error.context_time`).
 - **Image normalization:** Accepts PNG, JPEG, and WebP. Decodes, applies EXIF orientation, strips metadata, re-encodes JPEG at quality 90 or PNG/WebP as PNG, rejects images exceeding pixel/edge/size bounds (does not silently downscale), and generates a `192×144` PNG thumbnail data URL for the UI chip.
 - **Deduplication & lightbox:** `unique_attachment_name()` (`session/types.rs`) disambiguates colliding names (`Screenshot`, `Screenshot 2`, `file (2).ext`). Full-resolution image bytes remain in Rust RAM and are fetched on demand via raw binary `get_attachment_image` into a short-lived `blob:` URL revoked when the lightbox closes.
 

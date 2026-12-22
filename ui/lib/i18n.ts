@@ -23,6 +23,11 @@ export function t(key: TextKey, args: Arguments = {}): string {
     Object.hasOwn(args, name) ? String(args[name]) : token);
 }
 
+/** A whole number written the way the interface language writes it. */
+export function formatCount(value: number): string {
+  return value.toLocaleString(current);
+}
+
 function isTextKey(key: string): key is TextKey {
   return Object.hasOwn(en, key);
 }

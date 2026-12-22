@@ -1,6 +1,7 @@
 import { escape, icon, required, safeIcon } from "../lib/dom";
 import { messageText, t } from "../lib/i18n";
 import { syncAnswerBlocks } from "../lib/markdown";
+import { announce } from "../shell/status";
 import {
   appState, COMMAND_ERROR_KEYS, CONNECTION_ERROR_KEYS, currentProfile, ROUTE_ERROR_KEYS, SKILL_ERROR_KEYS,
   TOOLS_ERROR_KEYS,
@@ -17,10 +18,41 @@ const STEP_ICONS: Record<string, Parameters<typeof icon>[0]> = {
   search_web: "globe",
   search_external: "globe",
   read_sources: "file-text",
-  read_attachment: "paperclip",
   retry_empty: "rotate-ccw",
 };
-const RECEIPT_KEYS = new Set(["search_web", "search_external", "read_sources", "read_attachment"]);
+const RECEIPT_KEYS = new Set(["search_web", "search_external", "read_sources"]);
+/** After this long without a word from the model, the wait says so instead of looking stuck. */
+const LONG_WAIT_MS = 10_000;
+
+/** What a running step says. The label it arrives with is its receipt, written in the past tense. */
+function liveStepText(step: Step): string {
+  switch (step.key) {
+    case "connecting":
+      return t("turn.connecting");
+    case "waiting":
+      return t("turn.waiting");
+    case "search_web":
+      return t("turn.search_web");
+    case "search_external":
+      return messageText({ key: "turn.search_external", args: step.label.args });
+    case "retry_empty":
+      return t("turn.retry_empty");
+    case "writing":
+      return t("steps.writing");
+    // Sources have already been read when their step opens.
+    default:
+      return messageText(step.label);
+  }
+}
+
+function runningStep(steps: Step[]): Step | undefined {
+  return [...steps].reverse().find((step) => step.ended_ms == null);
+}
+
+function isLongWait(step: Step | undefined): boolean {
+  return Boolean(step && (step.key === "waiting" || step.key === "retry_empty")
+    && Date.now() - step.started_ms >= LONG_WAIT_MS);
+}
 
 function recoveryButtonMarkup(turn: Turn): string {
   const key = turn.status?.key;
@@ -116,11 +148,11 @@ function totalMs(steps: Step[]) {
 
 function stepsSummary(turn: Turn, steps: Step[]) {
   if (turn.state === "running") {
-    const active = [...steps].reverse().find((step) => step.ended_ms == null) ?? steps.at(-1)!;
+    const active = runningStep(steps);
     const count = t(steps.length === 1 ? "steps.running_one" : "steps.running_many", {
       count: steps.length, seconds: formatSeconds(totalMs(steps)),
     });
-    const label = active.key === "writing" && active.ended_ms == null ? t("steps.writing") : messageText(active.label);
+    const label = isLongWait(active) ? t("turn.long_wait") : active ? liveStepText(active) : messageText(steps.at(-1)!.label);
     return `<span class="steps-title shimmer">${escape(label)}</span><span class="steps-sum">${escape(count)}</span>${icon("chevron-down").replace("<svg", '<svg class="steps-caret"')}`;
   }
   const receipt = steps.filter((step) => RECEIPT_KEYS.has(step.key)).map((step) => messageText(step.label)).join(" · ");
@@ -133,7 +165,7 @@ function stepListMarkup(turn: Turn, steps: Step[]) {
     const glyph = busy ? icon("loader-circle").replace("<svg", '<svg class="spin"') : icon(STEP_ICONS[step.key] ?? "check");
     const meta = step.detail ? `“${step.detail}”` : step.ended_ms != null && step.key === "writing"
       ? `${formatSeconds(step.ended_ms - step.started_ms)} s` : "";
-    const label = busy && step.key === "writing" ? t("steps.writing") : messageText(step.label);
+    const label = busy ? liveStepText(step) : messageText(step.label);
     return `<li${busy ? ' class="is-busy"' : ""}>${glyph}<span${busy ? ' class="shimmer"' : ""}>${escape(label)}</span>${meta ? `<span class="step-meta">${escape(meta)}</span>` : ""}</li>`;
   }).join("");
 }
@@ -143,6 +175,8 @@ export function createFeed(ctx: AppContext) {
   let lastStreamRender = 0;
   let streamTimer = 0;
   let stepsTimer = 0;
+  /** Start of the wait already announced as long, so the tick says it once. */
+  let announcedWait = 0;
   let pinned: HTMLElement | null = null;
   let cardTimer = 0;
   let cardFor: HTMLAnchorElement | null = null;
@@ -426,6 +460,11 @@ export function createFeed(ctx: AppContext) {
           return;
         }
         patchSteps(row, turn, false);
+        const step = runningStep(turn.steps ?? []);
+        if (step && isLongWait(step) && step.started_ms !== announcedWait) {
+          announcedWait = step.started_ms;
+          announce(t("turn.long_wait"));
+        }
       }, 1000);
     } else if (!live && stepsTimer) {
       window.clearInterval(stepsTimer);

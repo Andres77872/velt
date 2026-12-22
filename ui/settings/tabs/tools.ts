@@ -8,9 +8,13 @@ import { discardEdits, hasEdits, keyNames, searchOptions } from "../context";
 import type { SettingsContext } from "../context";
 
 export class ToolsTab {
+  /** Connection whose search waits for a key: saving one turns its search on. */
+  private searchSetup: string | null = null;
+
   constructor(private ctx: SettingsContext) {}
 
   render(id: string) {
+    this.searchSetup = null;
     const active = appState.settings.profiles.find((profile) => profile.id === id) ?? appState.settings.profiles[0];
     const credentialProvider = active?.tools.search_provider ?? "brave";
     this.ctx.content.innerHTML = `
@@ -27,6 +31,16 @@ export class ToolsTab {
       </div>`;
     this.renderToolsProfile(active?.id ?? "");
     this.renderSearchKey(credentialProvider);
+  }
+
+  startSearchSetup(id: string) {
+    const provider = appState.settings.profiles.find((profile) => profile.id === id)?.tools.search_provider ?? "brave";
+    this.searchSetup = id;
+    this.renderToolsProfile(id);
+    required<HTMLSelectElement>("#search-key-provider", this.ctx.content).value = provider;
+    this.renderSearchKey(provider);
+    this.ctx.setStatus(t("tools.key_needed", { provider: searchProviders[provider] }));
+    required('[data-form="search-key"] [name="key"]', this.ctx.content).focus();
   }
 
   private renderToolsProfile(id: string) {
@@ -48,8 +62,6 @@ export class ToolsTab {
           </select>
         </label>
         <p id="search-route-detail" class="muted" role="status"></p>
-        <div class="tool-row"><div><strong>${escape(t("tools.read"))}</strong><p class="muted">${escape(t(active.capabilities.functions ? "tools.read_range" : "tools.functions_required"))}</p></div>
-          <label class="check"><input type="checkbox" role="switch" name="read_attachment" ${active.tools.read_attachment ? "checked" : ""}> ${escape(t("tools.allow_read"))}</label></div>
         <div class="form-actions"><button type="submit" class="primary">${escape(t("tools.save"))}</button></div>
       </form>` : `<p class="muted">${escape(t("tools.no_connection"))}</p>`;
     this.updateSearchRouteDetails();
@@ -167,7 +179,6 @@ export class ToolsTab {
         ...profile,
         tools: {
           web_search: data.has("web_search"),
-          read_attachment: data.has("read_attachment"),
           search_provider: provider || null,
         },
       },
@@ -192,6 +203,17 @@ export class ToolsTab {
     const key = String(data.get("key") ?? "").trim();
     if (!key) throw new Error(t("tools.key_needed", { provider: name }));
     this.ctx.replaceSettings(await ipc.saveSearchKey(provider, key, data.has("session_only")));
+    const waiting = appState.settings.profiles.find((profile) => profile.id === this.searchSetup);
+    if (waiting && !waiting.tools.web_search && provider === (waiting.tools.search_provider ?? "brave")) {
+      this.ctx.replaceSettings(await ipc.saveProfile({
+        profile: { ...waiting, tools: { ...waiting.tools, web_search: true } },
+        key: null,
+        sessionOnly: false,
+        clearKey: false,
+      }));
+      const allowed = this.ctx.content.querySelector<HTMLInputElement>('[data-form="tools"] [name="web_search"]');
+      if (allowed) allowed.checked = allowed.defaultChecked = true;
+    }
     if (!isCurrent()) return;
     const restoreFocus = form.contains(document.activeElement);
     this.renderSearchKey(provider);

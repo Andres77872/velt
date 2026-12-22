@@ -10,7 +10,8 @@ export interface AppContext {
   dom: AppShellDom;
 
   // Settings panel coordination
-  showSettings(tab?: SettingsTab, profileId?: string): void;
+  /** `forSearch` goes to what the connection lacks to search the web. */
+  showSettings(tab?: SettingsTab, profileId?: string, forSearch?: boolean): void;
   showUpdates(): void;
   showUpdateGuide(): Promise<void>;
   isRecordingShortcut(): boolean;
@@ -37,6 +38,7 @@ export interface AppContext {
   saveDraftSoon(): void;
   clearDraftTimer(): void;
   submit(): Promise<void>;
+  enableVision(): Promise<void>;
   newChat(confirmed?: boolean): Promise<void>;
   renderFeed(follow?: boolean, relabel?: boolean): void;
   isFollowing(): boolean;

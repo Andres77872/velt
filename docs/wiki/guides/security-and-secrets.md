@@ -36,7 +36,7 @@ Implemented in [`crates/velt-core/src/config/credentials.rs`](../../../crates/ve
   - Static check in `scripts/check.{sh,ps1}` fails CI if any inline `style="..."` HTML attribute appears in `ui/**/*.ts`.
   - Lightbox `blob:` URLs are revoked unconditionally on modal `close`.
 - **Markdown & Release Notes Sanitization (`ui/lib/markdown.ts`):**
-  - All LLM answers and GitHub release notes pass through `DOMPurify.sanitize(..., { ALLOWED_TAGS: ALLOWED_MD_TAGS, ALLOWED_ATTR: [] })` (zero HTML attributes, zero `<a>` tags).
+  - All LLM answers and GitHub release notes pass through `DOMPurify.sanitize(..., { ALLOWED_TAGS: ALLOWED_MD_TAGS, ALLOWED_ATTR: [] })` (zero HTML attributes, zero `<a>` tags). List numbers and table alignment are set afterwards through the DOM from the parsed Markdown, as a number and as one of two fixed classes.
   - Non-citation Markdown links are reduced to plain text for `http(s)` URLs and dropped for all other schemes (`javascript:`, `data:`, `file:`).
   - External URL opening goes exclusively through Rust-validated `open_citation` (`http(s)` scheme check) and `open_release_page` (strict GitHub `https://github.com/Andres77872/velt/releases/...` prefix check).
 
@@ -45,6 +45,7 @@ Implemented in [`crates/velt-core/src/config/credentials.rs`](../../../crates/ve
 ## 3. Untrusted Inputs: Attachments, Search, Tools & Skills
 
 - **Prompt-injection containment:** Attachments, web search excerpts, and imported `SKILL.md` files are treated as untrusted data. Tool execution is gated by Rust intersecting profile permissions × model capabilities × credentials × resource presence. Tool arguments cannot specify target hosts, custom headers, credentials, or arbitrary file paths.
+- **Long texts in Anthropic's prompt cache:** On Anthropic connections, messages with 16 KiB of text or more are marked for its [prompt cache](https://platform.claude.com/docs/en/build-with-claude/prompt-caching). Anthropic holds a representation of them in memory, not at rest, for at least five minutes after the last request that used them, and doesn't share it between organizations. Velt marks nothing for the other providers.
 - **Filesystem & symlink safety:** `read_bounded` (`util.rs`), `Skills::read/save/delete/remove_reference` (`skills.rs`), and updater swaps (`update/install.rs`) verify every path via `symlink_metadata()` to block symlink traversal and enforce strict byte/dimension caps (`16 MiB` import, `6 MiB` turn, `24 KiB` skill, `12 KiB` reference, `1 MiB` search response).
 - **YAML DoS defense (`skills.rs`):** Frontmatter parsing uses `serde-saphyr` with `max_aliases: 0`, `max_anchors: 0`, `max_depth: 8`, `max_nodes: 128`, and an `8192 B` frontmatter cap (blocks billion-laughs / anchor bombs).
 - **Atomic file writes (`util.rs`):** `settings.json`, skills, and Linux binary swaps write to same-directory `NamedTempFile`s and atomically `persist()` (with retry on transient Windows Defender/Indexer locks).

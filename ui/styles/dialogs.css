@@ -69,6 +69,7 @@ dialog::backdrop { background: var(--scrim); }
 .settings-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), .settings-shell select, .settings-shell textarea, #filter-skills { background: var(--surface); color: var(--text); border: 1px solid var(--control); border-radius: var(--radius-12); padding: 6px 9px; min-height: 34px; min-width: 0; width: 100%; font: var(--text-ui); font-weight: 400; }
 .settings-shell select { appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
 .settings-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visible, .settings-shell select:focus-visible, .settings-shell textarea:focus-visible, #filter-skills:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.settings-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[aria-invalid="true"] { border-color: var(--bad); }
 .settings-shell input[readonly] { background: var(--bar); color: var(--muted); cursor: default; }
 option { background-color: var(--layer); color: var(--text); }
 .settings-shell textarea { resize: vertical; line-height: 1.45; }
@@ -79,6 +80,8 @@ option { background-color: var(--layer); color: var(--text); }
 .row.spread { justify-content: space-between; }
 .row.wrap { flex-wrap: wrap; }
 .muted { color: var(--muted); font: var(--text-caption); line-height: 1.5; }
+.muted.error { color: var(--bad); }
+.field-error { margin: 0; font: var(--text-caption); line-height: 1.5; }
 .check { display: inline-flex; align-items: center; gap: var(--space-8); min-height: 24px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
 input[type="checkbox"] { margin: 0 2px; flex-shrink: 0; accent-color: var(--primary); }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }

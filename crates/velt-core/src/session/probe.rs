@@ -1,10 +1,12 @@
 use super::{Assistant, types::secret_str};
 use crate::{
     Error, Result,
-    config::{Profile, Provider, Secret},
+    config::{Auth, Profile, Provider, Secret},
     provider::{self, CatalogModel, Input, ToolChoice},
 };
 use std::{sync::Arc, time::Duration};
+
+const CATALOG_TIME: Duration = Duration::from_secs(6);
 
 impl Assistant {
     pub async fn list_models(
@@ -12,22 +14,34 @@ impl Assistant {
         profile: Profile,
         key: Option<Secret>,
         clear_key: bool,
-    ) -> Vec<CatalogModel> {
+    ) -> Result<Vec<CatalogModel>> {
         let app = self.clone();
-        tokio::time::timeout(Duration::from_secs(6), async {
-            let prepared = tokio::task::spawn_blocking(move || {
-                app.config.catalog_connection(profile, key, clear_key)
-            })
-            .await;
-            let Ok(Ok((profile, key))) = prepared else {
-                return Vec::new();
-            };
-            provider::list_models(&self.client, &profile, secret_str(&key))
-                .await
-                .unwrap_or_default()
+        let (profile, key) = tokio::task::spawn_blocking(move || {
+            app.config.catalog_connection(profile, key, clear_key)
         })
         .await
-        .unwrap_or_default()
+        .map_err(|_| Error::message("error.connection_access"))??;
+        let (key, unread) = match key {
+            Ok(key) => (key, None),
+            Err(error) => (None, Some(error)),
+        };
+        let listed = tokio::time::timeout(
+            CATALOG_TIME,
+            provider::list_models(&self.client, &profile, secret_str(&key)),
+        )
+        .await
+        .map_err(|_| Error::message("error.network_timeout"))?;
+        match listed {
+            // Refused without a key: say that one is needed, or why the saved one wasn't sent.
+            Err(error)
+                if error.0.key == "error.http_auth"
+                    && key.is_none()
+                    && profile.auth != Auth::None =>
+            {
+                Err(unread.unwrap_or_else(|| Error::message("error.key_required")))
+            }
+            listed => listed,
+        }
     }
 
     pub async fn test_connection(self: &Arc<Self>, id: String) -> Result<()> {
@@ -63,8 +77,6 @@ impl Assistant {
             attachments: vec![],
             skill: None,
             evidence: vec![],
-            deferred_text: false,
-            retained_excerpt: String::new(),
         }
         .message(profile.dialect);
         let mut reply = tokio::time::timeout(

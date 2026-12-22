@@ -163,7 +163,7 @@ export class SettingsPanel {
     target?.focus();
   }
 
-  show(tab: SettingsTab = "connections", profileId?: string) {
+  show(tab: SettingsTab = "connections", profileId?: string, forSearch = false) {
     if (!this.dialog.open) {
       const trigger = document.activeElement;
       this.returnFocus = trigger instanceof HTMLElement && trigger !== document.body ? trigger : null;
@@ -179,6 +179,9 @@ export class SettingsPanel {
       this.dialog.showModal();
       required(`#tab-${tab}`, this.dialog).focus();
     }
+    if (!forSearch || !preferred) return;
+    if (tab === "tools") this.toolsTab.startSearchSetup(preferred);
+    else this.connectionsTab.startSearchSetup();
   }
 
   private hasCurrentEdits(): boolean {
@@ -315,7 +318,7 @@ export class SettingsPanel {
     const submitButton = form.querySelector<HTMLButtonElement>('[type="submit"]');
     const formType = form.dataset.form ?? "form";
     await this.runScoped(`submit:${formType}`, submitButton, async (isCurrent) => {
-      if (formType === "profile") await this.connectionsTab.onSubmit(data, isCurrent);
+      if (formType === "profile") await this.connectionsTab.onSubmit(form, data, isCurrent);
       else if (formType === "command") await this.commandsTab.onSubmit(data, isCurrent);
       else if (formType === "tools") await this.toolsTab.onSubmitTools(form, data, isCurrent);
       else if (formType === "search-key") await this.toolsTab.onSubmitSearchKey(form, data, isCurrent);

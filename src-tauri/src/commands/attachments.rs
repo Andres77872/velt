@@ -101,7 +101,7 @@ pub(crate) async fn clipboard_text(handle: AppHandle, app: State<'_, Managed>) -
         let app = app.inner().clone();
         return worker(move || {
             let name = app.config.language().text("native.clipboard_text");
-            app.add_attachment(attachments::from_text(name, text)?)
+            app.add_attachment(attachments::from_pasted_text(name, text)?)
         })
         .await;
     }
@@ -112,7 +112,18 @@ pub(crate) async fn clipboard_text(handle: AppHandle, app: State<'_, Managed>) -
             .read_text()
             .map_err(|_| Error::message("error.clipboard_text"))?;
         let name = app.config.language().text("native.clipboard_text");
-        app.add_attachment(attachments::from_text(name, text)?)
+        app.add_attachment(attachments::from_pasted_text(name, text)?)
+    })
+    .await
+}
+
+/// Keeps text pasted in the question field that does not fit there.
+#[tauri::command]
+pub(crate) async fn attach_text(app: State<'_, Managed>, text: String) -> Result<Snapshot> {
+    let app = app.inner().clone();
+    worker(move || {
+        let name = app.config.language().text("native.clipboard_text");
+        app.add_attachment(attachments::from_pasted_text(name, text)?)
     })
     .await
 }

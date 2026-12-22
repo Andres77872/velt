@@ -41,6 +41,7 @@ export const ipc = {
   attachFile: () => invoke<Session>("attach_file"),
   attachImage: (bytes: Uint8Array) => invoke<Session>("attach_image", bytes),
   attachPaths: (paths: string[]) => invoke<Session>("attach_paths", { paths }),
+  attachText: (text: string) => invoke<Session>("attach_text", { text }),
   getAttachmentImage: (id: string) => invoke<ArrayBuffer>("get_attachment_image", { id }),
   clipboardImage: () => invoke<Session>("clipboard_image"),
   clipboardText: () => invoke<Session>("clipboard_text"),
@@ -61,6 +62,7 @@ export const ipc = {
   setLanguage: (language: Language) => invoke<Settings>("set_language", { language }),
   setFollowUps: (enabled: boolean) => invoke<Settings>("set_follow_ups", { enabled }),
   setAlwaysOnTop: (enabled: boolean) => invoke<Settings>("set_always_on_top", { enabled }),
+  setHideOnBlur: (enabled: boolean) => invoke<Settings>("set_hide_on_blur", { enabled }),
   setAppearance: (appearance: Appearance) => invoke<Settings>("set_appearance", { appearance }),
 
   // Updates

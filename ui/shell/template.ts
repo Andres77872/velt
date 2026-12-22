@@ -62,7 +62,7 @@ export function mountAppShell(): AppShellDom {
     <div id="panel-alert" role="alert" aria-atomic="true" class="panel-alert" hidden>
       <span id="panel-alert-text"></span>
       <div class="panel-alert-actions">
-        <button type="button" class="quiet" id="panel-alert-action" data-action="open-voice-settings" data-text="voice.settings_open" hidden></button>
+        <button type="button" class="quiet" id="panel-alert-action" hidden></button>
         <button type="button" class="mini" data-action="dismiss-alert" data-label="app.dismiss_error">${icon("x")}</button>
       </div>
     </div>
@@ -83,15 +83,16 @@ export function mountAppShell(): AppShellDom {
           <button type="button" id="voice-mode-auto" data-action="voice-input-mode" data-id="hands_free" aria-pressed="true" data-text="voice.handsfree"></button>
           <button type="button" id="voice-mode-ptt" data-action="voice-input-mode" data-id="push_to_talk" aria-pressed="false" data-text="voice.ptt"></button>
         </div>
-        <button type="button" class="secondary voice-ptt-hold-btn" id="voice-ptt-hold-btn" hidden>${icon("hand")}<span id="voice-ptt-hold-label" data-text="voice.call_ptt_hold"></span></button>
-        <button type="button" class="secondary" id="voice-interrupt-btn" data-action="voice-interrupt" hidden>${icon("square")}<span data-text="voice.interrupt"></span></button>
-        <button type="button" class="primary danger-solid voice-end-btn" id="voice-end-btn" data-action="voice-end">${icon("x")}<span data-text="voice.call_end"></span></button>
+        <button type="button" class="secondary voice-ptt-hold-btn" id="voice-ptt-hold-btn" data-title="voice.call_ptt_hold" hidden>${icon("hand")}<span id="voice-ptt-hold-label" data-text="voice.call_ptt_hold"></span></button>
+        <button type="button" class="secondary" id="voice-interrupt-btn" data-action="voice-interrupt" data-title="voice.interrupt" hidden>${icon("square")}<span data-text="voice.interrupt"></span></button>
+        <button type="button" class="primary danger-solid voice-end-btn" id="voice-end-btn" data-action="voice-end" data-title="voice.call_end">${icon("x")}<span data-text="voice.call_end"></span></button>
       </div>
     </section>
     <div class="composer-slot" id="composer-slot">
     <form id="composer" class="composer">
       <div id="attachments" class="attachments" hidden></div>
-      <textarea id="question" data-label="app.question" aria-describedby="compose-hint" rows="1" maxlength="16000" spellcheck="true"></textarea>
+      <textarea id="question" data-label="app.question" aria-describedby="compose-hint question-room" rows="1" maxlength="16000" spellcheck="true"></textarea>
+      <p id="question-room" class="question-room" hidden></p>
       <span class="sr-only" id="compose-hint" data-text="app.send_hint"></span>
       <div id="dictation-bar" class="dictation-bar" hidden>
         <div class="dictation-left">
@@ -121,7 +122,7 @@ export function mountAppShell(): AppShellDom {
         <div class="send-group">
           <div class="profile-picker" id="profile-picker" hidden><select data-label="app.model_connection" id="profile"></select>${icon("chevron-down")}</div>
           <button type="button" class="icon-button mic-button" id="dictate-button" data-action="dictate-start" data-label="voice.dictate">${icon("mic")}</button>
-          <button type="button" class="send voice-call-button" id="voice-call-button" data-action="voice-start" data-label="voice.call_start" hidden>${icon("audio-lines")}</button>
+          <button type="button" class="icon-button call-button" id="voice-call-button" data-action="voice-start" data-label="voice.call_start" data-title="voice.call_start" hidden>${icon("audio-lines")}</button>
           <button class="send" type="submit" id="send" data-label="app.send" data-title="app.send_hint"><span id="send-label" data-text="app.send_short"></span>${icon("arrow-up")}</button>
           <button class="send stop" type="button" data-action="stop" id="stop" data-label="app.stop" hidden><span data-text="app.stop_short"></span>${icon("square")}</button>
         </div>

@@ -77,11 +77,12 @@ pub struct Capabilities {
     pub vision_functions: bool,
 }
 
+/// Unknown fields are ignored: connections saved by earlier versions have `read_attachment`, the switch of
+/// a tool that read long files in parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Tools {
     pub web_search: bool,
-    pub read_attachment: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub search_provider: Option<SearchProvider>,
 }
@@ -90,7 +91,6 @@ impl Default for Tools {
     fn default() -> Self {
         Self {
             web_search: true,
-            read_attachment: true,
             search_provider: None,
         }
     }

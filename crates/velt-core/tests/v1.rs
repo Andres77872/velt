@@ -158,6 +158,30 @@ fn search_keys_migrate_brave_and_remain_bound_to_their_provider() {
 }
 
 #[test]
+fn connections_saved_with_the_former_reading_switch_still_open() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let mut profile = serde_json::to_value(compatible("https://gateway.example/v1")).unwrap();
+    profile["id"] = json!("00000000-0000-4000-8000-000000000001");
+    profile["tools"] = json!({
+        "web_search": false, "read_attachment": true, "search_provider": "exa"
+    });
+    fs::write(
+        &path,
+        json!({ "version": 1, "profiles": [profile] }).to_string(),
+    )
+    .unwrap();
+    let config = Config::open(path.clone(), Box::new(TestVault::default())).unwrap();
+    let opened = &config.view().profiles[0].profile;
+    assert!(!opened.tools.web_search);
+    assert_eq!(opened.tools.search_provider, Some(SearchProvider::Exa));
+
+    config.set_follow_ups(true).unwrap();
+    let raw = fs::read_to_string(&path).unwrap();
+    assert!(raw.contains("web_search") && !raw.contains("read_attachment"));
+}
+
+#[test]
 fn image_input_and_user_skill_workflow_use_each_dialect() {
     let root = tempfile::tempdir().unwrap();
     let skills = Skills::new(root.path().join("skills"));
@@ -188,8 +212,6 @@ fn image_input_and_user_skill_workflow_use_each_dialect() {
         attachments: vec![Arc::new(image)],
         skill: Some(Arc::new(selection)),
         evidence: vec![],
-        deferred_text: false,
-        retained_excerpt: String::new(),
     };
     for (dialect, image_type) in [
         (Dialect::Responses, "input_image"),
@@ -250,7 +272,7 @@ fn catalog_accepts_unsaved_drafts_and_keeps_saved_keys_bound_to_their_route() {
         "https://gateway.example/tenant/v1/models"
     );
     assert_eq!(route.key_header, "ocp-apim-subscription-key");
-    assert_eq!(key.unwrap().as_str(), "draft-key");
+    assert_eq!(key.unwrap().unwrap().as_str(), "draft-key");
     assert!(config.view().profiles.is_empty() && vault.0.lock().unwrap().is_empty());
 
     let view = config
@@ -266,14 +288,14 @@ fn catalog_accepts_unsaved_drafts_and_keeps_saved_keys_bound_to_their_route() {
     let (_, key) = config
         .catalog_connection(draft.clone(), None, false)
         .unwrap();
-    assert_eq!(key.unwrap().as_str(), "saved-key");
+    assert_eq!(key.unwrap().unwrap().as_str(), "saved-key");
     let (_, key) = config
         .catalog_connection(draft.clone(), None, true)
         .unwrap();
-    assert!(key.is_none());
+    assert!(key.unwrap().is_none());
     draft.base_url = "https://gateway.example/other-tenant/v1".into();
     let (_, key) = config.catalog_connection(draft, None, false).unwrap();
-    assert!(key.is_none());
+    assert!(key.unwrap().is_none());
 }
 
 #[test]
@@ -610,10 +632,15 @@ fn follow_ups_and_appearance_default_off_and_system_for_older_settings_files() {
     assert!(!config.follow_ups());
     assert!(!initial.always_on_top);
     assert!(!config.always_on_top());
+    assert!(
+        initial.hide_on_blur,
+        "older files keep hiding on focus loss"
+    );
     assert_eq!(initial.appearance, Appearance::System);
     let wire = serde_json::to_value(&initial).unwrap();
     assert_eq!(wire["follow_ups"], json!(false));
     assert_eq!(wire["always_on_top"], json!(false));
+    assert_eq!(wire["hide_on_blur"], json!(true));
     assert_eq!(wire["appearance"], json!("system"));
     assert_eq!(
         wire["audio"]["dictation_shortcut"],
@@ -623,6 +650,7 @@ fn follow_ups_and_appearance_default_off_and_system_for_older_settings_files() {
     assert!(config.set_follow_ups(true).unwrap().follow_ups);
     assert!(config.set_always_on_top(true).unwrap().always_on_top);
     assert!(config.always_on_top());
+    assert!(!config.set_hide_on_blur(false).unwrap().hide_on_blur);
     assert_eq!(
         config.set_appearance(Appearance::Dark).unwrap().appearance,
         Appearance::Dark
@@ -630,6 +658,7 @@ fn follow_ups_and_appearance_default_off_and_system_for_older_settings_files() {
     let raw: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(raw["follow_ups"], json!(true));
     assert_eq!(raw["always_on_top"], json!(true));
+    assert_eq!(raw["hide_on_blur"], json!(false));
     assert_eq!(raw["appearance"], json!("dark"));
 
     let reloaded = Config::open(path, Box::new(TestVault::default())).unwrap();
@@ -637,6 +666,7 @@ fn follow_ups_and_appearance_default_off_and_system_for_older_settings_files() {
     assert!(view.follow_ups);
     assert!(view.always_on_top);
     assert!(reloaded.always_on_top());
+    assert!(!view.hide_on_blur);
     assert_eq!(view.appearance, Appearance::Dark);
     assert_eq!(view.language, Language::Spanish);
     assert_eq!(

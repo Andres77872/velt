@@ -1,8 +1,7 @@
 use crate::{
-    attachments::{Attachment, Content, INLINE_TEXT_BYTES},
+    attachments::{Attachment, Content},
     config::Dialect,
     skills::SelectedSkill,
-    util::prefix,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::Serialize;
@@ -15,7 +14,6 @@ pub(super) const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     HostedSearch,
-    ReadAttachment,
     SearchWeb,
 }
 
@@ -28,15 +26,6 @@ pub enum ToolChoice {
 impl Tool {
     pub(super) fn function(self) -> Option<(&'static str, &'static str, Value)> {
         match self {
-            Self::ReadAttachment => Some((
-                "read_attachment",
-                "Read a range of lines from a text attachment selected by the user.",
-                json!({"type":"object","properties":{
-                    "attachment_id":{"type":"string"},
-                    "start_line":{"type":"integer","minimum":1},
-                    "end_line":{"type":"integer","minimum":1}
-                },"required":["attachment_id","start_line","end_line"],"additionalProperties":false}),
-            )),
             Self::SearchWeb => Some((
                 "search_web",
                 "Search the public web for current facts, official documentation or source links. Form one focused query from the user's request and relevant context. Use only terms suitable for a public search.",
@@ -49,7 +38,6 @@ impl Tool {
 
     pub fn function_name(self) -> Option<&'static str> {
         match self {
-            Self::ReadAttachment => Some("read_attachment"),
             Self::SearchWeb => Some("search_web"),
             Self::HostedSearch => None,
         }
@@ -67,10 +55,24 @@ pub struct Citation {
     pub snippet: Option<String>,
 }
 
+/// What a model supports, as its provider states it. `None` where nothing is stated: the person decides,
+/// and Velt sends no test request to find out (ADR-03).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ModelSupport {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vision: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub functions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hosted_search: Option<bool>,
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub struct CatalogModel {
     pub id: String,
     pub name: String,
+    #[serde(flatten)]
+    pub supports: ModelSupport,
 }
 
 #[derive(Clone)]
@@ -98,8 +100,6 @@ pub struct Input {
     pub attachments: Vec<Arc<Attachment>>,
     pub skill: Option<Arc<SelectedSkill>>,
     pub evidence: Vec<Evidence>,
-    pub deferred_text: bool,
-    pub retained_excerpt: String,
 }
 
 impl Input {
@@ -111,7 +111,6 @@ impl Input {
                 .map(|part| part.bytes())
                 .sum::<usize>()
             + self.skill.as_ref().map_or(0, |skill| skill.bytes())
-            + self.retained_excerpt.len()
             + self
                 .evidence
                 .iter()
@@ -119,6 +118,28 @@ impl Input {
                 .sum::<usize>()
     }
 
+    /// Text the person sent: the question, with what was pasted in it, and the text files.
+    pub(crate) fn sent_text_bytes(&self) -> usize {
+        self.question.len()
+            + self
+                .attachments
+                .iter()
+                .filter(|part| matches!(part.content, Content::Text(_)))
+                .map(|part| part.bytes())
+                .sum::<usize>()
+    }
+
+    /// Text that goes with the question without coming from the person: a skill and web evidence.
+    pub(crate) fn added_text_bytes(&self) -> usize {
+        self.skill.as_ref().map_or(0, |skill| skill.bytes())
+            + self
+                .evidence
+                .iter()
+                .map(|item| item.excerpt.len())
+                .sum::<usize>()
+    }
+
+    /// The question with everything that goes with it, except the web evidence.
     fn context_text(&self) -> String {
         let mut text = self.question.clone();
         if let Some(skill) = &self.skill {
@@ -130,27 +151,11 @@ impl Input {
         }
         for attachment in &self.attachments {
             if let Content::Text(contents) = &attachment.content {
-                let excerpt = prefix(contents, INLINE_TEXT_BYTES);
+                let name = &attachment.name;
                 text.push_str(&format!(
-                    "\n\nText attachment {} ({}):\n{excerpt}",
-                    attachment.name, attachment.id
+                    "\n\nText attachment {name}:\n{contents}\n[End of {name}]"
                 ));
-                if excerpt.len() < contents.len() {
-                    text.push_str(if self.deferred_text {
-                        "\n[Preview only. More lines are available with read_attachment.]"
-                    } else {
-                        "\n[Only an excerpt was included.]"
-                    });
-                }
             }
-        }
-        if !self.evidence.is_empty() {
-            text.push_str("\n\nWeb evidence for this question:\n");
-            text.push_str(&evidence_json(&self.evidence));
-        }
-        if !self.retained_excerpt.is_empty() {
-            text.push_str("\n\nExcerpt read from an attached file for this message:\n");
-            text.push_str(&self.retained_excerpt);
         }
         text
     }
@@ -165,11 +170,28 @@ impl Input {
                 Dialect::ChatCompletions => json!({"type":"image_url","image_url":{"url": format!("data:{media_type};base64,{data}")}}),
             })
         }).collect();
-        let text = self.context_text();
+        let mut texts = vec![self.context_text()];
+        if !self.evidence.is_empty() {
+            let evidence = format!(
+                "\n\nWeb evidence for this question:\n{}",
+                evidence_json(&self.evidence)
+            );
+            // Evidence joins the question once it is answered. Anthropic gets it in a block of its own: its
+            // cache finds the text of the question again only if the block it went in stays the same.
+            if dialect == Dialect::Messages {
+                texts.push(evidence);
+            } else {
+                texts[0].push_str(&evidence);
+            }
+        }
         let content = if parts.is_empty() && dialect == Dialect::ChatCompletions {
-            Value::String(text)
+            Value::String(texts.concat())
         } else {
-            parts.push(json!({"type": if dialect == Dialect::Responses { "input_text" } else { "text" }, "text": text}));
+            let kind = match dialect {
+                Dialect::Responses => "input_text",
+                Dialect::Messages | Dialect::ChatCompletions => "text",
+            };
+            parts.extend(texts.iter().map(|text| json!({"type":kind,"text":text})));
             Value::Array(parts)
         };
         json!({"role":"user","content":content})

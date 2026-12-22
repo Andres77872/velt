@@ -27,10 +27,15 @@
 .composer textarea { display: block; width: 100%; resize: none; font: var(--text-input); min-height: 48px; max-height: min(140px, 27vh); padding: 13px 15px 4px; background: transparent; border: 0; outline: none; scrollbar-width: thin; }
 .panel[data-state="ready"] .composer textarea, .panel[data-state="setup"] .composer textarea { min-height: 64px; font-size: 17px; }
 
+/* Room left in the question, shown near its limit. */
+.question-room { margin: 0; padding: 2px 15px 0; color: var(--muted); font: var(--text-caption); text-align: right; }
+
 .composer-actions, .tools, .send-group { display: flex; align-items: center; gap: var(--space-4); }
 .composer-actions { justify-content: space-between; min-height: 47px; padding: var(--space-6) 7px 7px; }
-.tools { flex-wrap: nowrap; min-width: 0; }
-.send-group { flex-shrink: 0; margin-inline-start: auto; }
+/* When the row runs out of width, only the model name gives way. */
+.tools { flex: 0 0 auto; flex-wrap: nowrap; }
+.send-group { min-width: 0; margin-inline-start: auto; }
+.send-group > button { flex-shrink: 0; }
 
 /* Tool buttons: icon-only with a quiet edge; the label stays as the accessible name. */
 button.chip-button { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 34px; min-height: 34px; padding: 0 var(--space-8); border-color: var(--border); color: var(--muted); font: var(--text-ui); }
@@ -47,15 +52,15 @@ button.send { display: inline-flex; align-items: center; justify-content: center
 button.send:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--primary); filter: brightness(1.08); }
 button.send:disabled { background: var(--raised); color: var(--muted); opacity: 1; }
 button.send > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.panel[data-state="setup"] button.send:not(.stop):not(.voice-call-button) { padding-inline: 12px; }
-.panel[data-state="setup"] button.send:not(.stop):not(.voice-call-button) > span { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+.panel[data-state="setup"] button.send:not(.stop) { padding-inline: 12px; }
+.panel[data-state="setup"] button.send:not(.stop) > span { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
 button.send.stop { color: var(--text); background: var(--raised); border-color: var(--control); }
 button.send.stop:hover:not(:disabled) { background: var(--raised-hover); filter: none; }
 .send svg { width: 18px; height: 18px; }
 .stop svg { width: 12px; height: 12px; fill: currentColor; }
 
 /* Model pill: the native select keeps its accessibility; the wrapper draws the capsule and readiness dot. */
-.profile-picker { position: relative; display: flex; align-items: center; min-height: 32px; max-width: 170px; border: 1px solid var(--border); border-radius: var(--radius-pill); transition: background-color var(--dur-instant) var(--ease-out); }
+.profile-picker { position: relative; display: flex; align-items: center; min-width: 0; min-height: 32px; max-width: 170px; border: 1px solid var(--border); border-radius: var(--radius-pill); transition: background-color var(--dur-instant) var(--ease-out); }
 .profile-picker:hover { background: var(--raised-hover); }
 .profile-picker::before { content: ""; position: absolute; left: 10px; top: 50%; width: 7px; height: 7px; margin-top: -3.5px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 22%, transparent); pointer-events: none; }
 .profile-picker select { min-height: 30px; width: 100%; max-width: 170px; border: 0; border-radius: var(--radius-pill); appearance: none; padding: 3px 26px 3px 24px; background: transparent; cursor: pointer; color: var(--text); font: var(--text-label); text-overflow: ellipsis; }

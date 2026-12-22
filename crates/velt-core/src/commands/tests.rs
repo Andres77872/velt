@@ -62,7 +62,7 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
     let catalog = store.list(Language::English, &usage);
 
     // 1. Exact slug
-    match parse_invocation("#toen epítome", &catalog).unwrap() {
+    match parse_invocation("#toen epítome", &catalog) {
         ParsedInput::Command { command, argument } => {
             assert_eq!(command.slug, "toen");
             assert_eq!(argument, "epítome");
@@ -71,7 +71,7 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
     }
 
     // 2. Case-insensitive slug
-    match parse_invocation("#TOEN epítome", &catalog).unwrap() {
+    match parse_invocation("#TOEN epítome", &catalog) {
         ParsedInput::Command { command, argument } => {
             assert_eq!(command.slug, "toen");
             assert_eq!(argument, "epítome");
@@ -80,7 +80,7 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
     }
 
     // 3. Unique alias match
-    match parse_invocation("#en epítome", &catalog).unwrap() {
+    match parse_invocation("#en epítome", &catalog) {
         ParsedInput::Command { command, argument } => {
             assert_eq!(command.slug, "toen");
             assert_eq!(argument, "epítome");
@@ -89,7 +89,7 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
     }
 
     // 4. Extra horizontal whitespace trimmed
-    match parse_invocation("#toen   epítome  ", &catalog).unwrap() {
+    match parse_invocation("#toen   epítome  ", &catalog) {
         ParsedInput::Command { command, argument } => {
             assert_eq!(command.slug, "toen");
             assert_eq!(argument, "epítome");
@@ -98,7 +98,7 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
     }
 
     // 5. Multiline argument preserves internal newlines
-    match parse_invocation("#toen\nLine 1\nLine 2", &catalog).unwrap() {
+    match parse_invocation("#toen\nLine 1\nLine 2", &catalog) {
         ParsedInput::Command { command, argument } => {
             assert_eq!(command.slug, "toen");
             assert_eq!(argument, "Line 1\nLine 2");
@@ -106,12 +106,18 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
         other => panic!("expected multiline command, got {other:?}"),
     }
 
-    // 6. Empty required argument fails cleanly
-    let err = parse_invocation("#toen   ", &catalog).unwrap_err();
-    assert_eq!(err.0.key, "error.command_input_required");
+    // 6. An empty required argument is reported as such: pasted text may still supply it
+    match parse_invocation("#toen   ", &catalog) {
+        ParsedInput::Command { command, argument } => {
+            assert_eq!(command.slug, "toen");
+            assert!(command.requires_input);
+            assert_eq!(argument, "");
+        }
+        other => panic!("expected command, got {other:?}"),
+    }
 
     // 7. Zero-argument custom command succeeds with empty arg
-    match parse_invocation("#standup", &catalog).unwrap() {
+    match parse_invocation("#standup", &catalog) {
         ParsedInput::Command { command, argument } => {
             assert_eq!(command.slug, "standup");
             assert_eq!(argument, "");
@@ -133,7 +139,7 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
         "/toen epítome",
     ] {
         assert_eq!(
-            parse_invocation(literal, &catalog).unwrap(),
+            parse_invocation(literal, &catalog),
             ParsedInput::Literal(literal.to_owned()),
             "should pass through verbatim: {literal}"
         );
@@ -141,7 +147,7 @@ fn parser_handles_all_edge_cases_and_markdown_safety() {
 
     // 16. Backslash escape unescapes literal `#cmd`
     assert_eq!(
-        parse_invocation(r"\#toen epítome", &catalog).unwrap(),
+        parse_invocation(r"\#toen epítome", &catalog),
         ParsedInput::Literal("#toen epítome".to_owned())
     );
 }

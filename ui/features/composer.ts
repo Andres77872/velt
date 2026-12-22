@@ -2,10 +2,10 @@ import { isTauri } from "@tauri-apps/api/core";
 import { ipc } from "../ipc/commands";
 import { detectActiveCommand, detectBareRequiredCommand, topQuickCommands } from "../lib/command_matcher";
 import {
-  confirmAction, dictationModeIcon, dictationModeLabel, displayShortcut, escape, icon, isMac, keycaps,
-  primaryShortcut, required, safeIcon,
+  confirmAction, dictationModeIcon, dictationModeLabel, displayShortcut, escape, formatBytes, icon, isMac,
+  keycaps, primaryShortcut, required, safeIcon,
 } from "../lib/dom";
-import { localizeMarkup, messageText, setLanguage, t } from "../lib/i18n";
+import { formatCount, localizeMarkup, messageText, setLanguage, t } from "../lib/i18n";
 import { announce, resetAnnouncement, setStatus, task } from "../shell/status";
 import { applyAppearance } from "../shell/theme";
 import { renderUpdateChrome } from "../shell/updates";
@@ -14,8 +14,17 @@ import { searchRoute } from "../types";
 import type { Profile, PromptCommand, Session, Settings, Skill } from "../types";
 import type { AppContext } from "./context";
 
+/**
+ * Send takes Stop's place when an answer ends. It stays off this long, so a click meant for Stop that
+ * lands late sends nothing. Enter is not affected.
+ */
+const LATE_STOP_CLICK_MS = 800;
+/** With this many characters left or fewer, the field says how many. */
+const QUESTION_ROOM_SHOWN = 1_000;
+
 export function createComposer(ctx: AppContext) {
   let draftTimer = 0;
+  let lateStopTimer = 0;
   let attachmentMarkup = "";
   let lastActiveCommandKey = "";
 
@@ -62,25 +71,39 @@ export function createComposer(ctx: AppContext) {
     const toggle = required<HTMLButtonElement>("#search-toggle");
     toggle.hidden = !profile;
     if (!profile) return;
-    const route = searchRoute(profile, hasImage, appState.settings.search_key_states);
+    const route = searchRouteWhenOn(profile, hasImage);
     const on = profile.tools.web_search;
     const usable = route.state === "hosted" || route.state === "ready";
     toggle.setAttribute("aria-pressed", String(on));
     toggle.classList.toggle("unavailable", on && !usable);
     toggle.disabled = Boolean(appState.session.active_id) || appState.pending;
-    toggle.title = !on || route.state === "off"
-      ? t("search.toggle_off")
-      : route.state === "key"
-        ? t("tools.key_needed", { provider: route.name })
-        : route.state === "functions"
-          ? t("tools.route_require_functions", { provider: route.name })
-          : t("search.toggle_on", { provider: route.name });
+    toggle.title = route.state === "key"
+      ? t("tools.key_needed", { provider: route.name })
+      : route.state === "functions"
+        ? t("search.model_setup")
+        : on ? t("search.toggle_on", { provider: route.name }) : t("search.toggle_off");
   }
 
-  /** Toggles the current connection's web search for the next question (the Tools setting). */
+  /** How the next question would search if search were on, whether or not it is. */
+  function searchRouteWhenOn(profile: Profile, hasImage: boolean) {
+    const on = { ...profile, tools: { ...profile.tools, web_search: true } };
+    // An image that the connection doesn't take is a problem of its own, with its own message.
+    return searchRoute(on, hasImage && profile.capabilities.vision, appState.settings.search_key_states);
+  }
+
+  /**
+   * Toggles the current connection's web search for the next question (the Tools setting). Without a
+   * way to search, on or off changes nothing: it opens the settings that hold what is missing.
+   */
   async function toggleSearch() {
     const profile = currentProfile();
     if (!profile || appState.session.active_id) return;
+    const hasImage = appState.session.attachments.some((file) => file.kind === "image");
+    const route = searchRouteWhenOn(profile, hasImage);
+    if (route.state === "key" || route.state === "functions") {
+      ctx.showSettings(route.state === "key" ? "tools" : "connections", profile.id, true);
+      return;
+    }
     const updated = await ipc.saveProfile({
       profile: { ...profile, tools: { ...profile.tools, web_search: !profile.tools.web_search } },
       key: null,
@@ -116,24 +139,45 @@ export function createComposer(ctx: AppContext) {
     required<HTMLButtonElement>("#new-chat-button").disabled = !hasContent;
   }
 
+  /** The last slot holds Send or Stop and nothing else; starting a call has its own button. */
   function updateSend() {
-    const active = Boolean(appState.session.active_id);
-    const profile = currentProfile();
-    const hasDraftOrFiles = Boolean(ctx.dom.question.value.trim() || appState.session.attachments.length);
-    const hasFishKey = appState.settings.fish_audio_key_state !== "missing";
-    const isInlinePtt = isInlinePttActive();
-    const showVoiceCall = !active && Boolean(profile) && hasFishKey && !hasDraftOrFiles
-      && (appState.voice.mode === "idle" || isInlinePtt);
+    const { session, settings, voice } = appState;
+    const active = Boolean(session.active_id);
+    const hasDraftOrFiles = Boolean(ctx.dom.question.value.trim() || session.attachments.length);
+    const busy = appState.pending || appState.importingPaste || isInlinePttActive();
     const sendButton = required<HTMLButtonElement>("#send");
     const callButton = required<HTMLButtonElement>("#voice-call-button");
-    sendButton.hidden = active || showVoiceCall;
-    callButton.hidden = !showVoiceCall;
-    callButton.disabled = appState.pending || appState.importingImage || isInlinePtt;
-    sendButton.disabled = appState.pending || appState.importingImage || !hasDraftOrFiles || isInlinePtt;
+    sendButton.hidden = active;
+    sendButton.disabled = busy || !hasDraftOrFiles || lateStopTimer !== 0;
+    callButton.hidden = active || !currentProfile() || settings.fish_audio_key_state === "missing";
+    callButton.disabled = busy || voice.mode !== "idle";
+    renderQuestionRoom();
+  }
+
+  /** A screen reader hears the room left when it first shows and when it runs out, not on every key. */
+  function renderQuestionRoom() {
+    const { value, maxLength } = ctx.dom.question;
+    const room = required("#question-room");
+    const left = Math.max(0, maxLength - value.length);
+    const text = left <= QUESTION_ROOM_SHOWN
+      ? t(left === 1 ? "app.question_room_one" : "app.question_room_many", { count: formatCount(left) })
+      : "";
+    if (text === room.textContent) return;
+    if (text && (room.hidden || !left)) announce(text);
+    room.textContent = text;
+    room.hidden = !text;
+  }
+
+  function holdSendAfterStop() {
+    window.clearTimeout(lateStopTimer);
+    lateStopTimer = window.setTimeout(() => {
+      lateStopTimer = 0;
+      updateSend();
+    }, LATE_STOP_CLICK_MS);
   }
 
   function renderComposer() {
-    const { session, settings, voice, pending, importingImage, chosenSkill, referenceNames, dictationSession } = appState;
+    const { session, settings, voice, pending, importingPaste, chosenSkill, referenceNames, dictationSession } = appState;
     const active = Boolean(session.active_id);
     const profile = currentProfile();
     const hasFishKey = settings.fish_audio_key_state !== "missing";
@@ -142,12 +186,12 @@ export function createComposer(ctx: AppContext) {
     const sendLabel = required("#send-label");
 
     dictateButton.hidden = active;
-    dictateButton.disabled = pending || importingImage || voice.mode === "call" || voice.phase === "transcribing";
+    dictateButton.disabled = pending || importingPaste || voice.mode === "call" || voice.phase === "transcribing";
     dictateButton.dataset.dictationMode = settings.audio.dictation_mode;
     required("#stop").hidden = !active;
     sendLabel.textContent = t(profile ? "app.send_short" : "app.connect_short");
     sendButton.setAttribute("aria-label", t(profile ? "app.send" : "app.connect"));
-    required<HTMLButtonElement>("#attach-button").disabled = pending || importingImage;
+    required<HTMLButtonElement>("#attach-button").disabled = pending || importingPaste;
     required<HTMLButtonElement>("#skill-button").disabled = pending;
     ctx.dom.question.placeholder = t(session.turns.length ? "app.follow_up_hint" : appState.launcher ? "app.launcher_placeholder" : "app.ask");
     updateSend();
@@ -176,7 +220,7 @@ export function createComposer(ctx: AppContext) {
       </div>` : `
       <div class="attachment">
         ${icon("file-text")}
-        <span>${escape(file.name)}</span>
+        <span title="${escape(`${file.name} · ${formatBytes(file.bytes)}`)}">${escape(file.name)}</span>
         <button class="mini" type="button" data-action="remove-attachment" data-id="${escape(file.id)}" aria-label="${escape(t("app.attachment_remove", { name: file.name }))}">${icon("x")}</button>
       </div>`).join("");
     const offer = clipboardOffer() && !active && voice.mode !== "call";
@@ -290,6 +334,7 @@ export function createComposer(ctx: AppContext) {
   function setSession(next: Session, restoreDraft = false) {
     if (next.sequence < appState.session.sequence) return;
     const previous = appState.session.turns.at(-1);
+    if (appState.session.active_id && !next.active_id) holdSendAfterStop();
     appState.session = next;
     if (restoreDraft) {
       ctx.dom.question.value = appState.session.draft;
@@ -307,12 +352,14 @@ export function createComposer(ctx: AppContext) {
   }
 
   async function submit() {
-    if (appState.pending || appState.importingImage || appState.session.active_id) return;
+    if (appState.pending || appState.importingPaste || appState.session.active_id) return;
     if (!ctx.dom.question.value.trim() && !appState.session.attachments.length) {
       ctx.dom.question.focus();
       return;
     }
-    const bareCommand = detectBareRequiredCommand(ctx.dom.question.value, appState.commands);
+    const bareCommand = appState.session.attachments.some((file) => file.pasted)
+      ? null
+      : detectBareRequiredCommand(ctx.dom.question.value, appState.commands);
     if (bareCommand) {
       const prefix = `#${bareCommand.slug} `;
       if (!ctx.dom.question.value.endsWith(" ")) {
@@ -368,6 +415,23 @@ export function createComposer(ctx: AppContext) {
     }
   }
 
+  /** From the error about an image: turns on image input for the connection that refused it, and sends. */
+  async function enableVision() {
+    const command = detectActiveCommand(ctx.dom.question.value, appState.commands)?.command;
+    const profile = appState.settings.profiles.find((entry) => entry.id === command?.profile_id) ?? currentProfile();
+    if (!profile) return;
+    setStatus();
+    setSettings(await ipc.saveProfile({
+      profile: { ...profile, capabilities: { ...profile.capabilities, vision: true } },
+      key: null,
+      sessionOnly: false,
+      clearKey: false,
+    }));
+    // With nothing left to send, the refused question was a retry of the last one.
+    if (ctx.dom.question.value.trim() || appState.session.attachments.length) await submit();
+    else setSession(await ipc.retry(false));
+  }
+
   async function newChat(confirmed = false) {
     const hasTurns = appState.session.turns.length > 0;
     const hasDraft = Boolean(ctx.dom.question.value.trim() || appState.session.attachments.length || appState.chosenSkill);
@@ -415,6 +479,7 @@ export function createComposer(ctx: AppContext) {
     setSettings,
     setSession,
     submit,
+    enableVision,
     newChat,
     toggleSearch,
     toggleAlwaysOnTop,

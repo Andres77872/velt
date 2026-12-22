@@ -17,7 +17,8 @@ export const searchProviders = {
 } as const;
 export type SearchProvider = keyof typeof searchProviders;
 
-export interface CatalogModel {
+/** A capability is missing when the provider doesn't say whether the model has it. */
+export interface CatalogModel extends Partial<Pick<Capabilities, "vision" | "functions" | "hosted_search">> {
   id: string;
   name: string;
 }
@@ -42,7 +43,7 @@ export interface Profile {
   workspace_id: string;
   stream: boolean;
   capabilities: Capabilities;
-  tools: { web_search: boolean; read_attachment: boolean; search_provider?: SearchProvider | null };
+  tools: { web_search: boolean; search_provider?: SearchProvider | null };
   key_state: KeyState;
 }
 
@@ -216,6 +217,8 @@ export interface Settings {
   fish_audio_key_state: KeyState;
   follow_ups?: boolean;
   always_on_top?: boolean;
+  /** Hide an empty panel when focus moves to another app. */
+  hide_on_blur: boolean;
   appearance?: Appearance;
 }
 
@@ -266,6 +269,8 @@ export interface Attachment {
   id: string;
   name: string;
   kind: "image" | "text";
+  /** Text pasted by the user: it is part of the question, so a `#` command works on it. */
+  pasted: boolean;
   bytes: number;
   preview: string | null;
 }

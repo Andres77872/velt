@@ -15,7 +15,7 @@ import { errorText, required, setBeforeModal } from "./lib/dom";
 import { localizeMarkup, setLanguage, t } from "./lib/i18n";
 import { SettingsPanel } from "./settings/panel";
 import type { SettingsTab } from "./settings/panel";
-import { createBlurGuard } from "./shell/blur_guard";
+import { createBlurGuard, hasWorkInView } from "./shell/blur_guard";
 import { observeDock } from "./shell/dock";
 import { createLauncher } from "./shell/launcher";
 import { setStatus, task } from "./shell/status";
@@ -34,9 +34,9 @@ let panel: SettingsPanel | undefined;
 const ctx: AppContext = {
   dom,
 
-  showSettings(tab?: SettingsTab, profileId?: string) {
+  showSettings(tab?: SettingsTab, profileId?: string, forSearch?: boolean) {
     popovers.showPopup(null);
-    void launcher.exit().then(() => panel?.show(tab, profileId));
+    void launcher.exit().then(() => panel?.show(tab, profileId, forSearch));
   },
   showUpdates() {
     popovers.showPopup(null);
@@ -83,6 +83,7 @@ const ctx: AppContext = {
   saveDraftSoon: () => composer.saveDraftSoon(),
   clearDraftTimer: () => composer.clearDraftTimer(),
   submit: () => composer.submit(),
+  enableVision: () => composer.enableVision(),
   newChat: (confirmed) => composer.newChat(confirmed),
 
   renderFeed: (follow, relabel) => feed.renderFeed(follow, relabel),
@@ -250,9 +251,9 @@ async function initialize() {
     },
     onWindowFocused: () => blurGuard.onWindowFocused(),
     onBlurHide: () => {
-      if (!appState.settings.always_on_top && !blurGuard.isInteractionActive()) {
-        void ctx.hidePanel();
-      }
+      const { hide_on_blur: hideOnBlur, always_on_top: pinned } = appState.settings;
+      if (!hideOnBlur || pinned || blurGuard.isInteractionActive() || hasWorkInView(dom.question.value)) return;
+      void ctx.hidePanel();
     },
     onDragHover: (active) => {
       blurGuard.setFileDropHover(active);

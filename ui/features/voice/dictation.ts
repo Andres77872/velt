@@ -217,7 +217,7 @@ export function createDictation(ctx: AppContext) {
       || appState.voice.mode !== "idle"
       || appState.session.active_id
       || appState.pending
-      || appState.importingImage
+      || appState.importingPaste
     ) {
       return;
     }

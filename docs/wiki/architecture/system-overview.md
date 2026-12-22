@@ -56,7 +56,7 @@ flowchart TB
 | [`crates/velt-core/`](../../../crates/velt-core/) | Headless core library (`velt-core`) | Zero GUI or OS-audio dependencies; compiles and runs tests completely headlessly. Modules: `attachments`, `audio/` (`fish/`, `filter`, `settings`, `types`, `wav`), `config/` (`credentials`, `profile`, `schema`, `store`), `http`, `locale`, `provider/` (`mod`, `parse`, `request`, `stream`, `types`), `search`, `session/` (`follow_ups`, `mod`, `plan`, `probe`, `runner`, `tools`, `types`), `skills`, `update/` (`client`, `install`, `manifest`, `mod`, `version`), `util`. |
 | [`src-tauri/`](../../../src-tauri/) | Tauri v2 desktop host (`velt` / `velt_lib`) | Modules: `audio/` (`call/{asr,dsp,mod,orchestrator,tts}`, `dictation`, `earcon`, `meter`, `mic_test`, `mod`, `read_aloud`, `speaker`, `state`), `audio_io/` (`linux`, `macos`, `mod`, `render_tap`, `windows`), `commands/` (`attachments`, `audio`, `chat`, `mod`, `settings`, `skills`, `updates`), `desktop/` (`clipboard`, `mod`, `pasteboard`, `portal`, `win_clipboard`), `lib`, `main`, `state`, `tray`, `updater/` (`detect`, `mod`), `vault`. |
 | [`ui/`](../../../ui/) | Vanilla TypeScript SPA | Zero frontend framework. Modules: `main.ts`, `types.ts`, `state/store.ts`, `ipc/{commands,events}.ts`, `lib/{audio_viz,dom,i18n,markdown,skill_frontmatter}.ts`, `shell/{app_message,dock,launcher,status,template,theme,updates,window}.ts`, `features/{attachments,composer,context,feed,popovers,shortcuts}.ts`, `features/voice/{call,chrome,dictation,read_aloud}.ts`, `settings/{context,panel}.ts`, `settings/tabs/{connections,general,skills,tools,voice}.ts`, `styles/*.css` (10 stylesheets), `assets/fonts/` (Geist & Geist Mono `.woff2`). |
-| [`locales/`](../../../locales/) | Bilingual UI strings (`en.json`, `es.json`) | **659 keys** in each file, enforced for exact key and `{placeholder}` parity by unit tests in `crates/velt-core/src/locale.rs`. |
+| [`locales/`](../../../locales/) | Bilingual UI strings (`en.json`, `es.json`) | **774 keys** in each file, enforced for exact key and `{placeholder}` parity by unit tests in `crates/velt-core/src/locale.rs`. |
 | [`scripts/`](../../../scripts/) | Build, check, dev, package & install scripts | Cross-platform shell & PowerShell pairs: `dev.{sh,ps1}`, `check.{sh,ps1}`, `build.{sh,ps1}`, `install.{sh,ps1}`, `package-tar.sh`, `package-zip.ps1`, `run.sh`, `_common.sh`. |
 | [`.github/workflows/release.yml`](../../../.github/workflows/release.yml) | Multi-platform CI & GitHub Releases | Builds Linux (`ubuntu-22.04`), macOS (`arm64` + `amd64`), and Windows (`amd64`), generates SHA-256 checksums + `latest.json`, publishes atomically. |
 
@@ -88,7 +88,7 @@ flowchart TB
 
 ---
 
-## 5. IPC Surface (66 Commands, Events & Binary Channels)
+## 5. IPC Surface (76 Commands, Events & Binary Channels)
 
 All frontend IPC calls go through [`ui/ipc/commands.ts`](../../../ui/ipc/commands.ts) and [`ui/ipc/events.ts`](../../../ui/ipc/events.ts). Commands are registered in [`src-tauri/src/lib.rs`](../../../src-tauri/src/lib.rs).
 
@@ -98,8 +98,9 @@ All frontend IPC calls go through [`ui/ipc/commands.ts`](../../../ui/ipc/command
 | --- | --- | --- |
 | **Lifecycle (3)** | `commands/mod.rs` | `bootstrap`, `hide_panel`, `quit` |
 | **Chat (8)** | `commands/chat.rs` | `draft`, `get_session`, `ask`, `retry`, `stop`, `new_chat`, `copy_text`, `open_citation` |
-| **Attachments (8)** | `commands/attachments.rs` | `attach_file`, `attach_image` *(raw binary)*, `attach_paths`, `get_attachment_image` *(raw `Response`)*, `clipboard_image`, `clipboard_text`, `clipboard_probe`, `remove_attachment` |
-| **Settings (11)** | `commands/settings.rs` | `save_profile`, `select_profile`, `remove_profile`, `save_search_key`, `test_connection`, `test_connection_draft`, `list_models`, `set_shortcut`, `set_language`, `set_follow_ups`, `set_appearance` |
+| **Attachments (9)** | `commands/attachments.rs` | `attach_file`, `attach_image` *(raw binary)*, `attach_paths`, `attach_text`, `get_attachment_image` *(raw `Response`)*, `clipboard_image`, `clipboard_text`, `clipboard_probe`, `remove_attachment` |
+| **Settings (13)** | `commands/settings.rs` | `save_profile`, `select_profile`, `remove_profile`, `save_search_key`, `test_connection`, `test_connection_draft`, `list_models`, `set_shortcut`, `set_language`, `set_follow_ups`, `set_always_on_top`, `set_hide_on_blur`, `set_appearance` |
+| **Prompt commands (7)** | `commands/prompt_commands.rs` | `list_commands`, `save_command`, `toggle_command`, `reset_command`, `delete_command`, `export_commands`, `import_commands` |
 | **Skills (8)** | `commands/skills.rs` | `read_skill`, `save_skill`, `toggle_skill`, `import_skill`, `skill_reference`, `remove_skill_reference`, `delete_skill`, `export_skill` |
 | **Updates (8)** | `commands/updates.rs` | `get_update_state`, `check_for_updates`, `set_auto_update_check`, `skip_update_version`, `install_update`, `cancel_update_download`, `restart_for_update`, `open_release_page` |
 | **Audio / Voice (20)** | `commands/audio.rs` | `save_audio_settings`, `save_fish_audio_key`, `test_fish_audio_key`, `list_audio_devices`, `list_fish_voices`, `preview_voice`, `start_mic_test`, `stop_mic_test`, `start_dictation`, `stop_dictation`, `speak_turn`, `toggle_speech_pause`, `stop_speech`, `start_voice_call`, `stop_voice_call`, `set_voice_mute`, `set_call_input_mode`, `voice_ptt_press`, `voice_ptt_release`, `interrupt_voice` |
@@ -109,7 +110,7 @@ All frontend IPC calls go through [`ui/ipc/commands.ts`](../../../ui/ipc/command
 - **`assistant-event`** (`emit_to("main", ...)`): `Event::Snapshot` (full session state with monotonic `sequence`) and `Event::Delta` (incremental answer tokens).
 - **`voice-event`**: `VoiceEvent` (`Snapshot`, `Caption`, `DictationResult`, `DictationCancelled`, `MicTestEnded`, `Error`).
 - **`update-state`**, **`open-settings-updates`**, **`request-update-restart`**: updater state machine updates and tray-driven navigation/restart confirmation.
-- **`shortcut-status`**, **`panel-revealed`**: global shortcut state updates and focus-on-reveal notifications.
+- **`shortcut-status`**, **`panel-revealed`**, **`panel-blur-hide`**: global shortcut state updates, focus-on-reveal notifications, and focus leaving the window, after which the page decides whether to hide it.
 - **Native drag-drop**: `getCurrentWebview().onDragDropEvent(...)` feeding `attach_paths`.
 - **Audio telemetry (`tauri::ipc::Channel<Response>`)**: 12-byte binary frames streamed at ~30 Hz for `start_mic_test`, `start_dictation`, `speak_turn`, and `start_voice_call` (avoiding JSON event flooding).
 

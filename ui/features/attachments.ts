@@ -1,7 +1,7 @@
 import { ipc } from "../ipc/commands";
 import { errorKey, errorText, escape, formatBytes, icon, prepareModal, required } from "../lib/dom";
-import { t } from "../lib/i18n";
-import { setStatus } from "../shell/status";
+import { formatCount, t } from "../lib/i18n";
+import { setStatus, task } from "../shell/status";
 import { appState } from "../state/store";
 import type { Session } from "../types";
 import type { AppContext } from "./context";
@@ -63,8 +63,8 @@ export function createAttachments(ctx: AppContext) {
   }
 
   async function importPastedImage(file?: File, quietIfEmpty = false) {
-    if (appState.importingImage) return;
-    appState.importingImage = true;
+    if (appState.importingPaste) return;
+    appState.importingPaste = true;
     ctx.renderComposer();
     try {
       let snapshot: Session | null = null;
@@ -92,9 +92,31 @@ export function createAttachments(ctx: AppContext) {
         setStatus(errorText(error), true);
       }
     } finally {
-      appState.importingImage = false;
+      appState.importingPaste = false;
       ctx.renderComposer();
     }
+  }
+
+  /**
+   * Whether the field takes the whole text in place of the selection. It cuts what it can't take, and
+   * the WebKit of an early macOS 13 counts each line break as two characters.
+   */
+  function fitsInQuestion(text: string): boolean {
+    const { value, selectionStart, selectionEnd, maxLength } = ctx.dom.question;
+    const next = value.slice(0, selectionStart) + text + value.slice(selectionEnd);
+    return next.replace(/\n/g, "\r\n").length <= maxLength;
+  }
+
+  async function attachPastedText(text: string) {
+    if (appState.importingPaste) return;
+    appState.importingPaste = true;
+    ctx.renderComposer();
+    await task(async () => {
+      ctx.setSession(await ipc.attachText(text));
+      setStatus(t("app.paste_attached", { count: formatCount(text.length) }));
+    });
+    appState.importingPaste = false;
+    ctx.renderComposer();
   }
 
   function bind() {
@@ -111,9 +133,14 @@ export function createAttachments(ctx: AppContext) {
       const hasImageType = types.some((kind) => kind.startsWith("image/"));
       const hasImageUri = types.includes("text/uri-list")
         && /\.(png|jpe?g|webp)(\r?\n|$)/i.test(clipboard?.getData("text/uri-list") ?? "");
-      const hasPlainText = Boolean(clipboard?.getData("text/plain"));
-      if (!file && !hasImageType && !hasImageUri && hasPlainText) {
-        // Let native text paste run when focused in the composer.
+      // Line breaks as the field will hold them.
+      const text = (clipboard?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
+      if (!file && !hasImageType && !hasImageUri && text) {
+        // Let native text paste run when focused in the composer, unless it would lose part of the text.
+        if (event.target === ctx.dom.question && !fitsInQuestion(text)) {
+          event.preventDefault();
+          void attachPastedText(text);
+        }
         return;
       }
       event.preventDefault();

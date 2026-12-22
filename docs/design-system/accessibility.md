@@ -19,7 +19,7 @@
 
 | Component / Pattern | Required Semantics |
 | --- | --- |
-| **Composer / launcher field** | `<textarea>` with localized `aria-label` and `aria-describedby` pointing to the send hint. |
+| **Composer / launcher field** | `<textarea>` with localized `aria-label` and `aria-describedby` pointing to the send hint and to the characters left (`#question-room`). |
 | **Search toggle** | `<button aria-pressed>` whose accessible name includes the active search provider and state. |
 | **`@` / `/` command menu** | `role="listbox"`, options `role="option"` with `aria-selected`; input uses `aria-activedescendant`, `aria-expanded`, `aria-controls` *(verify Orca & VoiceOver announcement; fall back to roving focus if unsupported)*. |
 | **Attach / Skills popovers** | `#attach-menu`: `role="menu"` / `role="menuitem"`; `#skills-menu`: `role="dialog"`. Escape closes and restores focus to trigger. |
@@ -29,14 +29,14 @@
 | **Sources pill** | `<button aria-expanded aria-controls>` toggling `.src-panel` in place. |
 | **Follow-ups** | Buttons inside a labelled `role="group"` (`"Related"`), populating `#question` + moving focus without auto-sending. |
 | **Banners & failure cards** | `#panel-status`, `#update-banner`, `#context-notice`: `role="status"` (polite); `#panel-alert` and `.turn-feedback.failure`: `role="alert"` (assertive). |
-| **Voice dock** | `<section>` with localized `aria-label`; phase transitions announced politely; rolling captions and timers are **never** `aria-live`. |
+| **Voice dock** | `<section>` with localized `aria-label`; where a button shows only its icon (`≤ 540 px`), its text is hidden visually, never with `display: none`, and repeated in `title`; phase transitions announced politely; rolling captions and timers are **never** `aria-live`. |
 | **Settings & modals** | Native `<dialog>` trapping focus and restoring focus to the trigger (falling back to `#question` if detached/hidden). Tabs implement `tablist` / `tab` / `tabpanel` (`←`/`→`/`Home`/`End`); switches use `<input type="checkbox" role="switch">`; confirmations use `role="alertdialog"` with focus starting on Cancel. |
 
 ---
 
 ## 3. Live Announcements & Focus Rules
 
-- **Live announcements (`#answer-updates`):** Polite, full-string-diffed transitions only (searching, answer ready with source count, response stopped, voice phase changes). Never announce streaming deltas token-by-token.
+- **Live announcements (`#answer-updates`):** Polite, full-string-diffed transitions only (searching, a wait over 10 s, answer ready with source count, response stopped, voice phase changes, and the characters left when the counter appears and when it reaches zero). Never announce streaming deltas token-by-token.
 - **Visible focus:** Solid `2 px` `--focus` ring with `2 px` offset on every interactive element. `#composer` displays focus on its card (`--primary` border + `--shadow-focus` + transparent `2 px` outline painted as `Highlight` in `forced-colors`) and suppresses the inner textarea's duplicate ring.
 - **Focus Not Obscured (WCAG 2.2 SC 2.4.11):** `ui/shell/dock.ts` keeps `.feed` `scroll-padding-block` synced to `--dock-h` so tabbing through citations, code copy buttons, or follow-ups never scrolls a focused control behind the floating dock.
 - **Launcher → panel transition:** Keeps focus seamlessly inside `#question`.

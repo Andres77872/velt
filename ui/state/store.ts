@@ -6,7 +6,7 @@ import type {
 
 export const CONNECTION_ERROR_KEYS = new Set([
   "error.key_required", "error.http_auth", "error.vault_locked", "error.credential_access",
-  "error.http_not_found", "error.http_parameters", "error.vision_required",
+  "error.http_not_found", "error.http_parameters", "error.context_size", "error.vision_required",
   "error.api_base", "error.api_base_https", "error.api_base_parts",
   "error.dialect", "error.workspace",
 ]);
@@ -54,7 +54,8 @@ export interface AppState {
   chosenSkill: Skill | undefined;
   referenceNames: string[];
   pending: boolean;
-  importingImage: boolean;
+  /** An image or a long pasted text is being attached: the question waits for it. */
+  importingPaste: boolean;
   popup: PopupKind;
   pasteEvents: number;
   startingVoiceCall: boolean;
@@ -117,6 +118,7 @@ export const appState: AppState = {
     fish_audio_key_state: "missing",
     follow_ups: false,
     always_on_top: false,
+    hide_on_blur: true,
     appearance: "system",
   },
   voice: {
@@ -148,7 +150,7 @@ export const appState: AppState = {
   chosenSkill: undefined,
   referenceNames: [],
   pending: false,
-  importingImage: false,
+  importingPaste: false,
   popup: null,
   pasteEvents: 0,
   startingVoiceCall: false,

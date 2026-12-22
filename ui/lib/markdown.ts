@@ -20,6 +20,10 @@ markdownEngine.use({
       if (label.trim() === escaped || label.trim() === url) return escaped;
       return `${label} (${escaped})`;
     },
+    // The sanitizer drops form controls, so a task box is text.
+    checkbox({ checked }: Tokens.Checkbox): string {
+      return checked ? "☑" : "☐";
+    },
   },
 });
 
@@ -140,6 +144,37 @@ function hasSelectionInside(node: Node): boolean {
   return selection.containsNode(node, true);
 }
 
+/**
+ * Puts back the first number of each ordered list and the alignment of each table column. Both come
+ * from the parsed Markdown and are set through the DOM, so the sanitizer still lets no attribute in.
+ */
+function restoreLayout(block: HTMLElement, tokens: TokensList) {
+  const starts: number[] = [];
+  const aligns: Tokens.Table["align"][] = [];
+  void markdownEngine.walkTokens(tokens, (token) => {
+    if (token.type === "list" && token.ordered) starts.push(token.start === "" ? 1 : token.start);
+    else if (token.type === "table") aligns.push(token.align);
+  });
+  const lists = block.querySelectorAll("ol");
+  const tables = block.querySelectorAll("table");
+  // Raw HTML can add lists or tables of its own. Then nothing tells which is which, so leave them be.
+  if (lists.length === starts.length) {
+    lists.forEach((list, index) => {
+      if (starts[index] !== 1) list.start = starts[index];
+    });
+  }
+  if (tables.length === aligns.length) {
+    tables.forEach((table, index) => {
+      for (const row of table.rows) {
+        for (const cell of row.cells) {
+          const align = aligns[index][cell.cellIndex];
+          if (align === "center" || align === "right") cell.classList.add(`align-${align}`);
+        }
+      }
+    });
+  }
+}
+
 function renderBlockNode(token: Token, links: TokensList["links"], turn: Turn, withCitations: boolean): HTMLDivElement {
   const block = document.createElement("div");
   block.className = "md-block";
@@ -149,6 +184,7 @@ function renderBlockNode(token: Token, links: TokensList["links"], turn: Turn, w
     ALLOWED_TAGS: ALLOWED_MD_TAGS,
     ALLOWED_ATTR: [],
   });
+  restoreLayout(block, single);
   if (withCitations && turn.citations.length) {
     const sources = new Map(turn.citations.map((item) => [item.id, item]));
     const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);

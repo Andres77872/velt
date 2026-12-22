@@ -1,3 +1,4 @@
+mod catalog;
 mod parse;
 mod request;
 mod stream;
@@ -6,61 +7,28 @@ mod tests;
 mod types;
 
 pub use crate::http::{client, safe_url};
+pub(crate) use catalog::list_models;
+pub(crate) use request::without_bound_reasoning;
 pub use request::{
     assistant_text, body, body_with_options, body_with_voice, instructions, tool_result,
 };
 pub(crate) use types::evidence_json;
-pub use types::{Call, CatalogModel, Citation, Evidence, Input, Reply, Signal, Tool, ToolChoice};
+pub use types::{
+    Call, CatalogModel, Citation, Evidence, Input, ModelSupport, Reply, Signal, Tool, ToolChoice,
+};
 
 use crate::{
     Error, Result,
     config::{Auth, Dialect, Profile, Provider},
     http::{read_json, secret_header, send},
-    util::prefix,
 };
 use eventsource_stream::Eventsource;
 use futures_util::StreamExt;
-use parse::{field, finish_json, values};
-use reqwest::{Client, RequestBuilder, header};
+use parse::finish_json;
+use reqwest::{Client, RequestBuilder};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use stream::StreamReply;
 use types::MAX_REPLY_BYTES;
-
-pub(crate) async fn list_models(
-    client: &Client,
-    profile: &Profile,
-    key: Option<&str>,
-) -> Result<Vec<CatalogModel>> {
-    let mut request = client
-        .get(profile.models_endpoint()?)
-        .header(header::ACCEPT, "application/json");
-    if profile.provider == Provider::Anthropic {
-        request = request.query(&[("limit", 1000)]);
-    }
-    let request = provider_headers(request, profile, key)?;
-    let json = read_json(send(request).await?, MAX_REPLY_BYTES).await?;
-    let mut models = BTreeMap::new();
-    for item in values(&json["data"]) {
-        let id = field(item, "id").trim();
-        if id.is_empty() || id.len() > 256 || id.contains(char::is_control) {
-            continue;
-        }
-        let name = [field(item, "name"), field(item, "display_name")]
-            .into_iter()
-            .map(str::trim)
-            .find(|name| !name.is_empty())
-            .unwrap_or(id);
-        models.entry(id).or_insert_with(|| CatalogModel {
-            id: id.to_owned(),
-            name: prefix(name, 256).to_owned(),
-        });
-        if models.len() == 2048 {
-            break;
-        }
-    }
-    Ok(models.into_values().collect())
-}
 
 pub async fn infer(
     client: &Client,

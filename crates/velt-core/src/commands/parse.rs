@@ -1,5 +1,4 @@
 use super::{CommandView, is_valid_slug_token};
-use crate::{Error, Result};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ParsedInput {
@@ -18,18 +17,21 @@ pub enum ParsedInput {
 /// - `# Heading` (space), `## Subtitle`, `#[derive(Debug)]`, `#include`, `#123`, disabled
 ///   commands, and unknown slugs pass through untouched as `ParsedInput::Literal`.
 /// - Exact slug matches take precedence over unique alias matches across enabled commands.
-pub fn parse_invocation(raw: &str, commands: &[CommandView]) -> Result<ParsedInput> {
+///
+/// The argument may come back empty for a command that needs one: pasted text can still supply it, so
+/// `Assistant::prepare()` checks that.
+pub fn parse_invocation(raw: &str, commands: &[CommandView]) -> ParsedInput {
     if let Some(after_escape) = raw.strip_prefix(r"\#")
         && after_escape
             .as_bytes()
             .first()
             .is_some_and(u8::is_ascii_alphanumeric)
     {
-        return Ok(ParsedInput::Literal(raw[1..].to_owned()));
+        return ParsedInput::Literal(raw[1..].to_owned());
     }
 
     let Some(after_hash) = raw.strip_prefix('#') else {
-        return Ok(ParsedInput::Literal(raw.to_owned()));
+        return ParsedInput::Literal(raw.to_owned());
     };
 
     let split_at = after_hash
@@ -37,7 +39,7 @@ pub fn parse_invocation(raw: &str, commands: &[CommandView]) -> Result<ParsedInp
         .unwrap_or(after_hash.len());
     let token = &after_hash[..split_at];
     if token.is_empty() || !is_valid_slug_token(token) {
-        return Ok(ParsedInput::Literal(raw.to_owned()));
+        return ParsedInput::Literal(raw.to_owned());
     }
 
     let token_lower = token.to_ascii_lowercase();
@@ -57,20 +59,14 @@ pub fn parse_invocation(raw: &str, commands: &[CommandView]) -> Result<ParsedInp
         });
 
     let Some(command) = matched else {
-        return Ok(ParsedInput::Literal(raw.to_owned()));
+        return ParsedInput::Literal(raw.to_owned());
     };
 
     let tail = &after_hash[split_at..];
-    let argument = strip_separator(tail).trim_end().to_owned();
-    if command.requires_input && argument.trim().is_empty() {
-        return Err(Error::message("error.command_input_required")
-            .with("command", format!("#{}", command.slug)));
-    }
-
-    Ok(ParsedInput::Command {
+    ParsedInput::Command {
         command: Box::new(command.clone()),
-        argument,
-    })
+        argument: strip_separator(tail).trim_end().to_owned(),
+    }
 }
 
 /// Strips horizontal spaces/tabs immediately after `#slug`, or a single `\r?\n` when the user

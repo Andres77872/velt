@@ -78,10 +78,9 @@ pub(crate) async fn list_models(
     key: Option<String>,
     clear_key: bool,
 ) -> Result<Vec<CatalogModel>> {
-    Ok(app
-        .inner()
+    app.inner()
         .list_models(profile, key.map(Secret::new), clear_key)
-        .await)
+        .await
 }
 
 #[tauri::command]
@@ -132,6 +131,16 @@ pub(crate) async fn set_always_on_top(
     let settings = worker(move || app.config.set_always_on_top(enabled)).await?;
     desktop::set_always_on_top(&handle, enabled);
     Ok(settings)
+}
+
+/// The panel applies this itself: only it knows whether something is typed or in progress.
+#[tauri::command]
+pub(crate) async fn set_hide_on_blur(
+    app: State<'_, Managed>,
+    enabled: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.set_hide_on_blur(enabled)).await
 }
 
 #[tauri::command]

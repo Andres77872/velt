@@ -35,6 +35,7 @@ Velt's interaction model drew on comparative analysis of desktop AI launchers an
 - **Decision:** Keep authoritative conversation state in Rust RAM for the current process session (`SESSION_BYTES = 32 MiB`, `MAX_TURNS = 64`) and maintain **app-owned provider continuation items (`Replay`)** alongside the display transcript, sending `store: false` on OpenAI Responses.
 - **Rationale & Trade-offs:**
   - Works offline for reading/drafting, keeps data ephemeral by default for privacy, and preserves exact dialect requirements (OpenAI `reasoning.encrypted_content`, Anthropic signed `thinking` + `tool_result` blocks, OpenRouter `reasoning_details`).
+  - Claude's reasoning only goes back after the same instructions, tools and messages it was written after; otherwise Velt leaves it out. Anthropic recommends adding the change at the end of the chat instead, which keeps the reasoning, but only some models accept that and Velt doesn't probe which (ADR-03). Trade-off: after such a change Claude answers without its earlier reasoning until the chat goes back to how it was.
   - Deferring SQLite saved history avoided premature migration complexity while preserving a clean upgrade path (documented in [Open Backlog & Deferred Blueprints](../roadmap/backlog-and-deferred.md#2-sqlite-saved-conversation-history-deferred-blueprint)).
 
 ---
@@ -44,10 +45,12 @@ Velt's interaction model drew on comparative analysis of desktop AI launchers an
 - **Context:** Unrestricted multi-step agent loops create runaway cost/latency in a quick-question panel, and OpenAI-compatible endpoints vary wildly in vision/tool support.
 - **Decision:**
   - Cap turns at **1 client tool call** and **2 normal model requests** (`ToolChoice::None` on synthesis with schemas retained; parallel tool calls disabled; +1 OpenRouter non-streaming recovery on empty stream).
-  - Model capabilities (`vision`, `functions`, `hosted_search`, `vision_search`, `vision_functions`) are explicit user checkboxes per connection rather than automated synthetic multi-probe suites (`test_connection` sends a simple `"Reply with OK."`).
+  - Model capabilities (`vision`, `functions`, `hosted_search`, `vision_search`, `vision_functions`) are explicit user checkboxes per connection rather than automated synthetic multi-probe suites (`test_connection` sends a simple `"Reply with OK."`). Picking a model from the catalog fills them in with what the provider publishes or, for OpenAI, with a table of known families; the user can change them.
 - **Rationale & Trade-offs:**
   - Predictable latency and cost ceiling (`ATTEMPT_TIME = 75 s`), zero accidental multi-probe API charges on connection save, and full compatibility with local/custom servers (`vLLM`, `Ollama`, proxies).
-  - Trade-off: Users must enable the matching capability checkboxes for custom compatible models.
+  - Trade-off: Users must enable the matching capability checkboxes for models whose provider states nothing, such as most compatible servers and OpenAI families missing from the table.
+  - Attached text files are sent whole (up to 96 KiB each) instead of being read in parts through a tool: one call could not cover a long file, and it used up the only call of the turn. Trade-off: every question that carries them uses more tokens, and they may not fit in a small model.
+  - Anthropic connections mark long texts (16 KiB or more in a message) for its five-minute prompt cache, since every question sends them again. The marks go on the texts and not on the whole chat, so that short chats cost the same as before. Trade-off: the first request costs 25% more for that text, which a second question within five minutes already makes up for and a single one does not.
 
 ---
 

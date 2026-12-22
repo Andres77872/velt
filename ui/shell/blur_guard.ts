@@ -1,3 +1,28 @@
+import { appState } from "../state/store";
+
+/**
+ * Whether hiding the panel now would lose something or take it out of sight: a question, an
+ * attachment or a skill not sent yet, an open menu or dialog, an answer on its way, dictation, a call
+ * or an answer being read aloud. Losing focus hides the panel only when none of this is true.
+ * Hiding it on purpose (`Esc`, the close button, the global shortcut) does not ask.
+ */
+export function hasWorkInView(question: string): boolean {
+  const { session, voice } = appState;
+  return Boolean(
+    question.trim()
+    || session.attachments.length
+    || appState.chosenSkill
+    || appState.popup
+    || session.active_id
+    || appState.pending
+    || appState.importingPaste
+    || appState.startingVoiceCall
+    || appState.dictationSession
+    || voice.mode !== "idle"
+    || document.querySelector("dialog[open]"),
+  );
+}
+
 /**
  * Short grace window (< Rust's 160 ms BLUR_HIDE_DELAY) between mouseup/dragend and native focus
  * returning so an in-flight blur-hide from during a drag never fires, while a brand-new focus loss

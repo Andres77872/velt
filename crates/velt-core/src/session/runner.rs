@@ -1,14 +1,13 @@
 use super::{
     Assistant,
-    tools::{SearchArgs, read_attachment, validate_call},
+    tools::{SearchArgs, validate_call},
     types::{
-        ATTEMPT_TIME, Event, Job, MAX_ANSWER, REPLAY_BYTES, REPLAY_TEXT_BYTES, Replay,
-        SESSION_BYTES, Snapshot, State, TurnLifecycle, secret_str,
+        ATTEMPT_TIME, Event, Job, MAX_ANSWER, Opening, REPLAY_BYTES, REPLAY_SENT_BYTES,
+        REPLAY_TEXT_BYTES, Replay, SESSION_BYTES, Snapshot, State, TurnLifecycle, secret_str,
     },
 };
 use crate::{
     Error, Result,
-    attachments::Content,
     config::{Profile, Provider, SearchProvider, Secret},
     locale::Message,
     provider::{self, Evidence, Input, Reply, Signal, Tool, ToolChoice, evidence_json},
@@ -17,6 +16,21 @@ use crate::{
 };
 use serde_json::Value;
 use std::sync::Arc;
+
+/// Text from which a request that fails may be too long for the model. It is more than fits in the
+/// question field, and about the whole context of a small local model.
+const LONG_TEXT_BYTES: usize = 16 * 1024;
+
+/// Says that the length may be the cause, since trying again with the same text would not help. Providers
+/// describe it in their own words with a general status, so the size of the request is what tells.
+pub(super) fn explain_length(error: Error, text_bytes: usize) -> Error {
+    match error.0.key {
+        _ if text_bytes < LONG_TEXT_BYTES => error,
+        "error.http_parameters" | "error.http_rejected" => Error::message("error.context_size"),
+        "error.network_timeout" => Error::message("error.context_time"),
+        _ => error,
+    }
+}
 
 impl Assistant {
     pub(super) fn launch(self: &Arc<Self>, job: Job) -> Snapshot {
@@ -81,12 +95,29 @@ impl Assistant {
         } else {
             self.history_for(job, &input)?
         };
+        let text_bytes = input.sent_text_bytes()
+            + input.added_text_bytes()
+            + history
+                .iter()
+                .map(|turn| turn.sent_bytes + turn.text_bytes)
+                .sum::<usize>();
         let profile = &job.frozen.profile;
         let mut retry_empty = profile.provider == Provider::OpenRouter && profile.stream;
+        let opening = Opening {
+            instructions: job.frozen.instructions(),
+            tools: job.frozen.tools.clone(),
+            first_turn: history.first().map_or(&job.id, |turn| &turn.id).clone(),
+        };
         let mut messages = vec![];
         for turn in history {
             messages.push(turn.input.message(profile.dialect));
-            messages.extend_from_slice(&turn.after);
+            // Answers that opened the same way keep all their reasoning, and the others none. So each one
+            // that keeps it also follows the same reasoning as when it was written.
+            if turn.opening == opening {
+                messages.extend_from_slice(&turn.after);
+            } else {
+                messages.extend(provider::without_bound_reasoning(profile, &turn.after));
+            }
         }
         messages.push(input.message(profile.dialect));
         let tools = job.frozen.tools.as_slice();
@@ -100,7 +131,8 @@ impl Assistant {
                 ToolChoice::Auto,
                 &mut retry_empty,
             )
-            .await?;
+            .await
+            .map_err(|error| explain_length(error, text_bytes))?;
         let mut prior_text = String::new();
         let mut prior_citations = vec![];
         let mut client_tool_used = false;
@@ -124,17 +156,6 @@ impl Assistant {
             } else {
                 let (tool, call) = validate_call(tools, &reply.calls)?;
                 let output = match tool {
-                    Tool::ReadAttachment => {
-                        let (name, excerpt) = read_attachment(&input, call)?;
-                        self.step(
-                            &job.id,
-                            "read_attachment",
-                            Message::new("steps.read_attachment").with("name", name),
-                            None,
-                        );
-                        input.retained_excerpt = excerpt.clone();
-                        excerpt
-                    }
                     Tool::SearchWeb => {
                         let args: SearchArgs = serde_json::from_value(call.args.clone())
                             .map_err(|_| Error::message("error.search_arguments"))?;
@@ -180,7 +201,8 @@ impl Assistant {
                     choice,
                     &mut retry_empty,
                 )
-                .await?;
+                .await
+                .map_err(|error| explain_length(error, text_bytes))?;
             if reply.paused || !reply.calls.is_empty() {
                 return Err(Error::message("error.tool_budget"));
             }
@@ -209,7 +231,6 @@ impl Assistant {
                 .map(|item| item.source.clone())
                 .collect();
         }
-        input.deferred_text = false;
         if client_tool_used {
             // The raw call and result belong to the in-flight turn. Later prompts can replay
             // the answer and bounded evidence with a different set of available tools.
@@ -217,33 +238,22 @@ impl Assistant {
         } else {
             after.append(&mut reply.items);
         }
+        let sent_bytes = input.sent_text_bytes();
         let text_bytes = after
             .iter()
             .map(|value| value.to_string().len())
             .sum::<usize>()
-            + input.question.len()
-            + input.retained_excerpt.len()
-            + input.skill.as_ref().map_or(0, |skill| skill.bytes())
-            + input
-                .attachments
-                .iter()
-                .filter_map(|file| match &file.content {
-                    Content::Text(text) => Some(text.len()),
-                    _ => None,
-                })
-                .sum::<usize>()
-            + input
-                .evidence
-                .iter()
-                .map(|item| item.excerpt.len())
-                .sum::<usize>();
-        let bytes = input.bytes() + text_bytes;
+            + input.added_text_bytes();
+        let bytes = input.bytes() + sent_bytes + text_bytes;
         Ok((
             reply,
             Replay {
+                id: job.id.clone(),
+                opening,
                 input,
                 after,
                 bytes,
+                sent_bytes,
                 text_bytes,
             },
         ))
@@ -251,15 +261,18 @@ impl Assistant {
 
     fn history_for<'a>(&self, job: &'a Job, input: &Input) -> Result<&'a [Arc<Replay>]> {
         let mut bytes = input.bytes();
-        let mut text_bytes =
-            input.question.len() + input.skill.as_ref().map_or(0, |skill| skill.bytes());
+        let mut sent_bytes = input.sent_text_bytes();
+        let mut text_bytes = input.added_text_bytes();
         let mut keep = 0;
         for turn in job.history.iter().rev() {
-            if bytes + turn.bytes > REPLAY_BYTES || text_bytes + turn.text_bytes > REPLAY_TEXT_BYTES
+            if bytes + turn.bytes > REPLAY_BYTES
+                || sent_bytes + turn.sent_bytes > REPLAY_SENT_BYTES
+                || text_bytes + turn.text_bytes > REPLAY_TEXT_BYTES
             {
                 break;
             }
             bytes += turn.bytes;
+            sent_bytes += turn.sent_bytes;
             text_bytes += turn.text_bytes;
             keep += 1;
         }

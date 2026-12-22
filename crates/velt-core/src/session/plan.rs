@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Error, Result,
-    attachments::{Content, INLINE_TEXT_BYTES},
+    attachments::{Attachment, Content},
     commands::{CommandWebSearch, ContextMode, ParsedInput, parse_invocation, render_command},
     config::Profile,
     locale::Message,
@@ -14,9 +14,53 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// Characters of pasted text that stand in the chat for a question nobody typed.
+const PASTED_EXCERPT: usize = 280;
+
+/// A question as it leaves the composer: pasted text joins what was typed, as if it were still in the
+/// field, so the model gets all of it and a `#` command works on it. Files and images stay apart.
+struct Composed {
+    text: String,
+    /// What the chat shows: the typed text, or the start of the pasted text when nothing was typed.
+    shown: String,
+    files: Vec<Arc<Attachment>>,
+    names: Vec<String>,
+}
+
+fn compose(typed: &str, attachments: &[Arc<Attachment>]) -> Composed {
+    let mut text = typed.to_owned();
+    let mut files = vec![];
+    for attachment in attachments {
+        match &attachment.content {
+            Content::Text(pasted) if attachment.pasted => {
+                if !text.is_empty() {
+                    text.push_str("\n\n");
+                }
+                text.push_str(pasted);
+            }
+            _ => files.push(attachment.clone()),
+        }
+    }
+    let shown = if typed.is_empty() {
+        let start = text.trim();
+        match start.char_indices().nth(PASTED_EXCERPT) {
+            Some((end, _)) => format!("{}…", start[..end].trim_end()),
+            None => start.to_owned(),
+        }
+    } else {
+        typed.to_owned()
+    };
+    Composed {
+        text,
+        shown,
+        files,
+        names: attachments.iter().map(|file| file.name.clone()).collect(),
+    }
+}
+
 impl Assistant {
     pub(super) fn prepare(&self, ask: Ask) -> Result<Job> {
-        if ask.question.len() > MAX_QUESTION {
+        if ask.question.chars().count() > MAX_QUESTION {
             return Err(Error::message("error.question_size"));
         }
 
@@ -24,7 +68,7 @@ impl Assistant {
             ParsedInput::Literal(ask.question.clone())
         } else {
             let catalog = self.list_commands();
-            parse_invocation(&ask.question, &catalog)?
+            parse_invocation(&ask.question, &catalog)
         };
 
         if let ParsedInput::Command { command, argument } = parsed {
@@ -39,12 +83,6 @@ impl Assistant {
                 None => (self.config.profile(&ask.profile_id)?, None),
             };
             let isolated = command.context_mode == ContextMode::Isolated;
-            let rendered = render_command(&command, &argument);
-            let display_question = if argument.trim().is_empty() {
-                format!("#{}", command.slug)
-            } else {
-                argument.clone()
-            };
             let omit_search = command.web_search == CommandWebSearch::Off;
             let turn_command = TurnCommand {
                 id: command.id.clone(),
@@ -70,17 +108,27 @@ impl Assistant {
                 if state.turns.len() >= MAX_TURNS {
                     return Err(Error::message("error.turn_count"));
                 }
+                let composed = compose(&argument, &state.attachments);
+                if command.requires_input && composed.text.trim().is_empty() {
+                    return Err(Error::message("error.command_input_required")
+                        .with("command", format!("#{}", command.slug)));
+                }
+                let rendered = render_command(&command, &composed.text);
                 let input = Input {
                     question: rendered.user_text,
-                    attachments: state.attachments.clone(),
+                    attachments: composed.files,
                     skill: None,
                     evidence: vec![],
-                    deferred_text: false,
-                    retained_excerpt: String::new(),
                 };
                 let mut frozen = self.plan(profile, input, omit_search, false)?;
-                frozen.display_question = display_question;
+                frozen.display_question = if composed.shown.is_empty() {
+                    format!("#{}", command.slug)
+                } else {
+                    composed.shown
+                };
+                frozen.attachment_names = composed.names;
                 frozen.command = Some(turn_command);
+                frozen.command_argument = composed.text;
                 frozen.command_system = Some(rendered.system);
                 frozen.isolated = isolated;
                 frozen.skip_follow_ups = true;
@@ -125,21 +173,20 @@ impl Assistant {
         if literal_question.trim().is_empty() && state.attachments.is_empty() {
             return Err(Error::message("error.question_required"));
         }
-        let question_text = if literal_question.trim().is_empty() {
-            "Describe the selected context.".to_owned()
-        } else {
-            literal_question.trim().to_owned()
-        };
+        let mut composed = compose(literal_question.trim(), &state.attachments);
+        if composed.text.is_empty() {
+            composed.text = "Describe the selected context.".to_owned();
+            composed.shown.clone_from(&composed.text);
+        }
         let input = Input {
-            question: question_text.clone(),
-            attachments: state.attachments.clone(),
+            question: composed.text,
+            attachments: composed.files,
             skill,
             evidence: vec![],
-            deferred_text: false,
-            retained_excerpt: String::new(),
         };
         let mut frozen = self.plan(profile, input, false, ask.voice_mode)?;
-        frozen.display_question = question_text;
+        frozen.display_question = composed.shown;
+        frozen.attachment_names = composed.names;
         frozen.spoken_ms = ask.spoken_ms;
         state.draft.clear();
         state.attachments.clear();
@@ -149,11 +196,10 @@ impl Assistant {
     pub(super) fn plan(
         &self,
         profile: Profile,
-        mut input: Input,
+        input: Input,
         omit_search: bool,
         voice_mode: bool,
     ) -> Result<Frozen> {
-        input.deferred_text = false;
         let vision = input
             .attachments
             .iter()
@@ -180,24 +226,23 @@ impl Assistant {
                 }
             }
         }
-        if profile.tools.read_attachment && functions
-            && input.attachments.iter().any(|file| matches!(&file.content, Content::Text(text) if text.len() > INLINE_TEXT_BYTES))
-        {
-            input.deferred_text = true;
-            tools.push(Tool::ReadAttachment);
-        }
         let expressive_cues = voice_mode && self.config.audio_settings().expressive_cues;
-        let display_question = input.question.clone();
         Ok(Frozen {
             profile,
+            display_question: input.question.clone(),
+            attachment_names: input
+                .attachments
+                .iter()
+                .map(|file| file.name.clone())
+                .collect(),
             input,
-            display_question,
             tools,
             search_provider,
             voice_mode,
             expressive_cues,
             spoken_ms: None,
             command: None,
+            command_argument: String::new(),
             command_system: None,
             isolated: false,
             skip_follow_ups: false,
@@ -234,14 +279,7 @@ impl Assistant {
             if !last.isolated && !profile.same_route(&last.profile) {
                 return Err(Error::message("error.connection_changed"));
             }
-            let raw_arg = if current.requires_input {
-                last.display_question.as_str()
-            } else if last.display_question == format!("#{}", turn_cmd.slug) {
-                ""
-            } else {
-                last.display_question.as_str()
-            };
-            let rendered = render_command(&current, raw_arg);
+            let rendered = render_command(&current, &last.command_argument);
             let mut input = last.input.clone();
             input.question = rendered.user_text;
             let omit_search = without_search
@@ -249,6 +287,8 @@ impl Assistant {
                 || last.search_service().is_none();
             let mut frozen = self.plan(profile, input, omit_search, false)?;
             frozen.display_question = last.display_question.clone();
+            frozen.attachment_names = last.attachment_names.clone();
+            frozen.command_argument = last.command_argument.clone();
             frozen.command = Some(TurnCommand {
                 id: current.id,
                 slug: current.slug,
@@ -278,6 +318,7 @@ impl Assistant {
         let omit_search = without_search || last.search_service().is_none();
         let mut frozen = self.plan(profile, last.input, omit_search, last.voice_mode)?;
         frozen.display_question = last.display_question;
+        frozen.attachment_names = last.attachment_names;
         frozen.spoken_ms = last.spoken_ms;
         if !without_search
             && (frozen.tools != last.tools || frozen.search_provider != last.search_provider)
@@ -305,12 +346,7 @@ impl Assistant {
             question: frozen.display_question.clone(),
             answer: String::new(),
             citations: vec![],
-            attachments: frozen
-                .input
-                .attachments
-                .iter()
-                .map(|file| file.name.clone())
-                .collect(),
+            attachments: frozen.attachment_names.clone(),
             skill: frozen.input.skill.as_ref().map(|skill| skill.name.clone()),
             skill_revision: frozen
                 .input

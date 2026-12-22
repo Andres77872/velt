@@ -61,7 +61,7 @@ sequenceDiagram
 | ID | Source Location | Verified Finding | Latency / UX Impact |
 | --- | --- | --- | --- |
 | **F-09** | `provider/request.rs` (`L75-157`) | **No call-mode reasoning suppression:** `voice_mode == true` adds no `reasoning.effort` (OpenAI), `output_config.effort` (Anthropic), `provider.sort: "latency"` (OpenRouter), or lower `max_tokens`. | Reasoning models spend **1,000–5,000+ ms** thinking silently before word 1. |
-| **F-10** | `provider/request.rs` (`L86-101`) | **Zero prompt caching:** Anthropic sends plain-string `system` without `cache_control: ephemeral` breakpoints; OpenAI omits `prompt_cache_key`. | Multi-turn calls re-prefill full system/skill/history prefix (**+150–600 ms** TTFT). |
+| **F-10** | `provider/request.rs` (`L86-101`) | **Almost no prompt caching:** Anthropic gets `cache_control: ephemeral` only on messages with 16 KiB of text or more (`mark_long_texts()`), and a plain-string `system` without one; OpenAI omits `prompt_cache_key`. | Multi-turn calls re-prefill full system/skill/history prefix (**+150–600 ms** TTFT). |
 | **F-11** | `session/runner.rs` (`L79-83`), `provider/types.rs` (`L158-176`) | **Unbounded multi-turn image & evidence replay:** Re-sends up to 10 MiB of historical base64 images and 192 KiB of raw evidence on every follow-up spoken turn. | **+300–1,000+ ms** vision prefill penalty on every turn after a screenshot. |
 | **F-12** | `audio/settings.rs` (`L93-117`), `session/plan.rs` (`L36-42`) | **No dedicated Call Mode profile override (`call_profile_id`):** Heavyweight chat users cannot auto-route calls to a fast model without hitting `error.turn_route`. | Forces manual trade-off between chat depth and call speed. |
 | **F-13** | `fish/asr_ws.rs` (`L73-74`), `call/orchestrator.rs` (`L379-391`) | **`EagerEndOfTurn` decoded but unused:** Orchestrator only sets `asr_turn_open = true` and waits idly for `Committed`. | Wastes **200–400 ms** of lead time per hands-free utterance. |
@@ -127,10 +127,10 @@ stateDiagram-v2
 
 - **Provider call-mode speed overrides (`provider/request.rs`):**
   - **OpenAI (`Responses`):** `reasoning: { effort: "none" }` (with session-cached HTTP 400 downgrade `none → low → omit`, `VC-06`), `max_output_tokens: 1024`, `prompt_cache_key: <session-uuid>`.
-  - **Anthropic (`Messages`):** `output_config: { effort: "low" }` (400 fallback), `max_tokens: 1024`, and 3 `cache_control: { type: "ephemeral" }` breakpoints (system block, final tool definition, previous assistant message).
+  - **Anthropic (`Messages`):** `output_config: { effort: "low" }` (400 fallback), `max_tokens: 1024`, and 3 `cache_control: { type: "ephemeral" }` breakpoints (system block, final tool definition, previous assistant message). Anthropic rejects a request with more than four, and `mark_long_texts()` already sets up to three, so both must share that limit.
   - **OpenRouter:** `provider: { sort: "latency" }`, `max_tokens: 1024`.
   - **Compatible:** Optional `max_tokens: 1024` only (no vendor-specific keys).
-- **Dedicated `call_profile_id: Option<String>` + call-mode history slimming:** Let users route Voice Calls to a fast connection (using plain-text cross-dialect replay projection when dialects differ, `VC-12`), and project old base64 images (`>= 2` image turns back) and stale raw search JSON to compact text stubs without mutating stored `Replay`.
+- **Dedicated `call_profile_id: Option<String>` + call-mode history slimming:** Let users route Voice Calls to a fast connection (using plain-text cross-dialect replay projection when dialects differ, `VC-12`), and project old base64 images (`>= 2` image turns back) and stale raw search JSON to compact text stubs without mutating stored `Replay`. A stub changes an earlier message, so Claude's reasoning after it has to be left out too (`without_bound_reasoning()`), or its newer models refuse the request.
 - **Two-tier `EagerEndOfTurn` speculation (`orchestrator.rs`, opt-in `speculative_replies`):**
   - *Tier 1:* Ensure `TtsTransport` is `WarmIdle` on `SpeechStart`/`EagerEndOfTurn`.
   - *Tier 2:* Start a buffered speculative LLM stream with **zero UI mutation, zero audio output, and deferred tool execution** (omitting `HostedSearch`, `VC-05`); promote immediately on normalized `Committed` match or cancel silently on `TurnResumed`.

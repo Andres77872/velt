@@ -1,4 +1,7 @@
-use super::types::{RULES, Tool, ToolChoice};
+use super::{
+    parse::{field, values},
+    types::{RULES, Tool, ToolChoice},
+};
 use crate::{
     config::{Dialect, Profile, Provider},
     util::prefix,
@@ -8,6 +11,14 @@ use serde_json::{Value, json};
 const FOLLOW_UP_RULES: &str = "Suggest what the user might ask next. Reply with exactly three short follow-up questions, one per line, as plain text with no numbering, bullets, quotes, Markdown or other text. Write them in the same language as the user's question.";
 const FOLLOW_UP_QUESTION_BYTES: usize = 4 * 1024;
 const FOLLOW_UP_ANSWER_BYTES: usize = 6 * 1024;
+
+/// Text from which a message is marked for Anthropic's cache. It is about 4,096 tokens, the highest of the
+/// minimums its models ask for: they don't keep a shorter request, marked or not.
+const CACHED_TEXT_BYTES: usize = 16 * 1024;
+/// Anthropic takes four marks in a request and, after a search of its own, adds one to the results. Three
+/// always reach the last text of the previous request, because a question adds two at most: its own and
+/// the web evidence of the one before.
+const CACHE_MARKS: usize = 3;
 
 pub fn instructions(voice_mode: bool, expressive_cues: bool) -> String {
     if !voice_mode {
@@ -66,7 +77,40 @@ pub fn body_with_options(
             &default_rules
         }
     };
-    build(profile, messages, tools, choice, rules)
+    let mut body = build(profile, messages, tools, choice, rules);
+    // Only a request with the same instructions and tool choice finds what this one leaves in the cache. A
+    // command brings its own instructions, and tools are off for the answer that follows a search.
+    if profile.dialect == Dialect::Messages
+        && system_override.is_none()
+        && matches!(choice, ToolChoice::Auto)
+    {
+        mark_long_texts(&mut body["messages"]);
+    }
+    body
+}
+
+/// Asks Anthropic to keep the request up to each long text for five minutes, counted again every time it is
+/// used. The first time costs a quarter more; the questions that follow read it for a tenth or less. The
+/// marks go on the texts and not at the end of the request, because only what is sent again exactly as it
+/// was is found.
+fn mark_long_texts(messages: &mut Value) {
+    let long_texts = messages
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+        .rev()
+        .filter(|message| message["role"] == "user")
+        .filter_map(|message| message.get_mut("content")?.as_array_mut())
+        .flat_map(|parts| parts.iter_mut().rev())
+        .filter(|part| {
+            part["type"] == "text"
+                && part["text"]
+                    .as_str()
+                    .is_some_and(|text| text.len() >= CACHED_TEXT_BYTES)
+        });
+    for part in long_texts.take(CACHE_MARKS) {
+        part["cache_control"] = json!({"type":"ephemeral"});
+    }
 }
 
 /// One short, tool-free request for three follow-up questions about a finished answer.
@@ -193,6 +237,41 @@ pub fn assistant_text(dialect: Dialect, text: &str) -> Value {
         Dialect::ChatCompletions | Dialect::Responses => json!(text),
     };
     json!({"role":"assistant","content":content})
+}
+
+/// An answer for a request that says something else before it than the one it was written for: other
+/// instructions, other tools or another first question. Claude ties its reasoning to all of that, and its
+/// newer models refuse the whole request when any of it changed, also through OpenRouter, which passes the
+/// error on. So that reasoning is left out. The answer itself stays, and so does the reasoning of others.
+pub(crate) fn without_bound_reasoning(profile: &Profile, answer: &[Value]) -> Vec<Value> {
+    let mut answer = answer.to_vec();
+    match profile.dialect {
+        Dialect::Messages => {
+            for blocks in answer
+                .iter_mut()
+                .filter_map(|message| message.get_mut("content")?.as_array_mut())
+            {
+                blocks.retain(|block| {
+                    !matches!(field(block, "type"), "thinking" | "redacted_thinking")
+                });
+            }
+            // Anthropic takes no empty message.
+            answer.retain(|message| message["content"] != json!([]));
+        }
+        Dialect::ChatCompletions => {
+            for message in &mut answer {
+                // The connection names the model, unless OpenRouter chooses it: then the format may tell.
+                let claude = profile.model.contains("claude")
+                    || values(&message["reasoning_details"])
+                        .any(|detail| field(detail, "format").starts_with("anthropic"));
+                if claude && let Some(message) = message.as_object_mut() {
+                    message.remove("reasoning_details");
+                }
+            }
+        }
+        Dialect::Responses => {}
+    }
+    answer
 }
 
 pub fn tool_result(dialect: Dialect, id: &str, text: &str) -> Value {
