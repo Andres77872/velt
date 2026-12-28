@@ -39,7 +39,7 @@
   input[type="checkbox"][role="switch"]:checked,
   .settings-shell label.mode-card:has(input:checked) { border-color: Highlight; }
   .cmd-item[aria-selected="true"] { border: 1px solid Highlight; }
-  .pulse, .voice-dot, .latest-dot, .icon-button.has-update::after, .profile-picker::before, .speaking-bars i { background: Highlight; }
+  .pulse, .voice-dot, .latest-dot, .icon-button.has-update::after, .speaking-bars i { background: Highlight; }
   input[type="checkbox"][role="switch"] { background: radial-gradient(circle at 8px 50%, ButtonText 5.5px, transparent 6px) Canvas; }
   input[type="checkbox"][role="switch"]:checked { background: radial-gradient(circle at 20px 50%, HighlightText 5.5px, transparent 6px) Highlight; }
   .shimmer { color: CanvasText; background: none; }

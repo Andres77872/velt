@@ -76,6 +76,8 @@ pub enum DictationMode {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DictationShortcut {
+    /// Use the microphone button without taking over a keyboard shortcut.
+    Disabled,
     /// Ctrl+Shift+Space (Cmd+Shift+Space on macOS). On Linux this is also the default global
     /// shortcut, which takes the key before the panel sees it.
     PrimaryShiftSpace,

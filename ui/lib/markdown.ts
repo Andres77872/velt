@@ -1,7 +1,7 @@
 import DOMPurify from "dompurify";
 import { Marked } from "marked";
 import type { Token, Tokens, TokensList } from "marked";
-import { escape, icon } from "./dom";
+import { copyContent, escape } from "./dom";
 import { t } from "./i18n";
 import type { Citation, Turn } from "../types";
 
@@ -133,7 +133,7 @@ function makeCitation(turn: Turn, source: Citation) {
   link.dataset.turn = turn.id;
   link.dataset.id = source.id;
   link.textContent = source.id.replace(/^S/i, "");
-  link.setAttribute("aria-label", t("app.source_link", { id: source.id, title: source.title }));
+  link.setAttribute("aria-label", `${link.textContent} · ${t("app.source_link", { id: source.id, title: source.title })}`);
   link.className = "citation";
   return link;
 }
@@ -221,7 +221,7 @@ function renderBlockNode(token: Token, links: TokensList["links"], turn: Turn, w
     button.dataset.action = "copy-code";
     button.setAttribute("aria-label", t("app.copy_code"));
     button.title = t("app.copy_code");
-    button.innerHTML = `${icon("copy")}<span>${escape(t("app.copy"))}</span>`;
+    button.innerHTML = copyContent(t("app.copy"));
     head.append(lang, button);
     pre.tabIndex = 0;
     pre.setAttribute("aria-label", t("app.code_block"));

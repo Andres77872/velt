@@ -40,14 +40,31 @@ export function createAttachments(ctx: AppContext) {
     dialog.innerHTML = `
       <div class="lightbox-shell">
         <div class="lightbox-head">
-          <h2 id="lightbox-title-${uid}">${escape(item.name)} <span class="muted">· ${escape(formatBytes(item.bytes))}</span></h2>
+          <div class="lightbox-info">
+            <h2 id="lightbox-title-${uid}">${escape(item.name)}</h2>
+            <p class="muted" id="lightbox-size-${uid}">${item.scaled_to ? `${escape(t("app.reduced", { size: item.scaled_to.join(" × ") }))} · ` : ""}${escape(formatBytes(item.bytes))}</p>
+          </div>
+          <button type="button" class="secondary" data-lightbox="zoom" aria-pressed="false" aria-controls="lightbox-body-${uid}">${escape(t("chat.image_size"))}</button>
           <button type="button" class="icon-button" value="close" data-lightbox="close" aria-label="${escape(t("app.close"))}" title="${escape(t("app.close"))}">${icon("x")}</button>
         </div>
-        <div class="lightbox-body">
+        <div class="lightbox-body" id="lightbox-body-${uid}" role="region" aria-labelledby="lightbox-title-${uid}">
           <img src="${url}" alt="${escape(item.name)}">
         </div>
       </div>`;
+    dialog.setAttribute("aria-describedby", `lightbox-size-${uid}`);
     document.body.append(dialog);
+    const zoom = required('[data-lightbox="zoom"]', dialog);
+    const body = required(".lightbox-body", dialog);
+    zoom.addEventListener("click", () => {
+      const expanded = body.classList.toggle("actual-size");
+      zoom.setAttribute("aria-pressed", String(expanded));
+      body.tabIndex = expanded ? 0 : -1;
+      if (expanded) {
+        body.scrollLeft = (body.scrollWidth - body.clientWidth) / 2;
+        body.scrollTop = (body.scrollHeight - body.clientHeight) / 2;
+        body.focus();
+      }
+    });
     dialog.addEventListener("click", (event) => {
       if (event.target === dialog || (event.target as HTMLElement).closest('[data-lightbox="close"]')) {
         dialog.close();
@@ -85,9 +102,11 @@ export function createAttachments(ctx: AppContext) {
       setStatus();
       // Hide the clipboard offer until the clipboard changes again.
       appState.clipboard.usedChange = appState.clipboard.change;
+      ctx.probeClipboardSoon(true);
       ctx.setSession(snapshot);
       if (!document.querySelector("dialog[open]")) ctx.dom.question.focus();
     } catch (error) {
+      ctx.probeClipboardSoon();
       if (!quietIfEmpty || errorKey(error) !== "error.clipboard_image") {
         setStatus(errorText(error), true);
       }
@@ -136,6 +155,7 @@ export function createAttachments(ctx: AppContext) {
       // Line breaks as the field will hold them.
       const text = (clipboard?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
       if (!file && !hasImageType && !hasImageUri && text) {
+        ctx.probeClipboardSoon();
         // Let native text paste run when focused in the composer, unless it would lose part of the text.
         if (event.target === ctx.dom.question && !fitsInQuestion(text)) {
           event.preventDefault();

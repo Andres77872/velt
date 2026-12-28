@@ -1,4 +1,3 @@
-import { confirmAction } from "../lib/dom";
 import { t } from "../lib/i18n";
 import type { TextKey } from "../lib/i18n";
 import { searchProviders } from "../types";
@@ -41,12 +40,12 @@ export function hasEdits(root: ParentNode): boolean {
     if (field instanceof HTMLInputElement && (field.type === "checkbox" || field.type === "radio")) {
       return field.checked !== field.defaultChecked;
     }
+    // WebKit normalizes a range's value ("1") but keeps the authored default ("1.00").
+    if (field instanceof HTMLInputElement && field.type === "range") {
+      return field.valueAsNumber !== Number(field.defaultValue);
+    }
     return field.value !== field.defaultValue;
   });
-}
-
-export function discardEdits(): Promise<boolean> {
-  return confirmAction(t("app.discard_title"), t("app.discard_detail"), t("app.discard_changes"));
 }
 
 export interface SettingsCallbacks {
@@ -66,7 +65,7 @@ export interface SettingsContext {
   getTab(): SettingsTab;
   getRenderGeneration(): number;
   hasActiveTask(scope: string): boolean;
-  hasCurrentEdits(): boolean;
+  confirmLeave(form?: HTMLFormElement): Promise<boolean>;
   setStatus(text?: string, isError?: boolean): void;
   runScoped(
     scope: string,

@@ -241,8 +241,9 @@ pub fn assistant_text(dialect: Dialect, text: &str) -> Value {
 
 /// An answer for a request that says something else before it than the one it was written for: other
 /// instructions, other tools or another first question. Claude ties its reasoning to all of that, and its
-/// newer models refuse the whole request when any of it changed, also through OpenRouter, which passes the
-/// error on. So that reasoning is left out. The answer itself stays, and so does the reasoning of others.
+/// newer models refuse the whole request when any of it changed. Through OpenRouter that depends on who
+/// serves the model: the reasoning may be dropped instead. So that reasoning is left out. The answer itself
+/// stays, and so does the reasoning of others.
 pub(crate) fn without_bound_reasoning(profile: &Profile, answer: &[Value]) -> Vec<Value> {
     let mut answer = answer.to_vec();
     match profile.dialect {

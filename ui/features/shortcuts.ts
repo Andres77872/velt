@@ -1,12 +1,14 @@
 import { isTauri } from "@tauri-apps/api/core";
 import { ipc } from "../ipc/commands";
-import { confirmAction, matchesGlobalShortcut, MODIFIER_CODES, required } from "../lib/dom";
+import { matchesGlobalShortcut, MODIFIER_CODES, required } from "../lib/dom";
 import { t } from "../lib/i18n";
 import { flashCopied, setStatus, task } from "../shell/status";
 import { dismissUpdateBanner } from "../shell/updates";
 import { appState } from "../state/store";
 import type { DictationMode, VoiceInputMode } from "../types";
 import type { AppContext } from "./context";
+import { showGuide } from "./guide";
+import { editQuestion, exportExchange, regenerate } from "./answer_actions";
 import { matchesDictationKeyDown, matchesDictationKeyUp, PTT_MIN_HOLD_MS } from "./voice/dictation";
 
 export function createShortcuts(
@@ -15,6 +17,10 @@ export function createShortcuts(
 ) {
   async function handleAction(action: string, element: HTMLElement) {
     const id = element.dataset.id;
+    if (action === "shortcuts" || action === "more-actions") {
+      ctx.showPopup(null);
+      await showGuide(action === "shortcuts" ? "shortcuts" : "actions");
+    }
     if (action === "settings") ctx.showSettings();
     if (action === "update-view") {
       ctx.showPopup(null);
@@ -32,9 +38,9 @@ export function createShortcuts(
     }
     if (action === "manage-skills" || action === "recover-skills") ctx.showSettings("skills");
     if (action === "recover-commands") ctx.showSettings("commands");
-    if (action === "recover-connection") {
-      ctx.showSettings("connections", appState.session.profile_id ?? appState.settings.selected_profile);
-    }
+    if (action === "recover-connection") ctx.showSettings("connections", id);
+    if (action === "add-key") ctx.showSettings("connections", id, "key");
+    if (action === "recover-search") ctx.showSettings("tools", id, "search");
     if (action === "recover-tools") ctx.showSettings("tools");
     if (action === "open-voice-settings") { setStatus(); ctx.showSettings("voice"); }
     if (action === "enable-vision") await ctx.enableVision();
@@ -74,6 +80,7 @@ export function createShortcuts(
     if (action === "listen-pause") await ctx.toggleReadAloudPause();
     if (action === "dismiss-alert") setStatus();
     if (action === "new") await ctx.newChat();
+    if (action === "previous-chat") await ctx.restoreChat();
     if (action === "expand-panel") {
       ctx.showPopup(null);
       await ctx.exitLauncher();
@@ -129,9 +136,14 @@ export function createShortcuts(
       const skill = appState.skills.find((entry) => entry.name === id && entry.enabled);
       if (skill) ctx.useSkill(skill);
     }
-    if (action === "latest") {
-      ctx.dom.feed.focus({ preventScroll: true });
-      ctx.revealLatest();
+    if (action === "latest") ctx.toggleFollow();
+    if (action === "read-answer") ctx.toggleReading();
+    if (action === "edit-question" || action === "export-exchange" || action === "regenerate") {
+      const turn = appState.session.turns.find((entry) => entry.id === id);
+      if (!turn) return;
+      if (action === "edit-question") await editQuestion(ctx, turn);
+      else if (action === "export-exchange") await exportExchange(turn);
+      else await regenerate(ctx, turn);
     }
     if (action === "stop") {
       ctx.setSession(await ipc.stop());
@@ -139,7 +151,6 @@ export function createShortcuts(
     }
     if (action === "retry" || action === "retry-no-search") {
       ctx.setSession(await ipc.retry(action === "retry-no-search"));
-      ctx.revealLatest();
       if (document.activeElement === document.body || document.activeElement === element) ctx.dom.question.focus();
     }
     if (action === "copy" || action === "copy-code") {
@@ -148,6 +159,7 @@ export function createShortcuts(
         : element.closest(".code-block")?.querySelector("code")?.textContent;
       if (value) {
         await ipc.copyText(value);
+        ctx.probeClipboardSoon();
         flashCopied(element);
       }
     }
@@ -172,16 +184,8 @@ export function createShortcuts(
     ctx.dom.root.addEventListener("change", (event) => {
       const input = event.target as HTMLInputElement | HTMLSelectElement;
       if (input.id === "profile") {
-        void task(async () => {
-          if (appState.session.turns.length && !await confirmAction(t("app.change_chat"), t("app.change_chat_detail"), t("app.new_chat"))) {
-            ctx.renderComposer();
-            return;
-          }
-          await ipc.selectProfile(input.value);
-          appState.settings = { ...appState.settings, selected_profile: input.value };
-          if (appState.session.turns.length) await ctx.newChat(true);
-          ctx.renderComposer();
-        });
+        const id = input.value;
+        void task(() => ctx.switchProfile(id));
       }
       if (input instanceof HTMLInputElement && input.dataset.reference) {
         appState.referenceNames = input.checked
@@ -234,6 +238,16 @@ export function createShortcuts(
         return;
       }
       const openDialogs = document.querySelectorAll("dialog[open]");
+      if (((event.key === "F1" && !event.ctrlKey && !event.metaKey && !event.shiftKey)
+        || (event.key === "?" && (event.ctrlKey || event.metaKey))) && !event.altKey
+        && !ctx.isRecordingShortcut() && (!openDialogs.length || (openDialogs.length === 1 && ctx.dom.settingsDialog.open))) {
+        event.preventDefault();
+        if (!event.repeat) {
+          ctx.showPopup(null);
+          void task(() => showGuide("shortcuts"));
+        }
+        return;
+      }
       if (openDialogs.length) {
         if (
           openDialogs.length === 1 && ctx.dom.settingsDialog.open && !ctx.isRecordingShortcut()
@@ -247,6 +261,11 @@ export function createShortcuts(
       }
       // The @ and / listboxes take arrows, Enter, Tab and Esc before anything else (Enter-to-send included).
       if (ctx.handleCommandKeydown(event)) return;
+      if (event.key === "F6" && !event.altKey && !event.metaKey && !event.ctrlKey && !required("#read-answer").hidden) {
+        event.preventDefault();
+        if (!event.repeat) ctx.toggleReading();
+        return;
+      }
       if (
         appState.dictationSession
         && appState.dictationSession.trigger === "keyboard"
@@ -261,8 +280,8 @@ export function createShortcuts(
       if (event.key === "Escape") {
         event.preventDefault();
         if (event.repeat) return;
-        if (closePopupWithFocus()) {
-          // Focus restored to popup trigger
+        if (closePopupWithFocus() || ctx.leaveReading()) {
+          // Focus restored to the triggering control or the draft.
         } else if (appState.dictationSession || appState.voice.mode === "dictation") {
           void task(() => ctx.releaseDictationSession("cancel"));
         } else if (appState.voice.mode === "read_aloud") {
@@ -283,6 +302,7 @@ export function createShortcuts(
       ) {
         event.preventDefault();
         if (event.repeat) return;
+        ctx.leaveReading();
         if (
           appState.dictationSession?.interaction === "toggle"
           || appState.dictationSession?.interaction === "auto_stop"
@@ -297,6 +317,7 @@ export function createShortcuts(
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.key.toLowerCase() === "l") {
         event.preventDefault();
         if (event.repeat) return;
+        ctx.leaveReading();
         if (appState.voice.mode === "call") {
           void task(() => ctx.stopVoiceCallFlow());
         } else if (appState.voice.mode === "idle" && !appState.session.active_id) {
@@ -327,6 +348,7 @@ export function createShortcuts(
             if (!event.repeat) {
               void task(async () => {
                 await ipc.copyText(latest.answer);
+                ctx.probeClipboardSoon();
                 setStatus(t("app.copied"));
               });
             }
@@ -354,7 +376,10 @@ export function createShortcuts(
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "o"
         && !appState.session.active_id && !appState.pending) {
         event.preventDefault();
-        if (!event.repeat) void task(() => ctx.attachFrom("attach-file"));
+        if (!event.repeat) {
+          ctx.leaveReading();
+          void task(() => ctx.attachFrom("attach-file"));
+        }
         return;
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ",") {

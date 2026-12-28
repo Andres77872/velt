@@ -47,6 +47,10 @@ export interface Profile {
   key_state: KeyState;
 }
 
+export function needsKey(profile: Profile): boolean {
+  return profile.auth !== "none" && profile.key_state === "missing";
+}
+
 export function searchRoute(profile: Profile, hasImage: boolean, keys: Settings["search_key_states"]) {
   const { capabilities, tools } = profile;
   const hosted = !tools.search_provider && supportsHostedSearch(profile.provider) && capabilities.hosted_search
@@ -111,7 +115,7 @@ export type FishTtsModel = "s3-pro" | "drama-3" | "s3-pro-free";
 export type FishLatency = "balanced" | "low" | "normal";
 export type VoiceInputMode = "hands_free" | "push_to_talk";
 export type DictationMode = "toggle" | "push_to_talk" | "hybrid" | "auto_stop";
-export type DictationShortcut = "primary_shift_space" | "primary_shift_v" | "ctrl_space" | "alt_space" | "right_ctrl" | "f8";
+export type DictationShortcut = "disabled" | "primary_shift_space" | "primary_shift_v" | "ctrl_space" | "alt_space" | "right_ctrl" | "f8";
 
 export interface AudioSettings {
   tts_model: FishTtsModel;
@@ -220,9 +224,13 @@ export interface Settings {
   /** Hide an empty panel when focus moves to another app. */
   hide_on_blur: boolean;
   appearance?: Appearance;
+  text_size: TextSize;
+  hold_answer_start: boolean;
+  notify_when_hidden: boolean;
 }
 
 export type Appearance = "system" | "light" | "dark";
+export type TextSize = "standard" | "large" | "larger";
 
 export interface ClipboardProbe {
   image: boolean;
@@ -273,6 +281,7 @@ export interface Attachment {
   pasted: boolean;
   bytes: number;
   preview: string | null;
+  scaled_to: [number, number] | null;
 }
 
 export type CommandWebSearch = "off" | "inherit";
@@ -334,6 +343,8 @@ export interface TurnCommand {
 
 export interface Turn {
   id: string;
+  alternative: boolean;
+  profile_id: string;
   question: string;
   answer: string;
   citations: Citation[];
@@ -350,6 +361,12 @@ export interface Turn {
   spoken_ms?: number | null;
 }
 
+export type ChatChange =
+  | { kind: "switch"; profile_id: string }
+  | { kind: "new" }
+  | { kind: "restore"; keep_current: boolean }
+  | { kind: "forget" };
+
 export interface Session {
   sequence: number;
   profile_id: string | null;
@@ -358,6 +375,7 @@ export interface Session {
   turns: Turn[];
   active_id: string | null;
   context_trimmed: boolean;
+  previous_chat: { profile_id: string | null; turn_count: number } | null;
 }
 
 export interface Bootstrap {

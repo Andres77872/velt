@@ -34,6 +34,8 @@ function queuePendingDictationAction(
 
 export function matchesDictationKeyDown(event: KeyboardEvent, activeShortcut: DictationShortcut): boolean {
   switch (activeShortcut) {
+    case "disabled":
+      return false;
     case "primary_shift_space":
       return (event.metaKey || event.ctrlKey) && event.shiftKey && !event.altKey && event.code === "Space";
     case "primary_shift_v":
@@ -52,6 +54,8 @@ export function matchesDictationKeyDown(event: KeyboardEvent, activeShortcut: Di
 
 export function matchesDictationKeyUp(event: KeyboardEvent, activeShortcut: DictationShortcut): boolean {
   switch (activeShortcut) {
+    case "disabled":
+      return false;
     case "primary_shift_space":
       return event.code === "Space"
         || event.code === "ControlLeft" || event.code === "ControlRight"
@@ -192,7 +196,7 @@ export function createDictation(ctx: AppContext) {
 
     await finishDictationFlow(isCancel, usePostRoll, isSilent);
     if (kind === "short_tap_cancel") {
-      const tip = t("voice.ptt_hold_tip", {
+      const tip = appState.settings.audio.dictation_shortcut === "disabled" ? t("voice.ptt_button_tip") : t("voice.ptt_hold_tip", {
         shortcut: displayDictationShortcut(appState.settings.audio.dictation_shortcut),
       });
       setStatus(tip);

@@ -1,5 +1,5 @@
 import { ipc } from "../ipc/commands";
-import { highlightSlug, matchPromptCommands } from "../lib/command_matcher";
+import { detectActiveCommand, highlightSlug, matchPromptCommands } from "../lib/command_matcher";
 import { dictationModeIcon, dictationModeLabel, escape, icon, keycaps, required, safeIcon } from "../lib/dom";
 import type { IconName } from "../lib/dom";
 import { t } from "../lib/i18n";
@@ -77,9 +77,11 @@ export function createPopovers(ctx: AppContext) {
     }
     // Composer menus are siblings of the form inside .composer-slot.
     const slot = required("#composer-slot").getBoundingClientRect();
-    const above = slot.top - 14;
+    // The inline picker must leave the window controls and the draft reachable.
+    const bar = which === "command" ? required(".bar").getBoundingClientRect().bottom : 0;
+    const above = slot.top - bar - 14;
     const below = window.innerHeight - slot.bottom - 14;
-    const down = above < Math.min(menu.scrollHeight, 300) && below > above;
+    const down = below > above && (which === "command" || above < Math.min(menu.scrollHeight, 300));
     menu.classList.toggle("below", down);
     menu.style.maxHeight = `${Math.max(1, Math.min(320, down ? below : above))}px`;
     const from = which === "command" ? slot.left + 8 : popupTrigger(which).getBoundingClientRect().left;
@@ -97,7 +99,7 @@ export function createPopovers(ctx: AppContext) {
     ];
     required("#dictation-mode-menu").innerHTML = items.map((item) => {
       const selected = item.id === current;
-      return `<button type="button" role="menuitemradio" aria-checked="${selected}" data-action="choose-dictation-mode" data-id="${item.id}" class="skill-option" aria-pressed="${selected}">
+      return `<button type="button" role="menuitemradio" aria-checked="${selected}" data-action="choose-dictation-mode" data-id="${item.id}" class="skill-option">
         <span class="skill-option-head"><span class="row">${icon(dictationModeIcon(item.id))}<strong>${escape(t(item.titleKey))}</strong></span>${selected ? icon("check") : ""}</span>
         <small>${escape(t(item.descKey))}</small>
       </button>`;
@@ -125,10 +127,18 @@ export function createPopovers(ctx: AppContext) {
 
   function syncCommandAria() {
     const field = ctx.dom.question;
-    const open = appState.popup === "command" && command;
-    field.setAttribute("aria-expanded", String(Boolean(open)));
-    if (open && command!.items.length) field.setAttribute("aria-activedescendant", `cmd-opt-${command!.active}`);
-    else field.removeAttribute("aria-activedescendant");
+    if (appState.popup === "command" && command?.items.length) {
+      const list = required("#cmd-list");
+      // Bind the controls relation only while the list is in the accessibility tree.
+      field.setAttribute("aria-controls", list.id);
+      field.setAttribute("aria-activedescendant", `cmd-opt-${command.active}`);
+      list.setAttribute("aria-activedescendant", `cmd-opt-${command.active}`);
+      field.setAttribute("aria-describedby", "cmd-help question-room");
+    } else {
+      field.removeAttribute("aria-controls");
+      field.removeAttribute("aria-activedescendant");
+      field.setAttribute("aria-describedby", "compose-hint question-room");
+    }
   }
 
   function showPopup(which: PopupKind) {
@@ -144,9 +154,22 @@ export function createPopovers(ctx: AppContext) {
       required(selectors.menu).hidden = !active;
       required(selectors.trigger).setAttribute("aria-expanded", String(active));
     }
-    required("#cmd-menu").hidden = which !== "command";
-    if (which !== "command") command = null;
-    syncCommandAria();
+    const menu = required("#cmd-menu");
+    menu.hidden = which !== "command";
+    if (which !== "command") {
+      command = null;
+      syncCommandAria();
+      menu.querySelector("#cmd-list")?.remove();
+    } else if (!menu.querySelector("#cmd-list")) {
+      // Mount the list inside its visible group. WebKitGTK can otherwise expose
+      // a listbox with no parent to AT-SPI after reopening the hidden menu.
+      const list = document.createElement("div");
+      list.id = "cmd-list";
+      list.tabIndex = 0;
+      list.setAttribute("role", "listbox");
+      list.setAttribute("aria-describedby", "cmd-help");
+      menu.prepend(list);
+    }
     if (which === "skills") renderSkillOptions();
     else if (which === "dictation-mode") renderDictationModeOptions();
     else positionPopup();
@@ -169,7 +192,10 @@ export function createPopovers(ctx: AppContext) {
   /** Pre-fills `#<slug> ` in `#question` while preserving any argument text already typed. */
   function useCommand(cmd: PromptCommand) {
     const field = ctx.dom.question;
-    const existing = field.value.replace(/^#[a-z0-9][a-z0-9_-]{0,31}[ \t]*/i, "");
+    // Replace only a known command. Text such as "#notas reunión" is a literal draft.
+    const active = detectActiveCommand(field.value, appState.commands);
+    const bare = !active && detectActiveCommand(field.value + " ", appState.commands);
+    const existing = active?.argument ?? (bare ? "" : field.value);
     const prefix = `#${cmd.slug} `;
     field.value = prefix + existing;
     const caret = existing ? field.value.length : prefix.length;
@@ -184,7 +210,9 @@ export function createPopovers(ctx: AppContext) {
   /** Removes the leading `#<slug> ` prefix when clicking `×` on the active command chip. */
   function clearActiveCommand() {
     const field = ctx.dom.question;
-    field.value = field.value.replace(/^#[a-z0-9][a-z0-9_-]{0,31}[ \t\r\n]+/i, "");
+    const active = detectActiveCommand(field.value, appState.commands);
+    if (!active) return;
+    field.value = active.argument;
     ctx.sizeQuestion();
     ctx.saveDraftSoon();
     ctx.renderComposer();
@@ -267,11 +295,20 @@ export function createPopovers(ctx: AppContext) {
   }
 
   async function attachFrom(action: "attach-file" | "paste-image" | "paste-text") {
-    const snapshot = action === "attach-file"
-      ? await ipc.attachFile()
-      : action === "paste-image" ? await ipc.clipboardImage() : await ipc.clipboardText();
-    if (action !== "attach-file") appState.clipboard.usedChange = appState.clipboard.change;
-    ctx.setSession(snapshot);
+    if (action === "attach-file") {
+      ctx.setSession(await ipc.attachFile());
+    } else {
+      try {
+        const snapshot = await (action === "paste-image" ? ipc.clipboardImage() : ipc.clipboardText());
+        appState.clipboard.usedChange = appState.clipboard.change;
+        ctx.probeClipboardSoon(true);
+        ctx.setSession(snapshot);
+      } catch (error) {
+        ctx.probeClipboardSoon();
+        ctx.dom.question.focus();
+        throw error;
+      }
+    }
     ctx.dom.question.focus();
   }
 
@@ -328,9 +365,9 @@ export function createPopovers(ctx: AppContext) {
     return [...context.filter((item) => item.label.toLowerCase().includes(query)), ...skillItems(query, false)];
   }
 
-  function renderCommandMenu() {
+  function renderCommandMenu(moveOnly = false) {
     if (!command) return;
-    const box = required("#cmd-menu");
+    const box = required("#cmd-list");
     const ariaKey: TextKey = command.kind === "hash"
       ? "cmd.group_commands"
       : command.kind === "slash"
@@ -346,17 +383,31 @@ export function createPopovers(ctx: AppContext) {
     const showTabHint = command.kind === "hash" || command.kind === "slash";
 
     let group: TextKey | null = null;
-    box.innerHTML = command.items.map((item, index) => {
+    if (moveOnly) {
+      box.querySelector('[aria-selected="true"]')?.setAttribute("aria-selected", "false");
+      required(`#cmd-opt-${command.active}`, box).setAttribute("aria-selected", "true");
+    } else box.innerHTML = command.items.map((item, index) => {
       const heading = item.group !== group ? `<div class="cmd-group" role="presentation">${escape(t(item.group))}</div>` : "";
       group = item.group;
       const nameMarkup = item.labelHtml ?? escape(item.label);
       const argMarkup = item.argHint ? `<span class="cmd-arg">${escape(item.argHint)}</span>` : "";
       return `${heading}<div class="cmd-item" role="option" id="cmd-opt-${index}" data-cmd="${index}" aria-selected="${index === command!.active}">
         ${icon(item.glyph)}<span class="cmd-name${item.mono ? " cmd-mono" : ""}">${nameMarkup}</span>${argMarkup}${item.meta ? `<span class="cmd-meta">${escape(item.meta)}</span>` : ""}</div>`;
-    }).join("") + `<div class="cmd-foot" aria-hidden="true">${keycaps(["↑", "↓"])}<span>${escape(t("key.move"))}</span>${showTabHint ? `${keycaps(["Tab"])}<span>${escape(t("key.complete"))}</span>` : ""}${keycaps(["↵"])}<span>${escape(t(enterKey))}</span>${keycaps(["Esc"])}<span>${escape(t("key.close"))}</span></div>`;
+    }).join("");
+    const tip = command.kind === "slash" ? t("app.cmd_tip") : "";
+    const hint = (keys: string[], label: TextKey) =>
+      `<span class="cmd-hint">${keycaps(keys)}<span>${escape(t(label))}</span></span>`;
+    required(".cmd-foot").innerHTML = `
+      ${hint(["↑", "↓"], "key.move")}
+      ${showTabHint ? hint(["Tab"], "key.complete") : ""}
+      ${hint(["↵"], enterKey)}
+      ${hint(["Esc"], "key.close")}
+      ${tip ? `<span class="cmd-tip">${escape(tip)}</span>` : ""}`;
+    required("#cmd-help").textContent = [t("app.cmd_help"), showTabHint ? `Tab · ${t("key.complete")}` : "",
+      `${t("help.enter")} · ${t(enterKey)}`, t("app.cmd_help_list"), tip].filter(Boolean).join(" ");
     syncCommandAria();
-    required(`#cmd-opt-${command.active}`, box).scrollIntoView({ block: "nearest" });
     positionPopup();
+    required(`#cmd-opt-${command.active}`, box).scrollIntoView({ block: "nearest" });
   }
 
   /** Called on every input in the composer: opens, filters or closes the `#`, `@`, or `/` menu. */
@@ -396,7 +447,19 @@ export function createPopovers(ctx: AppContext) {
   /** Keyboard routing while a listbox is open; runs before Enter-to-send. Returns true when handled. */
   function handleCommandKeydown(event: KeyboardEvent): boolean {
     if (event.isComposing || composing) return false;
-    if (appState.popup !== "command" || !command || event.target !== ctx.dom.question) return false;
+    if (appState.popup !== "command" || !command) return false;
+    const list = required("#cmd-list");
+    if (event.target !== ctx.dom.question && event.target !== list) return false;
+    if (event.altKey && !event.ctrlKey && !event.metaKey && event.key === "ArrowDown") {
+      event.preventDefault();
+      list.focus({ preventScroll: true });
+      return true;
+    }
+    if (event.target === list && ((event.altKey && event.key === "ArrowUp") || (event.shiftKey && event.key === "Tab"))) {
+      event.preventDefault();
+      ctx.dom.question.focus();
+      return true;
+    }
     if (event.altKey || event.ctrlKey || event.metaKey) return false;
     const count = command.items.length;
     const moves: Record<string, number> = {
@@ -408,7 +471,7 @@ export function createPopovers(ctx: AppContext) {
     if (Object.hasOwn(moves, event.key) && !event.shiftKey) {
       event.preventDefault();
       command.active = moves[event.key];
-      renderCommandMenu();
+      renderCommandMenu(true);
       return true;
     }
     if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
@@ -427,6 +490,7 @@ export function createPopovers(ctx: AppContext) {
         const label = command.items[command.active].label;
         field.value = label + field.value.slice(field.selectionStart);
         field.setSelectionRange(label.length, label.length);
+        field.focus();
         ctx.sizeQuestion();
         syncCommandMenu();
         return true;
@@ -436,7 +500,7 @@ export function createPopovers(ctx: AppContext) {
     }
     if (event.key === "Escape") {
       event.preventDefault();
-      showPopup(null);
+      closeWithFocus();
       return true;
     }
     return false;
@@ -485,9 +549,7 @@ export function createPopovers(ctx: AppContext) {
   function bind() {
     const field = ctx.dom.question;
     field.setAttribute("aria-haspopup", "listbox");
-    field.setAttribute("aria-controls", "cmd-menu");
     field.setAttribute("aria-autocomplete", "list");
-    field.setAttribute("aria-expanded", "false");
     required("#filter-skills").addEventListener("input", renderSkillOptions);
     field.addEventListener("compositionstart", () => { composing = true; });
     field.addEventListener("compositionend", () => {

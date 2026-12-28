@@ -1,10 +1,11 @@
-use crate::state::{Managed, ManagedAudio, worker};
+use crate::state::{Managed, ManagedAudio, dialog_worker, worker};
 use tauri::{AppHandle, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use velt_core::{
     Error, Result,
-    session::{Ask, Snapshot},
+    session::{Ask, ChatChange, Snapshot},
 };
 
 #[tauri::command]
@@ -28,6 +29,43 @@ pub(crate) async fn retry(app: State<'_, Managed>, without_search: bool) -> Resu
 }
 
 #[tauri::command]
+pub(crate) async fn regenerate(app: State<'_, Managed>, id: String) -> Result<Snapshot> {
+    app.inner().regenerate(id).await
+}
+
+#[tauri::command]
+pub(crate) fn preview_exchange(app: State<'_, Managed>, id: String) -> Result<String> {
+    app.exchange_markdown(&id)
+}
+
+#[tauri::command]
+pub(crate) async fn export_exchange(
+    handle: AppHandle,
+    app: State<'_, Managed>,
+    id: String,
+) -> Result<bool> {
+    let app = app.inner().clone();
+    dialog_worker(handle, move |handle| {
+        let selected = handle
+            .dialog()
+            .file()
+            .set_title(app.config.language().text("chat.export"))
+            .set_file_name("Velt.md")
+            .add_filter("Markdown", &["md"])
+            .blocking_save_file();
+        let Some(file) = selected else {
+            return Ok(false);
+        };
+        let path = file
+            .into_path()
+            .map_err(|_| Error::message("error.local_file"))?;
+        app.export_exchange(&id, &path)?;
+        Ok(true)
+    })
+    .await
+}
+
+#[tauri::command]
 pub(crate) fn stop(app: State<'_, Managed>) -> Snapshot {
     app.stop()
 }
@@ -40,6 +78,26 @@ pub(crate) fn new_chat(
 ) -> Snapshot {
     audio.on_new_chat(&handle);
     app.new_chat()
+}
+
+#[tauri::command]
+pub(crate) fn previous_chat_mismatch(app: State<'_, Managed>) -> Option<String> {
+    app.previous_chat_mismatch()
+}
+
+#[tauri::command]
+pub(crate) async fn change_chat(
+    handle: AppHandle,
+    app: State<'_, Managed>,
+    audio: State<'_, ManagedAudio>,
+    change: ChatChange,
+    draft: String,
+) -> Result<Snapshot> {
+    if !matches!(change, ChatChange::Forget) {
+        audio.on_new_chat(&handle);
+    }
+    let app = app.inner().clone();
+    worker(move || app.change_chat(change, draft)).await
 }
 
 #[tauri::command]

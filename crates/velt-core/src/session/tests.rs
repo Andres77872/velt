@@ -182,6 +182,163 @@ fn ask(profile_id: &str, question: &str) -> Ask {
     }
 }
 
+#[test]
+fn switch_keeps_the_unsent_draft_and_one_local_return_path() {
+    // Desktop flows in FASE_1 and FASE_4: stop, switch between the two catalog
+    // entries, edit the second draft, then return. Prepare only, no HTTP or keys.
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::open(root.path().join("settings.json"), Box::new(SessionVault)).unwrap();
+    for model in [
+        "google/gemma-4-26b-a4b-it:free",
+        "google/gemma-4-31b-it:free",
+    ] {
+        let profile = serde_json::from_value(json!({
+            "name": "OpenRouter", "provider": "open_router",
+            "dialect": "chat_completions", "model": model
+        }))
+        .unwrap();
+        config.save_profile(profile, None, false, false).unwrap();
+    }
+    let view = config.view();
+    let first = view.selected_profile;
+    let second = view.profiles[1].profile.id.clone();
+    let app = Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap();
+    let question = "Uno\nDos\nTres\nCuatro\nCinco\nSeis\nSiete\nOcho\nResponde solo con el número de líneas de la lista anterior.";
+    let id = app.prepare(ask(&first, question)).unwrap().id;
+    let stopped = app.stop();
+    let draft = "Preparar el texto de la próxima tarea";
+    let file = crate::attachments::from_pasted_text("Texto pegado", draft.into()).unwrap();
+    let file_id = file.id.clone();
+    app.add_attachment(file).unwrap();
+    let other = app
+        .change_chat(
+            ChatChange::Switch {
+                profile_id: second.clone(),
+            },
+            draft.into(),
+        )
+        .unwrap();
+    assert!(other.sequence > stopped.sequence);
+    assert!(other.turns.is_empty() && other.profile_id.is_none() && other.active_id.is_none());
+    assert!(app.prepare_retry(false).is_err());
+    assert_eq!(app.config.view().selected_profile, second);
+    assert_eq!(other.draft, draft);
+    assert_eq!(other.attachments[0].id, file_id);
+    assert_eq!(other.previous_chat.unwrap().turn_count, 1);
+    app.remove_attachment(&file_id);
+    let other_draft = "Cambios en el segundo borrador";
+    let swap = |text: &str| {
+        app.change_chat(ChatChange::Restore { keep_current: true }, text.into())
+            .unwrap()
+    };
+    let back = swap(other_draft);
+    assert_eq!(app.config.view().selected_profile, first);
+    assert_eq!(back.draft, draft);
+    assert_eq!(back.attachments[0].id, file_id);
+    assert_eq!(back.turns[0].id, id);
+    let again = swap(draft);
+    assert_eq!(again.draft, other_draft);
+    assert!(again.attachments.is_empty() && again.turns.is_empty());
+    let empty = app
+        .change_chat(ChatChange::New, other_draft.into())
+        .unwrap();
+    assert!(empty.draft.is_empty());
+    let recovered = app
+        .change_chat(
+            ChatChange::Restore {
+                keep_current: false,
+            },
+            String::new(),
+        )
+        .unwrap();
+    assert_eq!(recovered.draft, other_draft);
+    assert!(recovered.previous_chat.is_none());
+}
+
+#[test]
+fn changed_model_must_be_restored_before_returning_to_the_saved_chat() {
+    // Reproduce FASE_4's manual connection edit. The only operation on the
+    // provider is selecting a model locally, never making a request.
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::open(root.path().join("settings.json"), Box::new(SessionVault)).unwrap();
+    let profile = serde_json::from_value(json!({
+        "name":"OpenAI", "provider":"open_ai", "dialect":"responses", "model":"gpt-4.1"
+    }))
+    .unwrap();
+    let view = config.save_profile(profile, None, false, false).unwrap();
+    let original = config.profile(&view.selected_profile).unwrap();
+    let app = Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap();
+    let draft = "Preparar el texto de la próxima tarea";
+    let parked = app.change_chat(ChatChange::New, draft.into()).unwrap();
+    let mut edit = original.clone();
+    edit.model = "gpt-4.1-mini".into();
+    app.config.save_profile(edit, None, false, false).unwrap();
+    assert_eq!(app.previous_chat_mismatch().as_deref(), Some("gpt-4.1"));
+    let restore = || {
+        app.change_chat(
+            ChatChange::Restore {
+                keep_current: false,
+            },
+            String::new(),
+        )
+    };
+    assert!(restore().is_err());
+    assert_eq!(app.snapshot().sequence, parked.sequence);
+    app.config
+        .save_profile(original, None, false, false)
+        .unwrap();
+    assert!(app.previous_chat_mismatch().is_none());
+    assert_eq!(restore().unwrap().draft, draft);
+}
+
+#[test]
+fn exporting_or_regenerating_a_turn_leaves_the_new_draft_out() {
+    // The 31B question and answer are the visible exchange observed in FASE_4.
+    // Seed just that local completion to check the export and the next request
+    // plan. This test never starts a provider, a keychain or a network request.
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::open_with_language(
+        root.path().join("settings.json"),
+        Box::new(SessionVault),
+        crate::locale::Language::Spanish,
+    )
+    .unwrap();
+    let profile = serde_json::from_value(json!({
+        "name":"OpenRouter", "provider":"open_router", "dialect":"chat_completions",
+        "model":"google/gemma-4-31b-it:free"
+    }))
+    .unwrap();
+    let view = config.save_profile(profile, None, false, false).unwrap();
+    let app = Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap();
+    let question = "Contesta en una línea. ¿Cuál es el color de una hoja de trébol sana?";
+    let answer = "El color de una hoja de trébol sana es verde.";
+    let job = app.prepare(ask(&view.selected_profile, question)).unwrap();
+    {
+        let mut state = app.state.lock().unwrap();
+        state.active = None;
+        let turn = state.turns.last_mut().unwrap();
+        turn.close_steps();
+        turn.state = "complete";
+        turn.status = None;
+        turn.answer = answer.into();
+    }
+    let draft = "Mi borrador local no se exporta";
+    app.save_draft(draft.into());
+    let preview = app.exchange_markdown(&job.id).unwrap();
+    assert!(preview.contains(question) && preview.contains(answer));
+    assert!(!preview.contains(draft));
+    let file = root.path().join("Velt.md");
+    app.export_exchange(&job.id, &file).unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), preview);
+    let next = app.prepare_regeneration(&job.id).unwrap();
+    assert_eq!(next.frozen.input.question, question);
+    assert_eq!(next.frozen.profile.id, view.selected_profile);
+    let snapshot = app.snapshot();
+    assert_eq!(snapshot.draft, draft);
+    assert_eq!(snapshot.turns[0].answer, answer);
+    assert!(snapshot.turns[1].alternative);
+}
+
 async fn completed_ask(app: &Arc<Assistant>, ask: Ask) -> Turn {
     app.ask(ask).await.unwrap();
     tokio::time::timeout(Duration::from_secs(3), async {
@@ -632,6 +789,8 @@ fn input(question: &str) -> Input {
 fn steps_stay_within_the_cap_and_merge_repeated_searches() {
     let mut turn = Turn {
         id: "t".into(),
+        alternative: false,
+        profile_id: "profile".into(),
         question: "q".into(),
         answer: String::new(),
         citations: vec![],
@@ -863,12 +1022,14 @@ async fn hash_command_executes_one_shot_isolated_without_search_or_followups_and
     // Turn 1: normal chat on main_profile_id (turns off follow-ups temporarily so request queue stays exact)
     app.config.set_follow_ups(false).unwrap();
     let t1 = completed_turn(&app, &main_profile_id, "Explain Rust lifetimes.").await;
+    assert_eq!(t1.profile_id, main_profile_id);
     assert!(t1.command.is_none());
 
     // Turn 2: `#toen epítome` mid-chat with follow-ups re-enabled -> runs on Fast Model,
     // strips tools, skips history, skips follow-ups, and keeps main_profile_id route intact!
     app.config.set_follow_ups(true).unwrap();
     let t2 = completed_turn(&app, &main_profile_id, "#toen epítome").await;
+    assert_eq!(t2.profile_id, fast_profile_id);
     assert_eq!(t2.question, "epítome");
     let cmd = t2.command.expect("command metadata");
     assert_eq!(cmd.slug, "toen");
@@ -879,6 +1040,7 @@ async fn hash_command_executes_one_shot_isolated_without_search_or_followups_and
     // Turn 3: normal follow-up chat continues seamlessly on main_profile_id with Turn 1 history!
     app.config.set_follow_ups(false).unwrap();
     let t3 = completed_turn(&app, &main_profile_id, "Give one more example.").await;
+    assert_eq!(t3.profile_id, main_profile_id);
     assert!(t3.command.is_none());
 
     let requests = mock_http::take_requests();
@@ -922,6 +1084,27 @@ async fn hash_command_executes_one_shot_isolated_without_search_or_followups_and
         .get("toen", crate::locale::Language::English, &app.command_usage)
         .unwrap();
     assert_eq!(updated_toen.use_count, 1);
+
+    // UX-22: the missing-key action must edit the isolated command's connection,
+    // even though the chat still has a usable key for its main profile.
+    let fast = app.config.profile(&fast_profile_id).unwrap();
+    app.config.save_profile(fast, None, false, true).unwrap();
+    app.ask(ask(&main_profile_id, "#toen epítome"))
+        .await
+        .unwrap();
+    let snapshot = eventually(|| {
+        let snapshot = app.snapshot();
+        snapshot.active_id.is_none().then_some(snapshot)
+    })
+    .await;
+    let failed = snapshot.turns.last().unwrap();
+    assert_eq!(failed.state, "failed");
+    assert_eq!(failed.status.as_ref().unwrap().key, "error.key_required");
+    assert_eq!(failed.profile_id, fast_profile_id);
+    assert_eq!(
+        snapshot.profile_id.as_deref(),
+        Some(main_profile_id.as_str())
+    );
 }
 
 #[tokio::test]

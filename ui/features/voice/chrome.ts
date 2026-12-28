@@ -1,5 +1,5 @@
 import { AudioVisualizer } from "../../lib/audio_viz";
-import { displayDictationShortcut, escape, icon, required } from "../../lib/dom";
+import { displayDictationShortcut, escape, icon, primaryShortcut, required } from "../../lib/dom";
 import { messageText, t } from "../../lib/i18n";
 import { announce, setStatus } from "../../shell/status";
 import { appState, VOICE_ERROR_KEYS } from "../../state/store";
@@ -97,6 +97,13 @@ export function createVoiceChrome(ctx: AppContext) {
     );
     const inAnyRecording = inlinePtt || inBarDictation;
     const inCancelZone = Boolean(inlinePtt && dictationSession?.cancelZone);
+    const keys = required("#mode-keys");
+    const hint = inCall ? t("voice.footer_call", { shortcut: primaryShortcut(`${t("key.shift")}+L`) })
+      : inAnyRecording || inTranscribing ? t("voice.footer_dictate")
+      : voice.mode === "read_aloud" ? t("voice.footer_speech")
+      : appState.session.active_id ? t("app.stop_or_hide", { shortcut: primaryShortcut(".") }) : "";
+    if (keys.textContent !== hint) keys.textContent = hint;
+    keys.hidden = !hint;
 
     ctx.dom.composer.hidden = inCall;
     ctx.dom.composer.classList.toggle("dictating", inAnyRecording && !inCancelZone);
@@ -189,7 +196,7 @@ export function createVoiceChrome(ctx: AppContext) {
       muteBtn.setAttribute("aria-pressed", String(voice.muted));
       const muteLabel = t(voice.muted ? "voice.unmute" : "voice.mute");
       muteBtn.title = muteLabel;
-      muteBtn.innerHTML = `${icon(voice.muted ? "mic-off" : "mic")}<span id="voice-mute-label">${escape(muteLabel)}</span>`;
+      muteBtn.innerHTML = `${icon(voice.muted ? "mic-off" : "mic")}<span id="voice-mute-label">${escape(t("voice.mute"))}</span>`;
 
       required("#voice-mode-auto").setAttribute("aria-pressed", String(voice.input_mode === "hands_free"));
       required("#voice-mode-ptt").setAttribute("aria-pressed", String(voice.input_mode === "push_to_talk"));

@@ -1,4 +1,4 @@
-import { displayDictationShortcut } from "../lib/dom";
+import { dictationModeLabel, displayDictationShortcut } from "../lib/dom";
 import { t } from "../lib/i18n";
 import type {
   DictationMode, Profile, PromptCommand, Session, Settings, Shortcut, Skill, UpdateSnapshot, VoiceSnapshot,
@@ -84,6 +84,7 @@ export const appState: AppState = {
     turns: [],
     active_id: null,
     context_trimmed: false,
+    previous_chat: null,
   },
   settings: {
     language: "en",
@@ -104,7 +105,7 @@ export const appState: AppState = {
       expressive_cues: false,
       stt_language: null,
       dictation_mode: "toggle",
-      dictation_shortcut: "primary_shift_v",
+      dictation_shortcut: "disabled",
       dictation_silence_ms: 1800,
       dictation_sounds: true,
       auto_send_dictation: false,
@@ -120,6 +121,9 @@ export const appState: AppState = {
     always_on_top: false,
     hide_on_blur: true,
     appearance: "system",
+    text_size: "standard",
+    hold_answer_start: false,
+    notify_when_hidden: false,
   },
   voice: {
     mode: "idle",
@@ -182,6 +186,9 @@ export function isInlinePttActive(): boolean {
 }
 
 export function dictationHintText(): string {
+  if (appState.settings.audio.dictation_shortcut === "disabled") {
+    return t("voice.button_hint", { mode: dictationModeLabel(appState.settings.audio.dictation_mode) });
+  }
   const combo = displayDictationShortcut(appState.settings.audio.dictation_shortcut);
   switch (appState.settings.audio.dictation_mode) {
     case "push_to_talk":

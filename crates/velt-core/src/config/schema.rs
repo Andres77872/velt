@@ -16,6 +16,15 @@ pub enum Appearance {
     Dark,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TextSize {
+    #[default]
+    Standard,
+    Large,
+    Larger,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Settings {
     pub(super) version: u32,
@@ -41,6 +50,10 @@ pub(super) struct Settings {
     pub(super) updates: UpdateSettings,
     #[serde(default)]
     pub(super) audio: AudioSettings,
+    /// Keep the last shortcut in audio. Velt 0.1.9 rejects new fields and enum
+    /// values there, but accepts optional preferences at the top level.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) dictation_button_only: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) fish_audio_credential: Option<String>,
     /// Opt-in: one extra short request after each answer to suggest follow-up questions.
@@ -54,6 +67,12 @@ pub(super) struct Settings {
     pub(super) hide_on_blur: bool,
     #[serde(default)]
     pub(super) appearance: Appearance,
+    #[serde(default)]
+    pub(super) text_size: TextSize,
+    #[serde(default)]
+    pub(super) hold_answer_start: bool,
+    #[serde(default)]
+    pub(super) notify_when_hidden: bool,
 }
 
 fn default_shortcut() -> String {
@@ -78,11 +97,15 @@ impl Default for Settings {
             disabled_skills: vec![],
             updates: UpdateSettings::default(),
             audio: AudioSettings::default(),
+            dictation_button_only: false,
             fish_audio_credential: None,
             follow_ups: false,
             always_on_top: false,
             hide_on_blur: default_hide_on_blur(),
             appearance: Appearance::default(),
+            text_size: TextSize::default(),
+            hold_answer_start: false,
+            notify_when_hidden: false,
         }
     }
 }
@@ -109,4 +132,7 @@ pub struct SettingsView {
     pub always_on_top: bool,
     pub hide_on_blur: bool,
     pub appearance: Appearance,
+    pub text_size: TextSize,
+    pub hold_answer_start: bool,
+    pub notify_when_hidden: bool,
 }

@@ -29,7 +29,7 @@ Canonical CSS custom properties live in [`ui/styles/tokens.css`](../../ui/styles
 | `--primary` | `#569fff` | `#1069da` | Fill for the single primary action per view (Send, Save, New connection), brand tile, active citation. |
 | `--on-primary` | `#050f20` | `#ffffff` | Label and icon on `--primary` (dark ink in dark theme, never white). |
 | `--focus` | `#8ec1ff` | `#1069da` | Solid `2 px` keyboard focus ring (`2 px` offset; ≥ 3:1 on all grounds). |
-| `--ok` | `#6ee0b8` | `#0b7252` | Readiness (`Ready`, `Key saved`, model-pill dot). Always paired with text or icon. |
+| `--ok` | `#6ee0b8` | `#0b7252` | Readiness (`Ready`, `Key saved`). Always paired with text or icon. |
 | `--warn` | `#f7c97b` | `#9a5a00` | Warning chrome (missing key, muted mic, PTT cancel zone, unsigned-OS manual update banner). |
 | `--bad` | `#fb9890` | `#ba2b28` | Errors, active recording, destructive actions. |
 | `--error-surface` | `#341b1b` | `#ffefed` | Ground of failure cards and `#panel-alert`. |
@@ -60,7 +60,9 @@ All values computed via WCAG 2 relative luminance ("glass" = `--glass` composite
 > [!IMPORTANT]
 > **CSP & Vite bundling invariant:** `tauri.conf.json` enforces `default-src 'self'` with no `font-src`, so external fonts and `data:` font URIs are blocked. Both `.woff2` files stay above Vite's default `4 KB` `assetsInlineLimit` and are emitted as hashed local files. **Never raise `build.assetsInlineLimit` above 23 KB.**
 
-### Type Scale (`:root` sets `font-family: var(--font-sans); font-size: 14px;`)
+### Type scale
+
+Standard, Large and Extra large use 87.5%, 100% and 112.5% of the browser base font size. With the usual 16 px base this gives a root of 14, 16 or 18 px. The table gives approximate sizes in Standard. Text preferences persist independently of page zoom.
 
 | Variable | Size / Line | Weight | Tracking | Use |
 | --- | --- | :---: | :---: | --- |
@@ -71,7 +73,7 @@ All values computed via WCAG 2 relative luminance ("glass" = `--glass` composite
 | `--text-ui` | `13px / 20px` | `500` | `0` | Buttons, chips, list rows |
 | `--text-label` | `12px / 16px` | `500` | `0` | Form labels, step list, source titles |
 | `--text-caption` | `12px / 16px` | `400` | `0` | Hosts, timings, footer |
-| `--text-kbd` | `11px / 16px` | `500` | `0` | Keycaps and shortcut hints (Geist Mono) |
+| `--text-kbd` | `12px / 16px` | `500` | `0` | Keycaps and shortcut hints (Geist Mono) |
 | `--text-code` | `13px / 20px` | `400` | `0` | Code blocks and inline code (Geist Mono) |
 
 **Rules:** Sentence case everywhere; answer headings down-leveled to `h3` (`18px`)–`h6` (`15px --muted`); `font-variant-numeric: tabular-nums` on timers and step timings; single-line chips/pickers truncate with ellipsis and expose full text via `title`.
@@ -83,9 +85,9 @@ All values computed via WCAG 2 relative luminance ("glass" = `--glass` composite
 ### Window Geometry & Breakpoints
 - **Window sizes (`tauri.conf.json`, `ui/shell/window.ts`):** Panel default `704 × 520` (`--window-w` / `--window-h`), minimum `420 × 350` (`--window-min-w` / `--window-min-h`). In **launcher mode** (`data-state="launcher"`), `window.ts` temporarily lowers minimum height, locks resizing, and sizes dynamically to measured `dockHeight()`.
 - **Dynamic dock clearance (`--dock-h`):** `ui/shell/dock.ts::observeDock` measures the floating dock via `ResizeObserver` and writes `--dock-h` (fallback `140px`). `.feed` sets `padding-bottom: calc(var(--dock-h) + 28px)` and matching `scroll-padding-block` so focused elements never hide behind the dock (WCAG 2.2 SC 2.4.11).
-- **Container queries vs. media queries (`ui/styles/responsive.css`):**
-  - Inside `.panel` (`container: panel / inline-size`): `@container panel (max-width: 540px)` hides secondary labels/keycaps/step metadata and narrows `.profile-picker` to `140px`; `(max-width: 440px)` hides `"Temporary session"`.
-  - Outside `.panel` (`<dialog>` elements mounted on `<body>`) and short-viewport reflow (`@media (max-height: 320px)` = 200% zoom on `704×520`): use standard `@media` queries. At `max-height: 320px`, `.bar` shrinks from `48px` to `36px`, `.composer-wrap` returns to normal flow (no float/fade), and `.foot` hides in chat so the feed keeps ≥ 4 readable lines.
+- **Responsive layout** uses both panel width and viewport media queries in `ui/styles/responsive.css`.
+  - At 540 CSS px the header shortens secondary labels. At 440 CSS px the model gains a dedicated row. An enlarged type scale can also trigger compact navigation.
+  - At 320 CSS px of height or less the header shrinks to 36 px, the composer joins normal flow and the chat footer hides. F6 gives the available height to reading. At 200% zoom, a 640 × 520 window provides 320 × 260 CSS px.
 
 ### Scales & Concentric Corners
 - **Spacing (`4 px` grid + `2 px`/`6 px` dense steps):** `--space-2`, `4`, `6`, `8`, `12`, `16`, `20`, `24`, `32`, `40`.
@@ -95,7 +97,7 @@ All values computed via WCAG 2 relative luminance ("glass" = `--glass` composite
 ### Elevation, Shadows & Glass Rules
 - **Surface steps first, shadows only for floating layers:**
   - `--shadow-raised`: composer, voice dock, selected settings tab (`z-index: 2`).
-  - `--shadow`: popovers, citation preview, `#latest`, drop card (`z-index: 6`).
+  - `--shadow`: popovers, citation preview, drop card (`z-index: 6`).
   - `--shadow-dialog`: Settings, confirmation, `AppMessage`, lightbox (`z-index: 8`, over `--scrim`).
   - `--shadow-focus`: composer focus ring glow (`--primary` border + soft halo + transparent `2px` outline for `forced-colors`).
 - **Glass rules:**

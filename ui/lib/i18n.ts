@@ -28,6 +28,11 @@ export function formatCount(value: number): string {
   return value.toLocaleString(current);
 }
 
+/** Localize display labels only. Numeric input values keep their HTML syntax. */
+export function formatDecimal(value: number, digits = 1): string {
+  return value.toLocaleString(current, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
 function isTextKey(key: string): key is TextKey {
   return Object.hasOwn(en, key);
 }

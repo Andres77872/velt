@@ -10,8 +10,7 @@ export interface AppContext {
   dom: AppShellDom;
 
   // Settings panel coordination
-  /** `forSearch` goes to what the connection lacks to search the web. */
-  showSettings(tab?: SettingsTab, profileId?: string, forSearch?: boolean): void;
+  showSettings(tab?: SettingsTab, profileId?: string, target?: "search" | "key" | "model"): void;
   showUpdates(): void;
   showUpdateGuide(): Promise<void>;
   isRecordingShortcut(): boolean;
@@ -39,10 +38,15 @@ export interface AppContext {
   clearDraftTimer(): void;
   submit(): Promise<void>;
   enableVision(): Promise<void>;
-  newChat(confirmed?: boolean): Promise<void>;
+  newChat(): Promise<void>;
+  restoreChat(): Promise<void>;
+  switchProfile(id: string): Promise<void>;
   renderFeed(follow?: boolean, relabel?: boolean): void;
   isFollowing(): boolean;
-  revealLatest(): void;
+  toggleFollow(): void;
+  reflowQuestions(): void;
+  toggleReading(): void;
+  leaveReading(): boolean;
   syncReadAloudButtons(): void;
 
   // Popovers
@@ -57,6 +61,7 @@ export interface AppContext {
   handlePopupKeydown(event: KeyboardEvent): void;
   handleCommandKeydown(event: KeyboardEvent): boolean;
   attachFrom(action: "attach-file" | "paste-image" | "paste-text"): Promise<void>;
+  probeClipboardSoon(used?: boolean): void;
 
   // Window: launcher and panel
   exitLauncher(): Promise<void>;

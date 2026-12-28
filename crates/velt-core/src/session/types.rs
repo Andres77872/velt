@@ -81,6 +81,9 @@ pub struct TurnCommand {
 #[derive(Clone, Serialize)]
 pub struct Turn {
     pub id: String,
+    pub alternative: bool,
+    /// The connection a retry will use. An isolated command can override the chat route.
+    pub profile_id: String,
     pub question: String,
     pub answer: String,
     pub citations: Vec<Citation>,
@@ -177,6 +180,23 @@ pub struct Snapshot {
     pub turns: Vec<Turn>,
     pub active_id: Option<String>,
     pub context_trimmed: bool,
+    pub previous_chat: Option<PreviousChatView>,
+}
+
+/// The archived chat stays in Rust. Only its destination and size are needed for review.
+#[derive(Clone, Serialize)]
+pub struct PreviousChatView {
+    pub profile_id: Option<String>,
+    pub turn_count: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ChatChange {
+    Switch { profile_id: String },
+    New,
+    Restore { keep_current: bool },
+    Forget,
 }
 
 #[derive(Clone, Serialize)]
@@ -232,6 +252,9 @@ pub(super) struct Frozen {
     pub(super) isolated: bool,
     pub(super) skip_follow_ups: bool,
     pub(super) skip_history_commit: bool,
+    /// Exclude the answer being regenerated from this request. Only a successful
+    /// replacement may supersede it in the provider's replay history.
+    pub(super) regenerates: Option<String>,
 }
 
 impl Frozen {
@@ -276,6 +299,13 @@ pub(super) struct State {
     pub(super) active: Option<(String, CancellationToken)>,
     pub(super) last: Option<Frozen>,
     pub(super) context_trimmed: bool,
+    pub(super) previous: Option<PreviousChat>,
+}
+
+pub(super) struct PreviousChat {
+    pub(super) selected: Option<Profile>,
+    /// The previous pointer is always detached before moving a state here.
+    pub(super) state: Box<State>,
 }
 
 impl State {
@@ -292,6 +322,10 @@ impl State {
             turns: self.turns.clone(),
             active_id: self.active.as_ref().map(|(id, _)| id.clone()),
             context_trimmed: self.context_trimmed,
+            previous_chat: self.previous.as_ref().map(|old| PreviousChatView {
+                profile_id: old.selected.as_ref().map(|profile| profile.id.clone()),
+                turn_count: old.state.turns.len(),
+            }),
         }
     }
 

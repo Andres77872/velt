@@ -1,4 +1,4 @@
-import { errorKey, errorText, escape, icon, required } from "../lib/dom";
+import { errorKey, errorText, required } from "../lib/dom";
 import { t } from "../lib/i18n";
 import type { TextKey } from "../lib/i18n";
 import { VOICE_ERROR_KEYS } from "../state/store";
@@ -72,17 +72,11 @@ export async function task(action: () => Promise<void>) {
 export function flashCopied(button: HTMLElement) {
   const existing = copyTimers.get(button);
   if (existing) window.clearTimeout(existing);
-  const label = button.querySelector("span");
-  const originalIcon = icon("copy");
-  const originalText = label?.textContent ?? t("app.copy");
   button.dataset.copied = "true";
-  button.innerHTML = `${icon("check")}<span>${escape(t("app.copied_short"))}</span>`;
   announce(t("app.copied"));
   const timer = window.setTimeout(() => {
     copyTimers.delete(button);
-    if (!button.isConnected) return;
     delete button.dataset.copied;
-    button.innerHTML = `${originalIcon}<span>${escape(originalText)}</span>`;
   }, 1600);
   copyTimers.set(button, timer);
 }

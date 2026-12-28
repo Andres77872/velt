@@ -6,7 +6,7 @@ use crate::{
 use tauri::{AppHandle, State};
 use velt_core::{
     Error, Result,
-    config::{Appearance, Profile, SearchProvider, Secret, SettingsView},
+    config::{Appearance, Profile, SearchProvider, Secret, SettingsView, TextSize},
     locale::Language,
     provider::CatalogModel,
 };
@@ -18,19 +18,20 @@ pub(crate) async fn save_profile(
     key: Option<String>,
     session_only: bool,
     clear_key: bool,
+    session_key_source: Option<String>,
 ) -> Result<SettingsView> {
     let app = app.inner().clone();
     worker(move || {
+        if let Some(source) = session_key_source {
+            if key.is_some() || clear_key || !session_only {
+                return Err(Error::message("error.connection_changed"));
+            }
+            return app.config.add_model_with_session_key(profile, &source);
+        }
         app.config
             .save_profile(profile, key.map(Secret::new), session_only, clear_key)
     })
     .await
-}
-
-#[tauri::command]
-pub(crate) async fn select_profile(app: State<'_, Managed>, id: String) -> Result<()> {
-    let app = app.inner().clone();
-    worker(move || app.config.select_profile(&id)).await
 }
 
 #[tauri::command]
@@ -122,6 +123,24 @@ pub(crate) async fn set_follow_ups(app: State<'_, Managed>, enabled: bool) -> Re
 }
 
 #[tauri::command]
+pub(crate) async fn set_notify_when_hidden(
+    app: State<'_, Managed>,
+    enabled: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.set_notify_when_hidden(enabled)).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_hold_answer_start(
+    app: State<'_, Managed>,
+    enabled: bool,
+) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.set_hold_answer_start(enabled)).await
+}
+
+#[tauri::command]
 pub(crate) async fn set_always_on_top(
     handle: AppHandle,
     app: State<'_, Managed>,
@@ -150,4 +169,10 @@ pub(crate) async fn set_appearance(
 ) -> Result<SettingsView> {
     let app = app.inner().clone();
     worker(move || app.config.set_appearance(appearance)).await
+}
+
+#[tauri::command]
+pub(crate) async fn set_text_size(app: State<'_, Managed>, size: TextSize) -> Result<SettingsView> {
+    let app = app.inner().clone();
+    worker(move || app.config.set_text_size(size)).await
 }

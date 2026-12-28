@@ -1,4 +1,5 @@
 mod follow_ups;
+mod navigation;
 mod plan;
 mod probe;
 mod runner;
@@ -7,7 +8,7 @@ mod tests;
 mod tools;
 mod types;
 
-pub use types::{Ask, Event, Snapshot, Step, Turn, TurnCommand, TurnLifecycle};
+pub use types::{Ask, ChatChange, Event, Snapshot, Step, Turn, TurnCommand, TurnLifecycle};
 
 use crate::{
     Error, Result,
@@ -192,6 +193,14 @@ impl Assistant {
     pub async fn retry(self: &Arc<Self>, without_search: bool) -> Result<Snapshot> {
         let app = self.clone();
         let job = tokio::task::spawn_blocking(move || app.prepare_retry(without_search))
+            .await
+            .map_err(|_| Error::message("error.retry_prepare"))??;
+        Ok(self.launch(job))
+    }
+
+    pub async fn regenerate(self: &Arc<Self>, id: String) -> Result<Snapshot> {
+        let app = self.clone();
+        let job = tokio::task::spawn_blocking(move || app.prepare_regeneration(&id))
             .await
             .map_err(|_| Error::message("error.retry_prepare"))??;
         Ok(self.launch(job))

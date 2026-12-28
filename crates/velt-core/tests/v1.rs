@@ -5,9 +5,10 @@ use serde_json::{Value, json};
 use std::{fs, sync::Arc};
 use velt_core::{
     Error, attachments,
+    audio::DictationShortcut,
     config::{
         Appearance, Auth, Config, DEFAULT_SHORTCUT, Dialect, Profile, Provider, SearchProvider,
-        Secret, Vault,
+        Secret, TextSize, Vault,
     },
     locale::{Language, Message},
     provider::{self, Input, ToolChoice},
@@ -330,6 +331,98 @@ fn openrouter_preset_uses_bearer_chat_completions_and_its_model_catalog() {
 }
 
 #[test]
+fn desktop_defaults_only_apply_before_the_first_save() {
+    // First-run flow, Spanish desktop, then General → Text size and a different OS locale.
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let vault = TestVault::default();
+    let open = |language| {
+        Config::open_with_language(path.clone(), Box::new(vault.clone()), language).unwrap()
+    };
+    let app = open(Language::Spanish);
+    let settings = app.view();
+    assert_eq!(settings.language, Language::Spanish);
+    assert_eq!(settings.text_size, TextSize::Standard);
+    assert_eq!(
+        settings.audio.dictation_shortcut,
+        DictationShortcut::Disabled
+    );
+    app.set_text_size(TextSize::Larger).unwrap();
+    let saved = open(Language::English).view();
+    assert_eq!(saved.text_size, TextSize::Larger);
+    assert_eq!(saved.language, Language::Spanish);
+    assert_eq!(saved.audio.dictation_shortcut, DictationShortcut::Disabled);
+    // An isolated 0.1.9 startup rejected "disabled" inside audio. Its v1
+    // reader understands the original shortcut and ignores top-level additions.
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk["audio"]["dictation_shortcut"], "primary_shift_v");
+    assert!(!saved.notify_when_hidden && !saved.hold_answer_start);
+    app.set_hold_answer_start(true).unwrap();
+    app.set_notify_when_hidden(true).unwrap();
+    let mut audio = saved.audio;
+    audio.dictation_shortcut = DictationShortcut::F8;
+    app.save_audio_settings(audio.clone()).unwrap();
+    audio.dictation_shortcut = DictationShortcut::Disabled;
+    app.save_audio_settings(audio).unwrap();
+    let reopened = open(Language::English);
+    let disk: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(disk["audio"]["dictation_shortcut"], "f8");
+    assert_eq!(
+        reopened.audio_settings().dictation_shortcut,
+        DictationShortcut::Disabled
+    );
+    assert!(reopened.notify_when_hidden() && reopened.view().hold_answer_start);
+    reopened.set_notify_when_hidden(false).unwrap();
+    assert!(!open(Language::Spanish).notify_when_hidden());
+}
+
+#[test]
+fn second_openrouter_model_can_share_a_session_key_only_on_the_same_service() {
+    // Both model identifiers came from the desktop catalog flow in FASE_3.md.
+    // TestVault isolates OS storage. The secret is a sentinel, never a provider credential.
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("settings.json");
+    let vault = TestVault::default();
+    let config = Config::open(path.clone(), Box::new(vault.clone())).unwrap();
+    let mut profile: Profile = serde_json::from_value(json!({
+        "name": "OpenRouter", "provider": "open_router", "dialect": "chat_completions",
+        "model": "google/gemma-4-26b-a4b-it:free"
+    }))
+    .unwrap();
+    let key = "session-only-sentinel";
+    let first = config
+        .save_profile(profile.clone(), Some(Secret::new(key.into())), true, false)
+        .unwrap()
+        .selected_profile;
+    profile.model = "google/gemma-4-31b-it:free".into();
+    let mut different = profile.clone();
+    different.provider = Provider::Anthropic;
+    assert!(
+        config
+            .add_model_with_session_key(different, &first)
+            .is_err()
+    );
+    let view = config.add_model_with_session_key(profile, &first).unwrap();
+    assert_eq!(view.profiles.len(), 2);
+    let second = &view.profiles[1];
+    assert_eq!(second.key_state, "session");
+    assert_eq!(view.selected_profile, first);
+    assert_eq!(
+        config
+            .inference_key(&second.profile)
+            .unwrap()
+            .unwrap()
+            .as_str(),
+        key
+    );
+    assert!(!serde_json::to_string(&view).unwrap().contains(key));
+    assert!(!fs::read_to_string(&path).unwrap().contains(key));
+    assert!(vault.0.lock().unwrap().is_empty());
+    let reopened = Config::open(path, Box::new(vault)).unwrap().view();
+    assert!(reopened.profiles.iter().all(|p| p.key_state == "missing"));
+}
+
+#[test]
 fn old_settings_default_to_english_and_preserve_profiles_when_language_changes() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("settings.json");
@@ -350,6 +443,10 @@ fn old_settings_default_to_english_and_preserve_profiles_when_language_changes()
     .unwrap();
     let config = Config::open(path.clone(), Box::new(vault.clone())).unwrap();
     assert_eq!(config.language(), Language::English);
+    assert_eq!(
+        config.view().audio.dictation_shortcut,
+        DictationShortcut::PrimaryShiftV
+    );
     let before = config.profile(id).unwrap();
     let view = config.set_language(Language::Spanish).unwrap();
     assert_eq!(view.language, Language::Spanish);

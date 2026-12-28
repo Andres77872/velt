@@ -7,7 +7,7 @@ use crate::Result;
 use zeroize::Zeroizing;
 
 pub use profile::{Auth, Capabilities, Dialect, Profile, Provider, SearchProvider, Tools};
-pub use schema::{Appearance, ProfileView, SettingsView};
+pub use schema::{Appearance, ProfileView, SettingsView, TextSize};
 pub use store::Config;
 
 pub type Secret = Zeroizing<String>;

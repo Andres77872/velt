@@ -3,7 +3,6 @@ import { confirmAction, escape, icon, required } from "../../lib/dom";
 import { t } from "../../lib/i18n";
 import { composeSkillMarkdown, parseSkillMarkdown } from "../../lib/skill_frontmatter";
 import { appState } from "../../state/store";
-import { discardEdits } from "../context";
 import type { SettingsContext } from "../context";
 
 type SkillEditorMode = "structured" | "raw";
@@ -72,7 +71,7 @@ export class SkillsTab {
   }
 
   async leaveSkillEditor() {
-    if (this.ctx.hasCurrentEdits() && !await discardEdits()) return;
+    if (!await this.ctx.confirmLeave() || !this.skillFile) return;
     const previousName = this.skillFile?.name ?? "";
     this.skillFile = null;
     this.skillRawFallbackNotice = false;
@@ -109,7 +108,7 @@ export class SkillsTab {
         <p>${escape(skill.description)}</p>
         <div class="row wrap">
           ${skill.enabled ? `<button type="button" class="quiet" data-settings="use-skill" data-id="${escape(skill.name)}">${escape(t("skill.use"))}</button>` : ""}
-          <button type="button" class="quiet" data-settings="edit-skill" data-id="${escape(skill.name)}">${escape(t("skill.edit"))}</button>
+          <button type="button" class="quiet" data-settings="edit-skill" data-id="${escape(skill.name)}" aria-label="${escape(t("skill.edit"))} ${escape(skill.name)}">${escape(t("skill.edit"))}</button>
           <button type="button" class="quiet" data-settings="duplicate-skill" data-id="${escape(skill.name)}">${escape(t("skill.duplicate"))}</button>
           <button type="button" class="quiet" data-settings="toggle-skill" data-id="${escape(skill.name)}">${escape(t(skill.enabled ? "skill.disable" : "skill.enable"))}</button>
           <button type="button" class="quiet" data-settings="export-skill" data-id="${escape(skill.name)}">${escape(t("skill.export"))}</button>
@@ -154,6 +153,7 @@ export class SkillsTab {
             <button type="button" class="quiet" data-settings="skills-back">${escape(t("skill.back"))}</button>
           </div>
         </div>
+        <p class="muted">${escape(t("settings.save_section"))}</p>
         ${fieldsMarkup}
         <p class="muted">${escape(t("skill.instructions"))}</p>
         ${loaded ? `<section class="stack compact skill-references">
@@ -195,7 +195,7 @@ export class SkillsTab {
 
   async onButton(action: string, id: string, button: HTMLButtonElement): Promise<boolean> {
     if (action === "new-skill") {
-      if (this.ctx.hasCurrentEdits() && !await discardEdits()) return true;
+      if (!await this.ctx.confirmLeave()) return true;
       this.openSkillEditor({ markdown: t("skill.starter"), revision: null, name: "" });
       return true;
     }
@@ -317,10 +317,13 @@ export class SkillsTab {
     const markdown = this.currentSkillMarkdown();
     this.ctx.replaceSkills(await ipc.saveSkill(markdown, this.skillFile?.revision ?? null));
     if (!isCurrent()) return;
+    const name = parseSkillMarkdown(markdown)?.name ?? this.skillFile?.name;
     this.skillFile = null;
     this.skillRawFallbackNotice = false;
+    this.skillFilter = "";
     this.ctx.render();
-    required('[data-settings="new-skill"]', this.ctx.content).focus();
+    const edit = name ? this.ctx.content.querySelector<HTMLElement>(`[data-settings="edit-skill"][data-id="${CSS.escape(name)}"]`) : null;
+    (edit ?? required('[data-settings="new-skill"]', this.ctx.content)).focus();
     this.ctx.setStatus(t("skill.saved"));
   }
 }

@@ -1,6 +1,6 @@
 # Components & Interaction Patterns
 
-Component specifications and interaction Do/Don't rules synced to the shipped `ui/` implementation.
+Component specifications and interaction rules for the `ui/` source in this checkout.
 
 ---
 
@@ -11,7 +11,7 @@ Component specifications and interaction Do/Don't rules synced to the shipped `u
 - **Launcher mode (`.panel[data-state="launcher"]`):** Triggered on empty reveal; hides `.bar` and shrinks the window dynamically via `ui/shell/window.ts` to fit the compact composer + `.launcher-keys` footer hints (`↵ ask`, `@ context`, `/ skills`, `Esc hide`). Sending grows the same window to panel size in one native resize while the feed fades in — never handing off to a second window.
 - **Losing focus:** The window hides only when nothing is typed, attached, open or in progress (`hasWorkInView()` in `ui/shell/blur_guard.ts`), and never when it is pinned or *Hide when you switch to another app* is off. Hiding on purpose (`Esc`, Hide, the global shortcut) doesn't ask.
 - **Empty & first-run screens (`template.ts`):**
-  - *Ready:* `"What can I help with?"` (`display`), centered composer, and suggestion chips.
+  - **Ready** shows the question field, up to two task suggestions and a searchable More actions dialog. Command shortcuts replace recognized prefixes only, keeping literal tags and spacing in the draft.
   - *First run (`#setup`):* `--selected` tile + `"Connect a model"` + primary `New connection` button + keychain/provider notes. The composer remains usable so drafts typed before connecting are preserved.
 
 **Do** keep drafts when hiding the launcher. **Don't** block typing behind first-run setup or hide work in progress.
@@ -23,12 +23,13 @@ Component specifications and interaction Do/Don't rules synced to the shipped `u
 - **Files:** `ui/features/{composer,attachments,popovers,shortcuts}.ts`, `ui/styles/composer.css`.
 - **Composer (`#composer`):** `--glass` card (`radius 20`, `--control-subtle` edge; `--primary` edge + `--shadow-focus` + transparent `2 px` forced-colors outline when focused; `--bad` edge while dictating).
   - **Chips row:** Attachments (sibling preview + remove buttons), active Skill chip, and dashed `--control-subtle` **clipboard offer chip** (`button.clipboard-offer`) shown only when non-intrusive metadata probing (`clipboard_probe`) detects an image and hidden after attach until clipboard change count advances.
-  - **Toolbar:** Left: Attach, Skills (`.chip-button > span` is `sr-only` with `aria-label` + `title`), and `#search-toggle` (`aria-pressed`, `--selected` + `--accent` when active; dashed `--warn` `.unavailable` state when enabled without a working route; pressing it then opens the settings it needs). Right: `.profile-picker` capsule (the only item that shrinks in a narrow row), mic button, `#voice-call-button` (with a Fish key, while no answer is running), and the main action: Send (`--primary` capsule), or Stop (`--raised`+`--control`) while an answer is running. No other action uses that slot, and Send stays off for 800 ms after an answer ends, so a late click meant for Stop does nothing.
+  - **Toolbar** groups Attach, Skills and web search on the left. A ready search provider uses a pressed toggle. When setup is needed, the search button opens the relevant field. The right side holds the model and key status, microphone, call control when available, and Send or Stop. A late Stop click cannot send a draft during the first 800 ms after generation.
+  - **Connection status** — Profiles that need a key include “No key” in the native select and show a warning symbol. The presence of a credential does not establish that a request succeeded.
   - **Question limit:** 16,000 characters. `#question-room` counts down the last 1,000. Pasted text that doesn't fit becomes a chip, `#panel-status` says so, and the field is left as it was.
-- **Menus (`.popover`, `#attach-menu`, `#skills-menu`, `#cmd-menu`):** Siblings of `#composer` inside `.composer-slot` (`--glass`, `radius 16`, `padding 5`, `--shadow`, `11 px` rows).
+- **Menus** are siblings of `#composer` inside `.composer-slot`. Their labels follow the text size setting.
   - `#attach-menu` (`role="menu"`): Choose a file (`Ctrl+O`), Paste image (`Ctrl+V`), Attach clipboard text.
   - `#skills-menu` (`role="dialog"`): Filter field + enabled skills with description & reference checkboxes.
-  - `#cmd-menu` (`role="listbox"`, `aria-activedescendant`): `@` opens clipboard image/text, file picker, and skills; `/` opens enabled skills (`/slug`) plus `/new` and `/voice`. Keys route to `#cmd-menu` ahead of Enter-to-send; when filtering leaves zero matches, the menu closes so paths like `/etc/hosts` send normally.
+  - `#cmd-menu` groups `#cmd-list` and pinned help. The listbox mounts while open. `#` offers commands, `@` offers context and `/` offers skills and actions. Alt+Down enters the list. Alt+Up or Shift+Tab returns to the field. A query without matches leaves Enter available to send literal text.
 
 **Do** show all attached context visibly before send and never read clipboard contents until the user acts. **Don't** steal `Enter` when `/` filtering has zero matches, change what a button does under the pointer, or cut pasted text.
 
@@ -38,14 +39,15 @@ Component specifications and interaction Do/Don't rules synced to the shipped `u
 
 - **Files:** `ui/features/feed.ts`, `ui/lib/markdown.ts`, `ui/styles/feed.css`.
 - **Turn anatomy (`.turn`):**
-  1. **Question bubble:** Right-aligned `--raised` bubble (no border, `radius 16 16 6 16`, max `60ch`) + muted sent-context metadata (attachments, skill, or `"Spoken · m:ss"`).
-  2. **Steps (`<details>`):** Open while running with active-step shimmer and `"N steps · T s"`. The active step says what is happening (`Waiting for the model…`) and turns into its past-tense receipt when it ends; after 10 s without a reply the summary reads `The model is taking a while…`. Collapses on completion into `"Worked for T s · …"` while preserving `<details>` DOM node and user toggle (`dataset.touched`). Omitted on failed/stopped turns.
+  1. **Question** uses a right-aligned heading with context metadata. After six rendered lines it folds to three lines, or one in a short window. Recheck on resize. The disclosure control keeps its expanded state.
+  2. **Steps** open during generation by default. When the user opts to keep the beginning visible they start closed to avoid shifting the text on completion. A manual toggle takes precedence. A wait of ten seconds updates the summary.
   3. **Answer:** Block-cached Markdown prose (`72ch` max), inline code on `--raised`, `.code-block` (`--bar`, `radius 12`, header with mono lang + Copy button flashing `"Copied"` in `--accent`, focusable `<pre tabindex="0">`), and scrollable `.table-wrap[tabindex="0"][role="region"]`. Numbered lists keep their first number when a code block splits them, table columns keep their alignment, and task items show `☑`/`☐`.
   4. **Answer bar (completed turns):** `.src-pill` (overlapping `20 px` favicon stack + `"N sources"` + caret, `aria-expanded`) beside Copy and Listen icon buttons (`30 px`). Expanding opens `.src-panel` in place with numbered sources, mono host/path, and excerpts.
-  5. **Citations & `#cite-card`:** Numbered `--selected`/`--accent` capsules added at completion; hover or keyboard focus opens one shared `#cite-card` (`role="tooltip"`, outside links in DOM, plain text only, zero controls inside); `Enter` opens via Rust-validated `open_citation`.
-  6. **Follow-ups (`.followups`):** Opt-in (Settings → General, off by default), latest completed turn only; activating inserts text into `#question` and focuses it without auto-sending.
-  7. **Failure card (`.turn-feedback.failure`):** `--error-surface` + `--bad` title naming what failed and what was kept, plus contextual recovery actions (`Retry`, `Answer without search`, `Edit connection`, etc.).
-- **Scrolling & `#latest`:** On send, the new turn pins `12 px` below the top of `#feed` with reserved `min-height`; auto-follow runs only within `64 px` of the live edge. Scrolling up reveals the floating `#latest` capsule (`> 64 px` show / `< 32 px` hide) with a pulsing `--accent` dot while streaming.
+  5. **Citations** use numbered controls and a shared text preview. Enter opens the selected source through Rust. The hover behavior and native reader experience with live sources still need verification.
+  6. **Follow-ups** are optional. Selecting one adds it to the draft without sending. Edit copies the visible question, asking before appending. Regenerate requires confirmation and only applies to the latest completed text turn. Export previews one question and its Markdown answer before opening the system save dialog.
+  7. **Failure card (`.turn-feedback.failure`):** `--error-surface` + `--bad` title naming what failed and what was kept, plus contextual recovery actions. When the model requires a missing key, Add API key opens that turn’s connection at its password field. Save and return restores focus to Retry without sending. A stopped answer still offers Retry.
+- **Scrolling and reading** use the header. During generation `#latest` can pause or resume following. Scrolling up pauses. After completion the jump appears beyond 64 px and hides within 32 px. F6 opens the latest answer. F6 or Escape returns to the draft with its selection.
+- **Previous chat** offers one return path in memory. A connection change with work present shows the destination, pending context and relevant limitations. Review and sending are separate actions. New chat offers a reversible start and a separate permanent removal option.
 
 **Do** keep completed-turn DOM nodes stable during streaming and preserve drafts on failure. **Don't** auto-scroll a reader who scrolled up or auto-send clicked follow-ups.
 
@@ -61,15 +63,16 @@ Component specifications and interaction Do/Don't rules synced to the shipped `u
 
 ## 5. Dialogs, Settings & Controls
 
-- **Settings (`ui/settings/panel.ts`, `tabs/*.ts`, `ui/styles/{dialogs,settings-tabs}.css`):** `660 × 474`, `radius 20`, `--layer` over `--scrim`, segmented tabs (`--raised` track, `--layer` + `--shadow-raised` active tab) across 5 tabs:
+- **Settings** uses a 660 × 474 dialog with six tabs. A native section selector takes over at 680 CSS px or below and when text size is enlarged.
   - *Connections:* Profile list (`Active` pill, `No key` / `Session key` subline) beside connection form (provider, base URL, API key + session toggle, model ID + 50-item paginated `Load models`, capability checkboxes that picking a model fills in, `Test connection` / `Save` / `Remove`). A problem with the key shows next to its field (`#key-error`, `aria-invalid`); typing the ID is suggested only when the server has no model list.
-  - *Skills:* Filter, Import, New skill, skill list (Enable/Disable, Edit, Duplicate, Export, Use in draft, Delete), and Structured/Raw YAML editor with reference chips.
+  - **Commands** provides direct access to Use and Edit. Secondary actions are in a disclosure. A field error keeps the form intact and receives focus.
+  - **Skills** includes filtering, import, export, library actions and structured or Markdown editing.
   - *Tools:* Per-connection `role="switch"` toggle (`Web search`) and search provider, decoupled from global search-provider key management.
-  - *Voice:* Fish Audio key, 2×2 dictation `.mode-card` radios, shortcut selector + conflict warning, call input mode cards, TTS model/voice catalog/preview/speed, and device pickers + live mic test.
-  - *General:* Language, Appearance (`System`/`Light`/`Dark`), `Suggest follow-up questions`, `Keep always in front` and `Hide when you switch to another app` switches, press-to-record Global shortcut, Updates section (auto-check switch, `<progress>`, sanitized release notes), and Quit Velt.
+  - **Voice** separates the credential form from the task groups for dictation, calls, synthesis and devices. The shortcut tester leaves the microphone off.
+  - **General** applies language, text size, appearance and local switches immediately. Keeping the first line in view and desktop notices for hidden answers are both opt-in. The global shortcut has its own save action.
 - **Switches & mode cards:** `input[type="checkbox"][role="switch"]` (`30 × 18` track, `12 px` thumb) with visible state label; radio `.mode-card`s use `--selected` fill + `--focus` inset ring.
-- **Confirmation (`confirmAction`, `ui/lib/dom.ts`):** `380 px`, `radius 20`, `--layer`, question title, what will be lost, Cancel focused first, verb-named confirm action.
+- **Confirmations** — Native dialogs in `ui/lib/dom.ts` identify the decision and explain its consequences. Standard confirmations open on Cancel. The unsaved changes dialog opens on Keep editing, followed by Save and the separate Discard action. Escape keeps the draft. When both forms in Voice or Tools have changed, Save all checks both before the first write.
 - **App Message modal (`showAppMessage`, `ui/shell/app_message.ts`, `dialogs.css`):** Reusable info/warning modal used for macOS and Windows manual upgrade guides (copyable Terminal/PowerShell command block, numbered steps, sanitized expandable release notes).
-- **Image lightbox (`ui/features/attachments.ts`, `dialogs.css`):** Up to `960 px` wide, `radius 20`, filename + byte size + close header over `--surface`, revoking `blob:` URL and restoring chip focus on `close`.
+- **Image lightbox** previews the prepared copy. A reduced image shows its final dimensions and size. Actual size opens a scrollable, keyboard-accessible view. Closing revokes the blob URL and restores chip focus.
 - **Drop overlay (`.drop-overlay`, `feed.css`):** `8 px` inset, `2 px` dashed `--accent`, `pointer-events: none`, ignored while any `dialog[open]` is active.
 - **Button hierarchy:** `primary` (one per view, `--primary`/`--on-primary`), `secondary` (`--control` edge), `quiet` (`--muted` → `--text`), `icon` (`34 px` title/toolbar, `30 px` answer bar), `mini` (`24 px`), `danger` (`--bad`). Hover `--raised-hover`; disabled `50%` opacity.

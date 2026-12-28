@@ -39,6 +39,36 @@ pub(crate) async fn bootstrap(
 }
 
 #[tauri::command]
+pub(crate) fn announce_answer_ready(app: State<'_, Managed>, window: tauri::WebviewWindow) -> bool {
+    // WebKitGTK can expose a live region without sending an announcement to Orca.
+    // Only announce a fixed, localized status. Never forward the question or answer.
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::{glib::subclass::signal::SignalId, prelude::*};
+        let Ok(panel) = window.gtk_window() else {
+            return false;
+        };
+        let Some(accessible) = panel.accessible() else {
+            return false;
+        };
+        let message = app.config.language().text("app.reply_ready_hint");
+        // Look up the signal at runtime to support systems with older ATK libraries.
+        if SignalId::lookup("notification", accessible.type_()).is_some() {
+            const ATK_LIVE_POLITE: i32 = 1;
+            accessible.emit_by_name::<()>("notification", &[&message, &ATK_LIVE_POLITE]);
+            return true;
+        }
+        if SignalId::lookup("announcement", accessible.type_()).is_some() {
+            accessible.emit_by_name::<()>("announcement", &[&message]);
+            return true;
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (app, window);
+    false
+}
+
+#[tauri::command]
 pub(crate) fn hide_panel(handle: AppHandle, window: tauri::WebviewWindow) -> Result<()> {
     desktop::hide_webview_window(&handle, &window)
         .map_err(|_| Error::message("error.panel_hide"))

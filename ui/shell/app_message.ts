@@ -1,4 +1,4 @@
-import { errorText, escape, icon, prepareModal, required } from "../lib/dom";
+import { copyContent, errorText, escape, icon, prepareModal, required } from "../lib/dom";
 import type { IconName } from "../lib/dom";
 import { t } from "../lib/i18n";
 import { renderSanitizedNotes } from "../lib/markdown";
@@ -114,7 +114,7 @@ function renderBlock(block: AppMessageBlock, index: number): string {
         <div class="code-block app-message-command">
           <div class="code-head">
             <span class="code-lang">${escape(label)}</span>
-            <button type="button" class="quiet code-copy" data-app-copy="${index}" aria-label="${escape(copyLabel)}" title="${escape(copyLabel)}">${icon("copy")}<span>${escape(copyLabel)}</span></button>
+            <button type="button" class="quiet code-copy" data-app-copy="${index}" aria-label="${escape(copyLabel)}" title="${escape(copyLabel)}">${copyContent(copyLabel)}</button>
           </div>
           <pre tabindex="0" aria-label="${escape(label)}"><code>${escape(block.command)}</code></pre>
         </div>

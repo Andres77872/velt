@@ -3,7 +3,6 @@ import { confirmAction, escape, icon, required } from "../../lib/dom";
 import { t } from "../../lib/i18n";
 import { appState } from "../../state/store";
 import type { PromptCommand, SaveCommandInput } from "../../types";
-import { discardEdits } from "../context";
 import type { SettingsContext } from "../context";
 
 interface CommandDraft {
@@ -92,7 +91,7 @@ export class CommandsTab {
   }
 
   async leaveEditor() {
-    if (this.ctx.hasCurrentEdits() && !await discardEdits()) return;
+    if (!await this.ctx.confirmLeave() || !this.editing) return;
     const previousId = this.editing?.id ?? "";
     this.editing = null;
     this.ctx.setStatus();
@@ -118,21 +117,27 @@ export class CommandsTab {
       ? `<span class="badge">${escape(t("cmd.badge_builtin"))}</span>${cmd.modified ? `<span class="badge warn">${escape(t("cmd.badge_modified"))}</span>` : ""}`
       : `<span class="badge ok">${escape(t("cmd.badge_custom"))}</span>`;
 
-    return `<section class="skill-entry command-entry${cmd.enabled ? "" : " is-off"}">
-      <div class="row spread wrap">
-        <div class="row wrap"><strong class="cmd-mono">#${escape(cmd.slug)}</strong>${badges}</div>
-        <span class="muted">${escape(t(cmd.enabled ? "cmd.enabled" : "cmd.disabled"))}</span>
+    const name = `#${escape(cmd.slug)}`;
+    return `<section class="skill-entry command-entry${cmd.enabled ? "" : " is-off"}" aria-label="${name}">
+      <div class="command-info">
+        <strong class="cmd-mono">${name}</strong>
+        ${cmd.enabled ? "" : `<span class="badge warn">${escape(t("cmd.disabled"))}</span>`}
+        <p>${escape(cmd.description)}</p>
       </div>
-      <p>${escape(cmd.description)}</p>
-      <small class="muted command-entry-meta">${escape(metaParts)}</small>
-      <div class="row wrap">
-        ${cmd.enabled ? `<button type="button" class="quiet" data-settings="use-command" data-id="${escape(cmd.id)}">${escape(t("cmd.use"))}</button>` : ""}
-        <button type="button" class="quiet" data-settings="edit-command" data-id="${escape(cmd.id)}">${escape(t("cmd.edit"))}</button>
+      <div class="command-primary row">
+        ${cmd.enabled ? `<button type="button" class="quiet" data-settings="use-command" data-id="${escape(cmd.id)}" aria-label="${escape(t("cmd.use"))} ${name}">${escape(t("cmd.use"))}</button>` : ""}
+        <button type="button" class="quiet" data-settings="edit-command" data-id="${escape(cmd.id)}" aria-label="${escape(t("cmd.edit"))} ${name}">${escape(t("cmd.edit"))}</button>
+      </div>
+      <details class="command-more">
+        <summary>${escape(t("cmd.more_actions"))}<span class="sr-only"> ${name}</span></summary>
+        <div class="row wrap">${badges}<small class="muted">${escape(metaParts)}</small></div>
+        <div class="row wrap">
         <button type="button" class="quiet" data-settings="duplicate-command" data-id="${escape(cmd.id)}">${escape(t("cmd.duplicate"))}</button>
         <button type="button" class="quiet" data-settings="toggle-command" data-id="${escape(cmd.id)}">${escape(t(cmd.enabled ? "cmd.disable" : "cmd.enable"))}</button>
         ${cmd.origin === "builtin" && cmd.modified ? `<button type="button" class="quiet" data-settings="reset-command" data-id="${escape(cmd.id)}">${icon("rotate-ccw")}${escape(t("cmd.reset"))}</button>` : ""}
         ${cmd.origin === "custom" ? `<button type="button" class="quiet danger" data-settings="delete-command" data-id="${escape(cmd.id)}">${icon("trash-2")}${escape(t("cmd.delete"))}</button>` : ""}
-      </div>
+        </div>
+      </details>
     </section>`;
   }
 
@@ -198,15 +203,16 @@ export class CommandsTab {
             <button type="button" class="quiet" data-settings="commands-back">${escape(t("cmd.back"))}</button>
           </div>
         </div>
-        <div class="field-pair">
-          <label>${escape(t("cmd.slug_label"))}
-            <span class="slug-input-wrap"><span class="slug-prefix" aria-hidden="true">#</span><input name="cmd_slug" required maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9_-]*" value="${escape(draft.slug)}" spellcheck="false" autocomplete="off"></span>
-            <span class="muted">${escape(t("cmd.slug_hint"))}</span>
-          </label>
-          <label>${escape(t("cmd.aliases_label"))}
+        <p class="muted">${escape(t("settings.save_section"))}</p>
+        <div class="field-pair command-name">
+          <div><label>${escape(t("cmd.slug_label"))}
+            <span class="slug-input-wrap"><span class="slug-prefix" aria-hidden="true">#</span><input name="cmd_slug" required maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9_\\-]*" value="${escape(draft.slug)}" aria-describedby="cmd-slug-help" spellcheck="false" autocomplete="off"></span>
+          </label></div>
+          <div><label>${escape(t("cmd.aliases_label"))}
             <input name="cmd_aliases" value="${escape(draft.aliases.join(", "))}" placeholder="${escape(t("cmd.aliases_placeholder"))}" spellcheck="false" autocomplete="off">
-          </label>
+          </label></div>
         </div>
+        <p class="muted" id="cmd-slug-help">${escape(t("cmd.slug_hint"))}</p>
         <label>
           <span class="row spread"><span>${escape(t("cmd.description_label"))}</span><span id="cmd-desc-count" class="muted">${draft.description.length} / 240</span></span>
           <input name="cmd_description" required maxlength="240" value="${escape(draft.description)}" placeholder="${escape(t("cmd.description_placeholder"))}">
@@ -278,7 +284,7 @@ export class CommandsTab {
 
   async onButton(action: string, id: string, button: HTMLButtonElement): Promise<boolean> {
     if (action === "new-command") {
-      if (this.ctx.hasCurrentEdits() && !await discardEdits()) return true;
+      if (!await this.ctx.confirmLeave()) return true;
       this.openEditor(emptyDraft());
       return true;
     }
@@ -312,7 +318,10 @@ export class CommandsTab {
         this.ctx.replaceCommands(await ipc.toggleCommand(id, !target.enabled));
         if (!isCurrent()) return;
         this.renderLibraryItems();
-        this.ctx.content.querySelector<HTMLElement>(`[data-settings="toggle-command"][data-id="${CSS.escape(id)}"]`)?.focus();
+        const toggle = this.ctx.content.querySelector<HTMLElement>(`[data-settings="toggle-command"][data-id="${CSS.escape(id)}"]`);
+        const details = toggle?.closest("details");
+        if (details) details.open = true;
+        toggle?.focus();
       });
       return true;
     }
@@ -407,9 +416,12 @@ export class CommandsTab {
     const updated = await ipc.saveCommand(input);
     if (!isCurrent()) return;
     this.ctx.replaceCommands(updated);
+    const saved = updated.find((cmd) => cmd.slug === input.slug.trim().toLowerCase());
     this.editing = null;
+    this.filter = "";
     this.ctx.render();
-    required('[data-settings="new-command"]', this.ctx.content).focus();
+    const edit = saved && this.ctx.content.querySelector<HTMLElement>(`[data-settings="edit-command"][data-id="${CSS.escape(saved.id)}"]`);
+    (edit ?? required('[data-settings="new-command"]', this.ctx.content)).focus();
     this.ctx.setStatus(t("cmd.saved"));
   }
 }

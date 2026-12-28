@@ -2,7 +2,7 @@ import {
   ArrowDown, ArrowUp, ArrowUpRight, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, CircleDot,
   Clipboard, ClipboardPaste, Copy, CornerDownRight, Download, ExternalLink, FileText, Globe, Hand, Image, Info,
   Keyboard, KeyRound, Languages, Lightbulb, LoaderCircle, Maximize2, Mic, MicOff, Minimize2, Monitor, Moon,
-  Paperclip, Pause, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Square, Sun, Terminal, Timer,
+  Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Square, Sun, Terminal, Timer,
   Trash2, TriangleAlert, Volume2, VolumeX, X,
   createElement,
 } from "lucide";
@@ -18,7 +18,7 @@ const glyphs = {
   "file-text": FileText, globe: Globe, hand: Hand, image: Image, info: Info, keyboard: Keyboard, "key-round": KeyRound,
   languages: Languages, lightbulb: Lightbulb, "loader-circle": LoaderCircle, "maximize-2": Maximize2, mic: Mic,
   "mic-off": MicOff, "minimize-2": Minimize2, monitor: Monitor,
-  moon: Moon, paperclip: Paperclip, pause: Pause, pin: Pin, play: Play, plug: Plug, plus: Plus, "refresh-cw": RefreshCw,
+  moon: Moon, paperclip: Paperclip, pause: Pause, pencil: Pencil, pin: Pin, play: Play, plug: Plug, plus: Plus, "refresh-cw": RefreshCw,
   "rotate-ccw": RotateCcw, "settings-2": Settings2, sparkles: Sparkles, square: Square, sun: Sun,
   terminal: Terminal, timer: Timer, "trash-2": Trash2, "triangle-alert": TriangleAlert,
   "volume-2": Volume2, "volume-x": VolumeX, x: X,
@@ -35,6 +35,12 @@ export type IconName = keyof typeof glyphs;
 
 export function icon(name: IconName): string {
   return iconMarkup[name];
+}
+
+/** Both states share one grid cell. The button owns its permanent accessible name. */
+export function copyContent(label?: string): string {
+  return `<span class="copy-idle" aria-hidden="true">${icon("copy")}${escape(label)}</span>
+    <span class="copy-done" aria-hidden="true">${icon("check")}${label ? escape(t("app.copied_short")) : ""}</span>`;
 }
 
 export function safeIcon(name: string, fallback: IconName = "terminal"): IconName {
@@ -60,6 +66,8 @@ export function primaryShortcut(key: string): string {
 export function displayDictationShortcut(shortcut: DictationShortcut): string {
   const mac = isMac();
   switch (shortcut) {
+    case "disabled":
+      return t("voice.shortcut_off");
     case "primary_shift_space":
       return `${mac ? "Cmd" : "Ctrl"}+${t("key.shift")}+${t("key.space")}`;
     case "primary_shift_v":
@@ -174,6 +182,8 @@ export function matchesGlobalShortcut(event: KeyboardEvent, global: Shortcut): b
 function dictationChord(shortcut: DictationShortcut): string | null {
   const primary = isMac() ? "Cmd" : "Ctrl";
   switch (shortcut) {
+    case "disabled":
+      return null;
     case "primary_shift_space":
       return shortcutChord(`${primary}+Shift+Space`);
     case "primary_shift_v":
@@ -288,29 +298,49 @@ export async function confirmAction(
   action: string,
   danger = false,
 ): Promise<boolean> {
+  return (await chooseAction(title, detail, action, { danger })) === "confirm";
+}
+
+export async function chooseAction(
+  title: string,
+  detail: string,
+  action: string,
+  options: { danger?: boolean; cancel?: string; discard?: string },
+): Promise<"cancel" | "confirm" | "discard"> {
   const trigger = document.activeElement;
   await prepareModal();
   const uid = ++confirmationId;
   const dialog = document.createElement("dialog");
   dialog.className = "confirmation";
+  // Keep native dialog semantics. Orca moves focus back to the container for an alertdialog.
+  if (options.discard) dialog.classList.add("unsaved");
   dialog.setAttribute("aria-labelledby", `confirmation-title-${uid}`);
   dialog.setAttribute("aria-describedby", `confirmation-detail-${uid}`);
   dialog.innerHTML = `
     <form method="dialog" class="stack">
-      <h2 id="confirmation-title-${uid}">${escape(title)}</h2>
-      <p id="confirmation-detail-${uid}">${escape(detail)}</p>
+      <div class="dialog-review">
+        <h2 id="confirmation-title-${uid}">${escape(title)}</h2>
+        <p id="confirmation-detail-${uid}">${escape(detail)}</p>
+      </div>
       <div class="form-actions">
-        <button value="cancel" class="quiet" autofocus>${t("app.cancel")}</button>
-        <button value="confirm" class="${danger ? "primary danger-solid" : "primary"}">${escape(action)}</button>
+        <button value="cancel" class="quiet" autofocus>${escape(options.cancel ?? t("app.cancel"))}</button>
+        <button value="confirm" class="${options.danger ? "primary danger-solid" : "primary"}">${escape(action)}</button>
+        ${options.discard ? `<button value="discard" class="quiet danger">${escape(options.discard)}</button>` : ""}
       </div>
     </form>`;
   document.body.append(dialog);
   return new Promise((resolve) => {
+    const review = required(".dialog-review", dialog);
+    const resize = new ResizeObserver(() => {
+      review.tabIndex = review.scrollHeight > review.clientHeight ? 0 : -1;
+    });
+    resize.observe(review);
     dialog.addEventListener("close", () => {
-      const accepted = dialog.returnValue === "confirm";
+      resize.disconnect();
+      const choice = dialog.returnValue;
       dialog.remove();
       if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus();
-      resolve(accepted);
+      resolve(choice === "confirm" || choice === "discard" ? choice : "cancel");
     }, { once: true });
     dialog.showModal();
   });

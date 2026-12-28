@@ -34,9 +34,9 @@
 .voice-orb { display: grid; place-items: center; flex: 0 0 auto; width: 64px; height: 36px; border-radius: var(--radius-pill); background: var(--selected); color: var(--accent); }
 .voice-dock[data-phase="muted"] .voice-orb { color: var(--warn); }
 .voice-dock-meta { display: grid; gap: 1px; min-width: 0; }
-.voice-dock-meta strong { font-size: 14px; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.voice-dock-meta strong { font-size: 1rem; font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .voice-dock-meta small { font: var(--text-caption); }
-.voice-dock-time { margin-left: auto; color: var(--muted); font: 500 12px/1 var(--font-mono); font-variant-numeric: tabular-nums; }
+.voice-dock-time { margin-left: auto; color: var(--muted); font: 500 var(--size-caption)/1 var(--font-mono); font-variant-numeric: tabular-nums; }
 .voice-dock-controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-6); }
 .voice-dock-controls .secondary { min-height: 32px; }
 .voice-dock-controls .secondary[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); background: transparent; }
@@ -53,7 +53,7 @@ button.voice-end-btn { margin-inline-start: auto; min-height: 32px; padding: 5px
 .dictation-left { display: inline-flex; align-items: center; gap: 7px; flex-shrink: 0; }
 .dictation-spinner { display: inline-grid; place-items: center; color: var(--accent); }
 .dictation-spinner svg { width: 15px; height: 15px; animation: spin .9s linear infinite; }
-.dictation-timer { font: 600 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--text); min-width: 36px; }
+.dictation-timer { font: 600 var(--size-ui)/1 var(--font-sans); font-variant-numeric: tabular-nums; color: var(--text); min-width: 36px; }
 .dictation-canvas { flex: 0 1 96px; width: auto; min-width: 40px; max-width: 160px; height: 24px; color: var(--bad); }
 .dictation-hint { flex: 1 1 auto; font: var(--text-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .dictation-hint.cancel-text { color: var(--warn); font-weight: 600; }

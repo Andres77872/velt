@@ -1,11 +1,12 @@
-import { escape, icon, required, safeIcon } from "../lib/dom";
-import { messageText, t } from "../lib/i18n";
+import { copyContent, escape, icon, required, safeIcon } from "../lib/dom";
+import { formatDecimal, messageText, t } from "../lib/i18n";
 import { syncAnswerBlocks } from "../lib/markdown";
 import { announce } from "../shell/status";
 import {
   appState, COMMAND_ERROR_KEYS, CONNECTION_ERROR_KEYS, currentProfile, ROUTE_ERROR_KEYS, SKILL_ERROR_KEYS,
   TOOLS_ERROR_KEYS,
 } from "../state/store";
+import { needsKey } from "../types";
 import type { Citation, Event, Step, Turn } from "../types";
 import type { AppContext } from "./context";
 
@@ -54,29 +55,46 @@ function isLongWait(step: Step | undefined): boolean {
     && Date.now() - step.started_ms >= LONG_WAIT_MS);
 }
 
-function recoveryButtonMarkup(turn: Turn): string {
+function recoveryActions(turn: Turn, missingKey: boolean): string {
   const key = turn.status?.key;
   if (!key) return "";
+  const retry = `<button type="button" class="secondary" data-action="retry">${icon("rotate-ccw")}${escape(t("app.retry"))}</button>`;
+  const withoutSearch = turn.search_service
+    ? `<button type="button" class="quiet" data-action="retry-no-search">${escape(t("app.answer_without_search"))}</button>` : "";
+  const edit = (style: "secondary" | "quiet") =>
+    `<button type="button" class="${style}" data-action="recover-connection" data-id="${escape(turn.profile_id)}">${escape(t("app.edit_connection"))}</button>`;
+  if (key === "error.key_required") {
+    return missingKey
+      ? `<button type="button" class="primary" data-action="add-key" data-id="${escape(turn.profile_id)}">${icon("key-round")}${escape(t("app.add_key"))}</button>`
+      : retry;
+  }
+  if (key === "error.http_auth") {
+    return edit("secondary") + `<button type="button" class="quiet" data-action="retry">${escape(t("app.retry"))}</button>`;
+  }
+  if (key === "error.search_key") {
+    return `<button type="button" class="secondary" data-action="recover-search" data-id="${escape(turn.profile_id)}">${escape(t("app.open_tools"))}</button>${withoutSearch}${retry}`;
+  }
+  const defaults = retry + withoutSearch;
   if (CONNECTION_ERROR_KEYS.has(key)) {
-    return `<button type="button" class="quiet" data-action="recover-connection">${escape(t("app.edit_connection"))}</button>`;
+    return defaults + edit("quiet");
   }
   if (TOOLS_ERROR_KEYS.has(key)) {
-    return `<button type="button" class="quiet" data-action="recover-tools">${escape(t("app.open_tools"))}</button>`;
+    return defaults + `<button type="button" class="quiet" data-action="recover-tools">${escape(t("app.open_tools"))}</button>`;
   }
   if (SKILL_ERROR_KEYS.has(key)) {
-    return `<button type="button" class="quiet" data-action="recover-skills">${escape(t("app.open_skills"))}</button>`;
+    return defaults + `<button type="button" class="quiet" data-action="recover-skills">${escape(t("app.open_skills"))}</button>`;
   }
   if (COMMAND_ERROR_KEYS.has(key)) {
-    return `<button type="button" class="quiet" data-action="recover-commands">${escape(t("app.open_commands"))}</button>`;
+    return defaults + `<button type="button" class="quiet" data-action="recover-commands">${escape(t("app.open_commands"))}</button>`;
   }
   if (ROUTE_ERROR_KEYS.has(key)) {
-    return `<button type="button" class="quiet" data-action="new">${escape(t("app.new_chat"))}</button>`;
+    return defaults + `<button type="button" class="quiet" data-action="new">${escape(t("app.new_chat"))}</button>`;
   }
-  return "";
+  return defaults;
 }
 
 function formatSeconds(ms: number) {
-  return (Math.max(0, ms) / 1000).toFixed(1);
+  return formatDecimal(Math.max(0, ms) / 1000);
 }
 
 function formatDuration(ms: number) {
@@ -100,6 +118,7 @@ function favMarkup(url: string) {
 
 function sentContextMarkup(turn: Turn) {
   const items: string[] = [];
+  if (turn.alternative) items.push(`<span>${icon("refresh-cw")}${escape(t("chat.alternative"))}</span>`);
   if (turn.voice_mode) {
     const label = turn.spoken_ms ? t("voice.spoken", { duration: formatDuration(turn.spoken_ms) }) : t("voice.spoken_plain");
     items.push(`<span>${icon("mic")}${escape(label)}</span>`);
@@ -125,12 +144,13 @@ function createTurnShell(turn: Turn): HTMLElement {
   article.setAttribute("aria-labelledby", `question-${turn.id}`);
   article.innerHTML = `
     <div class="user-message">
-      <div class="question-text" id="question-${escape(turn.id)}">${escape(turn.question)}</div>
+      <h2 class="question-text" id="question-${escape(turn.id)}"><span>${escape(turn.question)}</span></h2>
+      <button type="button" class="quiet question-toggle" data-feed="question" aria-expanded="false" aria-controls="question-${escape(turn.id)}" hidden></button>
       ${sentContextMarkup(turn)}
     </div>
     <div class="reply" role="group" aria-label="${escape(t("app.answer"))}">
       <div class="steps-slot"></div>
-      <div class="answer"></div>
+      <div class="answer" role="region" aria-label="${escape(t("app.answer"))}" tabindex="-1"></div>
       <div class="turn-feedback-slot"></div>
       <div class="speaking-slot"></div>
       <div class="answer-bar"><div class="sources-slot"></div><div class="reply-actions"></div></div>
@@ -178,15 +198,66 @@ export function createFeed(ctx: AppContext) {
   /** Start of the wait already announced as long, so the tick says it once. */
   let announcedWait = 0;
   let pinned: HTMLElement | null = null;
+  let pausedTurn: string | undefined;
   let cardTimer = 0;
   let cardFor: HTMLAnchorElement | null = null;
+  let reading: { answer: HTMLElement; start: number; end: number; scrollTop: number } | undefined;
+
+  function clearReading() {
+    reading = undefined;
+    ctx.dom.panelRoot.classList.remove("reading");
+  }
+
+  function syncReading() {
+    const last = appState.session.turns.at(-1);
+    const available = last?.state === "complete" && Boolean(last.answer.trim());
+    const ready = required("#answer-ready");
+    const message = available ? t("app.reply_ready") : "";
+    if (ready.textContent !== message) ready.textContent = message;
+    const button = required<HTMLButtonElement>("#read-answer");
+    button.hidden = !available;
+    if (reading && (!available || reading.answer.closest(".turn")?.id !== `turn-${last?.id}`)) clearReading();
+    const action = t(reading ? "app.return_draft" : "app.read_answer");
+    button.title = `${action} · F6`;
+    button.setAttribute("aria-label", action);
+    required("span", button).textContent = action;
+  }
+
+  function leaveReading(): boolean {
+    if (!reading) return false;
+    const { start, end, scrollTop } = reading;
+    clearReading();
+    syncReading();
+    const field = ctx.dom.question;
+    ctx.sizeQuestion();
+    field.focus({ preventScroll: true });
+    field.setSelectionRange(start, end);
+    field.scrollTop = scrollTop;
+    return true;
+  }
+
+  function toggleReading() {
+    if (leaveReading()) return;
+    const last = appState.session.turns.at(-1);
+    if (last?.state !== "complete" || !last.answer.trim() || appState.voice.mode === "call" || appState.dictationSession) return;
+    const answer = document.getElementById(`turn-${last.id}`)?.querySelector<HTMLElement>(".answer");
+    if (!answer) return;
+    ctx.showPopup(null);
+    const field = ctx.dom.question;
+    reading = { answer, start: field.selectionStart, end: field.selectionEnd, scrollTop: field.scrollTop };
+    ctx.dom.panelRoot.classList.add("reading");
+    syncReading();
+    answer.focus({ preventScroll: true });
+    answer.scrollIntoView({ block: "start" });
+  }
 
   function scrollDistance() {
     return ctx.dom.feed.scrollHeight - ctx.dom.feed.scrollTop - ctx.dom.feed.clientHeight;
   }
 
   function isFollowing() {
-    return scrollDistance() < FOLLOW_DISTANCE;
+    return !reading && (!pausedTurn || pausedTurn !== appState.session.turns.at(-1)?.id)
+      && scrollDistance() < FOLLOW_DISTANCE;
   }
 
   function updateLatestButton() {
@@ -195,15 +266,51 @@ export function createFeed(ctx: AppContext) {
       latest.hidden = true;
       return;
     }
+    const running = Boolean(appState.session.active_id);
     const distance = scrollDistance();
-    if (distance > FOLLOW_DISTANCE) latest.hidden = false;
+    if (running || distance > FOLLOW_DISTANCE) latest.hidden = false;
     else if (distance < 32) latest.hidden = true;
-    required(".latest-dot", latest).hidden = appState.session.turns.at(-1)?.state !== "running";
+    const pause = running && isFollowing();
+    const label = t(!running ? "app.latest" : pause ? "chat.pause_follow" : "chat.follow_latest");
+    if (latest.title !== label || latest.dataset.pause !== String(pause)) {
+      latest.dataset.pause = String(pause);
+      latest.title = label;
+      latest.setAttribute("aria-label", label);
+      required(".latest-label", latest).textContent = label;
+      required("svg", latest).outerHTML = icon(pause ? "pause" : "arrow-down");
+    }
+    required(".latest-dot", latest).hidden = !running || pause;
   }
 
   function revealLatest() {
     ctx.dom.feed.scrollTop = ctx.dom.feed.scrollHeight;
-    required("#latest").hidden = true;
+    updateLatestButton();
+  }
+
+  function toggleFollow() {
+    if (appState.session.active_id && isFollowing()) {
+      pausedTurn = appState.session.active_id;
+      updateLatestButton();
+      return;
+    }
+    pausedTurn = undefined;
+    ctx.dom.feed.focus({ preventScroll: true });
+    revealLatest();
+  }
+
+  function syncQuestion(row: HTMLElement) {
+    const question = required(".question-text", row);
+    const button = required<HTMLButtonElement>(".question-toggle", row);
+    const style = getComputedStyle(question);
+    const threshold = 6 * parseFloat(style.lineHeight);
+    button.hidden = required("span", question).scrollHeight <= Math.ceil(threshold);
+    const expanded = button.getAttribute("aria-expanded") === "true";
+    question.classList.toggle("collapsed", !button.hidden && !expanded);
+    button.textContent = t(expanded ? "chat.collapse_question" : "chat.show_question");
+  }
+
+  function reflowQuestions() {
+    ctx.dom.feed.querySelectorAll<HTMLElement>(".turn").forEach(syncQuestion);
   }
 
   /** Reserve the room below a new question so its answer grows into empty space and the feed holds still. */
@@ -221,11 +328,22 @@ export function createFeed(ctx: AppContext) {
     reserveRoom();
   }
 
+  // Zoom can rewrap a draft after the window resize event. The dock observer then has
+  // the final height, even when the same control is still focused and won't fire focusin.
+  function keepFeedFocusVisible() {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused !== ctx.dom.feed && ctx.dom.feed.contains(focused)) {
+      focused.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    updateLatestButton();
+  }
+
   /** The dock's height changed (banners, chips): keep the pinned question's room and the live edge. */
   function onDockResize() {
     const follow = isFollowing();
     reserveRoom();
     if (follow && appState.session.turns.length) revealLatest();
+    keepFeedFocusVisible();
   }
 
   function syncReadAloudButtons() {
@@ -299,7 +417,11 @@ export function createFeed(ctx: AppContext) {
       list.innerHTML = listMarkup;
       list.dataset.markup = listMarkup;
     }
-    if (details.dataset.touched !== "true") details.open = turn.state === "running";
+    // When reading from the start, auto-expanding and folding these steps would
+    // move the first lines. The summary still reports the live step.
+    if (details.dataset.touched !== "true") {
+      details.open = turn.state === "running" && !appState.settings.hold_answer_start;
+    }
   }
 
   function patchSources(article: HTMLElement, turn: Turn, relabel: boolean) {
@@ -333,7 +455,7 @@ export function createFeed(ctx: AppContext) {
   function patchFollowUps(article: HTMLElement, turn: Turn, last: boolean, relabel: boolean) {
     const slot = required(".followups-slot", article);
     const items = last && turn.state === "complete" && appState.voice.mode !== "call" ? (turn.follow_ups ?? []) : [];
-    const markup = items.length ? `<div class="followups"><p class="followups-h">${escape(t("app.related"))}</p>${items.map((item) =>
+    const markup = items.length ? `<div class="followups" role="group" aria-label="${escape(t("app.related"))}"><p class="followups-h">${escape(t("app.related"))}</p>${items.map((item) =>
       `<button type="button" class="followup" data-feed="followup">${icon("corner-down-right")}<span>${escape(item)}</span></button>`).join("")}</div>` : "";
     if (relabel || slot.dataset.markup !== markup) {
       slot.innerHTML = markup;
@@ -343,9 +465,16 @@ export function createFeed(ctx: AppContext) {
 
   function patchTurn(article: HTMLElement, turn: Turn, last: boolean, relabel: boolean) {
     const prevState = article.dataset.state;
+    // Keep the same accessible object across F6. Changing its role at focus time can
+    // detach it from WebKitGTK's accessibility tree before Orca reads the event.
+    const answer = required(".answer", article);
+    const name = t(last && turn.state === "complete" ? "app.answer_region" : "app.answer");
+    if (answer.getAttribute("aria-label") !== name) answer.setAttribute("aria-label", name);
     if (!relabel && prevState === "complete" && turn.state === "complete" && article.dataset.followUps === String(turn.follow_ups?.length ?? 0)) {
       const recovery = article.querySelector<HTMLElement>(".recovery-actions");
       if (recovery) recovery.hidden = !last;
+      const regenerate = article.querySelector<HTMLElement>('[data-action="regenerate"]');
+      if (regenerate) regenerate.hidden = !last;
       patchFollowUps(article, turn, last, false);
       return;
     }
@@ -359,23 +488,24 @@ export function createFeed(ctx: AppContext) {
     }
 
     patchSteps(article, turn, relabel);
-    const answer = required(".answer", article);
     syncAnswerBlocks(answer, turn, turn.state === "running", relabel);
 
     const feedbackSlot = required(".turn-feedback-slot", article);
-    const failed = turn.state === "failed";
-    const recoverable = failed || turn.state === "stopped";
+    const keyProfile = last && turn.status?.key === "error.key_required"
+      ? appState.settings.profiles.find((entry) => entry.id === turn.profile_id) : undefined;
+    const missingKey = Boolean(keyProfile && needsKey(keyProfile));
+    const failed = turn.state === "failed" && (!keyProfile || missingKey);
+    const statusText = keyProfile
+      ? t(missingKey ? "app.missing_key" : "app.retry_after_key", { name: keyProfile.name })
+      : turn.status && messageText(turn.status);
+    const recoverable = last && (turn.state === "failed" || turn.state === "stopped");
     const hasLiveSteps = turn.state === "running" && Boolean(turn.steps?.length);
     const feedbackMarkup = turn.status && !hasLiveSteps ? `<div class="turn-feedback${failed ? " failure" : ""}">
       <div class="turn-status"${turn.state === "running" && turn.status.key === "turn.waiting" && turn.answer ? " hidden" : ""}>
         ${failed ? icon("circle-alert") : turn.state === "running" ? '<span class="pulse" aria-hidden="true"></span>' : ""}
-        <span>${escape(messageText(turn.status))}</span>
+        <span>${escape(statusText)}</span>
       </div>
-      ${recoverable ? `<div class="recovery-actions"${last ? "" : " hidden"}>
-        <button type="button" class="secondary" data-action="retry">${icon("rotate-ccw")}${escape(t("app.retry"))}</button>
-        ${turn.search_service ? `<button type="button" class="quiet" data-action="retry-no-search">${escape(t("app.answer_without_search"))}</button>` : ""}
-        ${recoveryButtonMarkup(turn)}
-      </div>` : ""}
+      ${recoverable ? `<div class="recovery-actions">${recoveryActions(turn, missingKey)}</div>` : ""}
     </div>` : "";
     if (feedbackSlot.dataset.markup !== feedbackMarkup) {
       feedbackSlot.innerHTML = feedbackMarkup;
@@ -388,9 +518,12 @@ export function createFeed(ctx: AppContext) {
     const showCopy = Boolean(turn.answer && turn.state !== "running");
     const existingCopy = actionsSlot.querySelector<HTMLButtonElement>('[data-action="copy"]');
     if (showCopy && (!existingCopy || relabel)) {
-      actionsSlot.innerHTML = `<button type="button" class="quiet" data-action="copy" data-id="${escape(turn.id)}" title="${escape(t("app.copy"))}">${icon("copy")}<span>${escape(t("app.copy"))}</span></button>
-        <button type="button" class="quiet" data-action="listen" data-id="${escape(turn.id)}" aria-pressed="false" title="${escape(t("voice.listen"))}">${icon("volume-2")}<span>${escape(t("voice.listen"))}</span></button>
-        <button type="button" class="quiet listen-pause" data-action="listen-pause" data-id="${escape(turn.id)}" aria-label="${escape(t("voice.pause"))}" hidden>${icon("pause")}</button>`;
+      actionsSlot.innerHTML = `<button type="button" class="quiet" data-action="copy" data-id="${escape(turn.id)}" aria-label="${escape(t("app.copy"))}" title="${escape(t("app.copy"))}">${copyContent()}</button>
+        <button type="button" class="quiet" data-action="listen" data-id="${escape(turn.id)}" aria-label="${escape(t("voice.listen"))}" aria-pressed="false" title="${escape(t("voice.listen"))}">${icon("volume-2")}<span>${escape(t("voice.listen"))}</span></button>
+        <button type="button" class="quiet listen-pause" data-action="listen-pause" data-id="${escape(turn.id)}" aria-label="${escape(t("voice.pause"))}" hidden>${icon("pause")}</button>
+        <button type="button" class="quiet turn-action" data-action="edit-question" data-id="${escape(turn.id)}" aria-label="${escape(t("chat.edit"))}" title="${escape(t("chat.edit"))}">${icon("pencil")}<span>${escape(t("chat.edit_short"))}</span></button>
+        ${last && turn.state === "complete" && !turn.voice_mode ? `<button type="button" class="quiet turn-action" data-action="regenerate" data-id="${escape(turn.id)}" aria-label="${escape(t("chat.regenerate"))}" title="${escape(t("chat.regenerate"))}">${icon("refresh-cw")}<span>${escape(t("chat.regenerate"))}</span></button>` : ""}
+        <button type="button" class="quiet turn-action" data-action="export-exchange" data-id="${escape(turn.id)}" aria-label="${escape(t("chat.export"))}" title="${escape(t("chat.export"))}">${icon("download")}<span>${escape(t("chat.export_short"))}</span></button>`;
       syncReadAloudButtons();
     } else if (!showCopy && existingCopy) {
       actionsSlot.replaceChildren();
@@ -405,6 +538,7 @@ export function createFeed(ctx: AppContext) {
   }
 
   function renderFeed(follow = isFollowing(), relabel = false) {
+    syncReading();
     const top = ctx.dom.feed.scrollTop;
     const empty = appState.session.turns.length === 0;
     const ready = Boolean(currentProfile());
@@ -412,12 +546,19 @@ export function createFeed(ctx: AppContext) {
     ctx.dom.panelRoot.dataset.state = state;
     ctx.dom.panelRoot.classList.toggle("ready", state === "ready");
     required("#setup").hidden = state !== "setup";
-    ctx.dom.feedWrap.hidden = empty;
+    if (ctx.dom.feedWrap.hidden !== empty) {
+      ctx.dom.feedWrap.hidden = empty;
+      for (const button of [required("#read-answer"), required("#latest")]) {
+        if (empty) button.removeAttribute("aria-controls");
+        else button.setAttribute("aria-controls", ctx.dom.feed.id);
+      }
+    }
     if (empty) {
       ctx.dom.feed.replaceChildren();
       required("#latest").hidden = true;
       hideCard();
       pinned = null;
+      pausedTurn = undefined;
       syncStepsTimer();
       return;
     }
@@ -432,10 +573,12 @@ export function createFeed(ctx: AppContext) {
         ctx.dom.feed.append(row);
         if (last) created = row;
       }
+      if (!row.dataset.state || relabel) syncQuestion(row);
       patchTurn(row, turn, last, relabel);
     }
     if (created && appState.session.turns.at(-1)?.state === "running") {
       pin(created);
+      pausedTurn = appState.settings.hold_answer_start ? appState.session.active_id ?? undefined : undefined;
       follow = true;
     }
     if (follow) revealLatest();
@@ -568,6 +711,18 @@ export function createFeed(ctx: AppContext) {
   }
 
   function bind() {
+    const pause = () => {
+      if (!appState.session.active_id) return;
+      pausedTurn = appState.session.active_id;
+      updateLatestButton();
+    };
+    ctx.dom.feed.addEventListener("wheel", (event) => {
+      if (!event.ctrlKey && event.deltaY < 0) pause();
+    }, { passive: true });
+    ctx.dom.feed.addEventListener("keydown", (event) => {
+      if (["ArrowUp", "PageUp", "Home"].includes(event.key)) pause();
+    });
+    new ResizeObserver(reflowQuestions).observe(ctx.dom.feed);
     ctx.dom.feed.addEventListener("scroll", () => {
       updateLatestButton();
       if (cardFor) hideCard();
@@ -575,10 +730,17 @@ export function createFeed(ctx: AppContext) {
     window.addEventListener("resize", () => {
       reserveRoom();
       hideCard();
+      keepFeedFocusVisible();
     });
     ctx.dom.feed.addEventListener("click", (event) => {
       const target = (event.target as HTMLElement).closest<HTMLElement>("[data-feed]");
       if (!target) return;
+      if (target.dataset.feed === "question") {
+        target.setAttribute("aria-expanded", String(target.getAttribute("aria-expanded") !== "true"));
+        syncQuestion(target.closest<HTMLElement>(".turn")!);
+        target.scrollIntoView({ block: "nearest" });
+        pause();
+      }
       if (target.dataset.feed === "sources") {
         const open = target.getAttribute("aria-expanded") !== "true";
         target.setAttribute("aria-expanded", String(open));
@@ -586,6 +748,7 @@ export function createFeed(ctx: AppContext) {
         if (panel) panel.hidden = !open;
       }
       if (target.dataset.feed === "followup") {
+        leaveReading();
         const text = target.textContent?.trim() ?? "";
         const field = ctx.dom.question;
         field.value = field.value.trim() ? `${field.value.replace(/\s+$/, "")}\n${text}` : text;
@@ -626,7 +789,10 @@ export function createFeed(ctx: AppContext) {
 
   return {
     isFollowing,
-    revealLatest,
+    toggleFollow,
+    reflowQuestions,
+    toggleReading,
+    leaveReading,
     syncReadAloudButtons,
     renderFeed,
     onAssistantEvent,

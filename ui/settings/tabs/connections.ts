@@ -2,12 +2,12 @@ import { ipc } from "../../ipc/commands";
 import { confirmAction, errorKey, errorText, escape, icon, required } from "../../lib/dom";
 import { t } from "../../lib/i18n";
 import { appState } from "../../state/store";
-import { searchRoute, supportsHostedSearch } from "../../types";
+import { needsKey, searchRoute, supportsHostedSearch } from "../../types";
 import type { Auth, Capabilities, CatalogModel, Dialect, Profile, Provider, Settings } from "../../types";
-import { discardEdits, keyNames, providerName, providers } from "../context";
+import { keyNames, providerName, providers } from "../context";
 import type { SettingsContext } from "../context";
 
-const catalogFields = new Set(["provider", "auth", "base_url", "key_header", "workspace_id", "key", "clear_key"]);
+const catalogFields = new Set(["provider", "auth", "base_url", "key_header", "workspace_id", "key", "clear_key", "key_source"]);
 const MAX_VISIBLE_MODELS = 50;
 /** Errors that the key causes, or the access to where it is stored. */
 const keyErrors = new Set([
@@ -23,15 +23,27 @@ export class ConnectionsTab {
   private catalogRequest = 0;
   /** Opened from the search button: saving turns search on if the model now has a way to do it. */
   private searchSetup = false;
+  private firstConnection = false;
 
   constructor(private ctx: SettingsContext) {}
 
   setEditing(profileId: string | null) {
     this.editing = profileId;
+    this.firstConnection = !appState.settings.profiles.length;
   }
 
   onDialogClose() {
     this.catalogRequest += 1;
+  }
+
+  startKeySetup() {
+    const form = required<HTMLFormElement>('[data-form="profile"]', this.ctx.content);
+    const key = required<HTMLInputElement>('[name="key"]', form);
+    if (key.disabled) return;
+    form.dataset.returnToChat = "true";
+    required('[type="submit"]', form).textContent = t("app.save_return");
+    key.setAttribute("aria-required", "true");
+    key.focus();
   }
 
   startSearchSetup() {
@@ -49,7 +61,7 @@ export class ConnectionsTab {
     const active = appState.settings.profiles.find((profile) => profile.id === this.editing);
     const options = appState.settings.profiles.map((profile) => {
       const isSelectedInChat = profile.id === appState.settings.selected_profile;
-      const missingKey = profile.auth !== "none" && profile.key_state === "missing";
+      const missingKey = needsKey(profile);
       const sessionKey = profile.auth !== "none" && profile.key_state === "session";
       const meta = missingKey
         ? `${escape(providerName(profile.provider))} · <span class="warn-text">${escape(t("connection.key_missing_short"))}</span>`
@@ -58,6 +70,7 @@ export class ConnectionsTab {
           : escape(providerName(profile.provider));
       return `<button type="button" class="connection-choice" data-settings="edit-profile" data-id="${escape(profile.id)}" aria-pressed="${profile.id === active?.id}">
         <span class="connection-choice-head"><span>${escape(profile.name)}</span>${isSelectedInChat ? `<span class="badge">${escape(t("connection.active_badge"))}</span>` : ""}</span>
+        <small>${escape(profile.model)}</small>
         <small>${meta}</small>
       </button>`;
     }).join("");
@@ -66,13 +79,18 @@ export class ConnectionsTab {
     const checked = (value?: boolean) => (value ? " checked" : "");
     this.ctx.content.innerHTML = `
     <div class="connection-layout">
-      <div class="connection-list" role="group" aria-label="${escape(t("connection.list"))}">
+      <div class="connection-list" role="group" aria-label="${escape(t("connection.list"))}" ${options ? "" : "hidden"}>
         ${options}
+        ${appState.settings.profiles.length ? `<select id="editing-profile" aria-label="${escape(t("connection.list"))}">
+          ${!active ? `<option value="" selected>${escape(t("connection.new"))}</option>` : ""}
+          ${appState.settings.profiles.map((entry) => `<option value="${escape(entry.id)}"${entry.id === active?.id ? " selected" : ""}>${escape(entry.name)} · ${escape(entry.model)}${entry.id === appState.settings.selected_profile ? ` · ${escape(t("connection.active_badge"))}` : ""}</option>`).join("")}
+        </select>` : ""}
         <button type="button" class="quiet add-connection" data-settings="new-profile" aria-pressed="${!active}">${icon("plus")} ${escape(t("connection.new"))}</button>
       </div>
       <form data-form="profile" class="connection-form">
         <div class="connection-fields stack">
         <h2>${active ? escape(active.name) : escape(t("connection.new"))}</h2>
+        <p class="muted">${escape(t(!options ? "connection.first_guide" : "settings.save_section"))}</p>
         <div class="field-pair">
           <label>${escape(t("connection.provider"))} <select name="provider">${providers.map((type) =>
             `<option value="${type}" ${type === provider ? "selected" : ""}>${escape(providerName(type))}</option>`).join("")}</select></label>
@@ -90,8 +108,13 @@ export class ConnectionsTab {
         <label data-header>${escape(t("connection.header"))} <input name="key_header" value="${escape(active?.key_header)}" placeholder="api-key"></label>
         <label class="check" data-compatible><input type="checkbox" name="stream"${checked(active?.stream ?? true)}> ${escape(t("connection.stream"))}</label>
         <label data-anthropic>${escape(t("connection.workspace"))} <input name="workspace_id" value="${escape(active?.workspace_id)}" placeholder="${escape(t("connection.workspace_hint"))}"></label>
+        <label data-key-sources hidden>${escape(t("connection.key_source"))}
+          <select name="key_source" disabled></select>
+        </label>
+        <p id="reuse-info" class="muted" hidden>${escape(t("connection.key_session_copy"))}</p>
         <div class="stack compact" data-credential>
-          <label>${escape(t("connection.key"))} <input name="key" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="key-error" placeholder="${escape(t(keyNames[active?.key_state ?? "missing"]))}"></label>
+          <label>${escape(t("connection.key"))} <input name="key" type="password" autocomplete="new-password" spellcheck="false" aria-describedby="profile-key-state key-error"></label>
+          <p id="profile-key-state" class="muted"></p>
           <p id="key-error" class="field-error error" role="alert" hidden></p>
           <label class="check"><input name="session_only" type="checkbox"${checked(active?.key_state === "session")}> ${escape(t("connection.key_session_option"))}</label>
           ${active && active.key_state !== "missing" ? `<label class="check"><input name="clear_key" type="checkbox"> ${escape(t("connection.key_remove"))}</label>` : ""}
@@ -116,10 +139,11 @@ export class ConnectionsTab {
           <label class="check" data-native><input type="checkbox" name="vision_search"${checked(active?.capabilities.vision_search)}> ${escape(t("connection.vision_search"))}</label>
           <label class="check"><input type="checkbox" name="vision_functions"${checked(active?.capabilities.vision_functions)}> ${escape(t("connection.vision_functions"))}</label>
         </details>
+        <p class="muted" id="profile-test-note">${escape(t("connection.probe_note"))}</p>
         </div>
         <div class="form-actions connection-actions">
           <button type="submit" class="primary">${escape(t("connection.save"))}</button>
-          <button type="button" class="quiet" data-settings="test-profile">${escape(t("connection.test"))}</button>
+          <button type="button" class="quiet" data-settings="test-profile" aria-describedby="profile-test-note" title="${escape(t("connection.probe_note"))}">${escape(t("connection.test"))}</button>
           ${active ? `<button type="button" class="quiet danger" data-settings="remove-profile">${escape(t("connection.remove"))}</button>` : ""}
         </div>
       </form>
@@ -127,7 +151,7 @@ export class ConnectionsTab {
     this.connectionFields();
   }
 
-  private connectionFields() {
+  private connectionFields(refreshKeys = true) {
     const form = this.ctx.content.querySelector<HTMLFormElement>('[data-form="profile"]');
     if (!form) return;
     const provider = required<HTMLSelectElement>('[name="provider"]', form).value as Provider;
@@ -143,7 +167,26 @@ export class ConnectionsTab {
     show("header", compatible && auth === "header");
     show("anthropic", provider === "anthropic");
     show("native", supportsHostedSearch(provider));
-    show("credential", !compatible || auth !== "none");
+    const previous = appState.settings.profiles.find((item) => item.id === this.editing);
+    const input = (name: string) => required<HTMLInputElement>(`[name="${name}"]`, form);
+    const workspace = provider === "anthropic" ? input("workspace_id").value.trim() : "";
+    const sources = required<HTMLSelectElement>('[name="key_source"]', form);
+    if (refreshKeys) {
+      const candidates = previous || compatible ? [] : appState.settings.profiles.filter((item) =>
+        item.provider === provider && item.workspace_id === workspace && item.key_state !== "missing");
+      sources.replaceChildren(new Option(t("connection.key_other"), "", true, true),
+        ...candidates.map((item) => new Option(`${item.name} · ${item.model}`, item.id)));
+      show("key-sources", candidates.length > 0);
+    }
+    required("#reuse-info", form).hidden = !sources.value;
+    show("credential", !sources.value && (!compatible || auth !== "none"));
+    const changed = previous && (previous.provider !== provider || previous.workspace_id !== workspace
+      || (compatible && (input("base_url").value.trim().replace(/\/+$/, "") !== previous.base_url
+        || auth !== previous.auth || (auth === "header" && input("key_header").value.trim() !== previous.key_header))));
+    const state = changed ? "missing" : previous?.key_state ?? "missing";
+    required("#profile-key-state", form).textContent = changed ? t("connection.key_binding_changed")
+      : t("settings.key_state", { state: t(state === "missing" ? "connection.key_missing_short" : keyNames[state]) });
+    input("key").placeholder = state === "missing" ? t("connection.key_missing") : t("connection.key_replace");
     required<HTMLInputElement>('[name="name"]', form).placeholder = providerName(provider);
   }
 
@@ -187,9 +230,17 @@ export class ConnectionsTab {
     return {
       profile,
       key: field("key").trim() || null,
-      sessionOnly: data.has("session_only"),
+      sessionOnly: data.has("session_only") || Boolean(field("key_source")),
+      sessionKeySource: field("key_source") || undefined,
       clearKey: data.has("clear_key"),
     };
+  }
+
+  /** Existing catalog/probe commands check the saved binding in Rust before loading its key. */
+  private probeDraft(form: HTMLFormElement) {
+    const draft = this.connectionDraft(new FormData(form));
+    if (draft.sessionKeySource) draft.profile.id = draft.sessionKeySource;
+    return draft;
   }
 
   private resetModels() {
@@ -271,7 +322,7 @@ export class ConnectionsTab {
     this.ctx.setStatus();
     this.resetModels();
     const request = this.catalogRequest;
-    const { profile, key, clearKey } = this.connectionDraft(new FormData(form));
+    const { profile, key, clearKey } = this.probeDraft(form);
     this.clearKeyError(form);
     this.setModelStatus(t("catalog.loading"));
     button.setAttribute("aria-disabled", "true");
@@ -332,13 +383,30 @@ export class ConnectionsTab {
   }
 
   onChange(target: EventTarget | null) {
-    if (target instanceof HTMLSelectElement && (target.name === "provider" || target.name === "auth")) {
-      this.connectionFields();
+    if (target instanceof HTMLSelectElement && target.id === "editing-profile") {
+      const next = target.value;
+      target.value = this.editing ?? "";
+      void this.editProfile(next);
+      return;
     }
+    if (target instanceof HTMLSelectElement && ["provider", "auth", "key_source"].includes(target.name)) {
+      this.connectionFields(target.name !== "key_source");
+    }
+  }
+
+  private async editProfile(id: string) {
+    if ((id || null) !== this.editing) {
+      if (!await this.ctx.confirmLeave()) return;
+      this.editing = id || null;
+      this.ctx.setStatus();
+      this.ctx.render();
+    }
+    required('[name="provider"]', this.ctx.content).focus();
   }
 
   onInput(input: HTMLInputElement | HTMLTextAreaElement) {
     if (input.form?.dataset.form === "profile" && catalogFields.has(input.name)) {
+      if (["base_url", "key_header", "workspace_id"].includes(input.name)) this.connectionFields();
       this.resetModels();
       this.clearKeyError(input.form);
     }
@@ -374,15 +442,7 @@ export class ConnectionsTab {
 
   async onButton(action: string, id: string, button: HTMLButtonElement): Promise<boolean> {
     if (action === "edit-profile" || action === "new-profile") {
-      if ((id || null) === this.editing) {
-        required('[name="provider"]', this.ctx.content).focus();
-        return true;
-      }
-      if (this.ctx.hasCurrentEdits() && !await discardEdits()) return true;
-      this.editing = id || null;
-      this.ctx.setStatus();
-      this.ctx.render();
-      required('[name="provider"]', this.ctx.content).focus();
+      await this.editProfile(id);
       return true;
     }
     if (action === "load-models") {
@@ -401,7 +461,7 @@ export class ConnectionsTab {
     if (action === "test-profile") {
       const form = button.form;
       if (!form || !form.reportValidity()) return true;
-      const { profile, key, clearKey } = this.connectionDraft(new FormData(form));
+      const { profile, key, clearKey } = this.probeDraft(form);
       const originalText = button.textContent ?? t("connection.test");
       await this.ctx.runScoped("profile-test", button, async (isCurrent) => {
         button.textContent = t("connection.testing");
@@ -421,8 +481,10 @@ export class ConnectionsTab {
     }
     if (action === "remove-profile" && this.editing) {
       await this.ctx.runScoped("profile-remove", button, async (isCurrent) => {
+        const detail = this.editing === appState.session.previous_chat?.profile_id
+          ? t("connection.remove_previous") : t("connection.remove_detail");
         if (!this.editing || !await confirmAction(
-          t("connection.remove_title"), t("connection.remove_detail"), t("connection.remove"), true,
+          t("connection.remove_title"), detail, t("connection.remove"), true,
         )) return;
         const value = await ipc.removeProfile(this.editing);
         this.editing = value.selected_profile || null;
@@ -446,15 +508,26 @@ export class ConnectionsTab {
       settings = await ipc.saveProfile(draft);
     } catch (error) {
       if (!isCurrent() || !this.showKeyError(form, error)) throw error;
-      return;
+      return false;
     }
     this.editing = draft.profile.id
       || settings.profiles.find((item) => !prevProfiles.some((known) => known.id === item.id))?.id
       || null;
     this.ctx.replaceSettings(settings);
-    if (!isCurrent()) return;
+    if (!isCurrent()) return false;
+    const saved = settings.profiles.find((item) => item.id === this.editing);
+    if (this.firstConnection && saved?.id === settings.selected_profile && !needsKey(saved)) {
+      form.dataset.returnToChat = "first";
+      this.firstConnection = false;
+    }
     this.ctx.render();
-    required('[data-form="profile"] [type="submit"]', this.ctx.content).focus();
-    this.ctx.setStatus(t("connection.save_done"));
+    if (saved && needsKey(saved)) {
+      this.ctx.setStatus(t("connection.first_key"));
+      required('[name="key"]', this.ctx.content).focus();
+    } else {
+      required('[data-form="profile"] [type="submit"]', this.ctx.content).focus();
+      this.ctx.setStatus(t("connection.save_done"));
+    }
+    return true;
   }
 }

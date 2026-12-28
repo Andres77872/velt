@@ -4,7 +4,7 @@ import { t } from "../../lib/i18n";
 import { appState } from "../../state/store";
 import { searchProviders, searchRoute } from "../../types";
 import type { SearchProvider } from "../../types";
-import { discardEdits, hasEdits, keyNames, searchOptions } from "../context";
+import { hasEdits, keyNames, searchOptions } from "../context";
 import type { SettingsContext } from "../context";
 
 export class ToolsTab {
@@ -50,8 +50,9 @@ export class ToolsTab {
     const selected = active?.tools.search_provider ?? null;
     container.innerHTML = active ? `
       <label>${escape(t("tools.connection"))} <select id="tools-profile">${appState.settings.profiles.map((profile) =>
-        `<option value="${escape(profile.id)}" ${profile.id === active.id ? "selected" : ""}>${escape(profile.name)}</option>`).join("")}</select></label>
+        `<option value="${escape(profile.id)}" ${profile.id === active.id ? "selected" : ""}>${escape(profile.name)} · ${escape(profile.model)}</option>`).join("")}</select></label>
       <form data-form="tools" class="stack">
+        <p class="muted">${escape(t("settings.save_section"))}</p>
         <div class="tool-row"><div><strong>${escape(t("tools.web_search"))}</strong>
           <p class="muted">${escape(t("tools.agent_search"))}</p></div>
           <label class="check"><input type="checkbox" role="switch" name="web_search" ${active.tools.web_search ? "checked" : ""}> ${escape(t("tools.allow_search"))}</label></div>
@@ -97,8 +98,9 @@ export class ToolsTab {
     fields.innerHTML = `
       <form data-form="search-key" data-provider="${provider}" class="stack">
         <label>${escape(t("tools.search_key", { provider: searchProviders[provider] }))}
-          <input type="password" name="key" autocomplete="new-password" spellcheck="false" placeholder="${escape(t(keyNames[state]))}">
+          <input type="password" name="key" aria-required="true" autocomplete="new-password" spellcheck="false" aria-describedby="search-key-state" placeholder="${escape(t(state === "missing" ? "connection.key_missing" : "connection.key_replace"))}">
         </label>
+        <p class="muted" id="search-key-state">${escape(t("settings.key_state", { state: t(state === "missing" ? "connection.key_missing_short" : keyNames[state]) }))}</p>
         <label class="check"><input type="checkbox" name="session_only" ${state === "session" ? "checked" : ""}> ${escape(t("tools.session_only"))}</label>
         <div class="form-actions">
           <button type="submit" class="primary">${escape(t("tools.save_key"))}</button>
@@ -115,10 +117,10 @@ export class ToolsTab {
     if (!(input instanceof HTMLSelectElement)) return false;
     if (input.id === "tools-profile") {
       const next = input.value;
-      const toolsForm = this.ctx.content.querySelector<HTMLElement>("#tools-profile-section");
+      const toolsForm = this.ctx.content.querySelector<HTMLFormElement>('[data-form="tools"]');
       if (toolsForm && hasEdits(toolsForm)) {
         input.value = [...input.options].find((option) => option.defaultSelected)?.value ?? "";
-        if (!await discardEdits()) return true;
+        if (!await this.ctx.confirmLeave(toolsForm)) return true;
       }
       this.renderToolsProfile(next);
       required("#tools-profile", this.ctx.content).focus();
@@ -129,7 +131,7 @@ export class ToolsTab {
       const form = required<HTMLFormElement>('[data-form="search-key"]', this.ctx.content);
       if (hasEdits(form)) {
         input.value = form.dataset.provider!;
-        if (!await discardEdits()) return true;
+        if (!await this.ctx.confirmLeave(form)) return true;
         input.value = next;
       }
       this.renderSearchKey(next);

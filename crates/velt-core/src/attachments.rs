@@ -17,6 +17,10 @@ pub const MAX_TURN_BYTES: usize = 6 * 1024 * 1024;
 pub(crate) const MAX_TEXT_BYTES: usize = 96 * 1024;
 const MAX_PIXELS: u64 = 12_000_000;
 const MAX_EDGE: u32 = 4096;
+// A 5K screen or two UHD screens fit before reduction. Keep decoding bounded
+// independently of the dimensions and byte budget of the prepared attachment.
+const MAX_SOURCE_PIXELS: u64 = 20_000_000;
+const MAX_SOURCE_EDGE: u32 = 8192;
 
 pub enum Content {
     Text(String),
@@ -34,6 +38,7 @@ pub struct Attachment {
     /// file goes next to the question under its name.
     pub pasted: bool,
     preview: Option<String>,
+    scaled_to: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Serialize)]
@@ -44,6 +49,7 @@ pub struct AttachmentView {
     pub pasted: bool,
     pub bytes: usize,
     pub preview: Option<String>,
+    pub scaled_to: Option<(u32, u32)>,
 }
 
 impl Attachment {
@@ -73,6 +79,7 @@ impl Attachment {
             pasted: self.pasted,
             bytes: self.bytes(),
             preview: self.preview.clone(),
+            scaled_to: self.scaled_to,
         }
     }
 }
@@ -148,6 +155,7 @@ fn text_attachment(name: &str, text: String, pasted: bool) -> Attachment {
         content: Content::Text(text),
         pasted,
         preview: None,
+        scaled_to: None,
     }
 }
 
@@ -167,11 +175,14 @@ pub fn from_image(name: &str, bytes: Vec<u8>) -> Result<Attachment> {
         return Err(invalid());
     }
     let mut limits = image::Limits::default();
-    limits.max_image_height = Some(MAX_EDGE);
-    limits.max_image_width = Some(MAX_EDGE);
+    limits.max_image_height = Some(MAX_SOURCE_EDGE);
+    limits.max_image_width = Some(MAX_SOURCE_EDGE);
     limits.max_alloc = Some(MAX_PIXELS * 8);
     reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|_| invalid())?;
+    let mut decoder = reader.into_decoder().map_err(|error| match error {
+        image::ImageError::Limits(_) => Error::message("error.image_dimensions"),
+        _ => invalid(),
+    })?;
     let (width, height) = decoder.dimensions();
     validate_dimensions(width, height)?;
     let orientation = decoder.orientation().map_err(|_| invalid())?;
@@ -190,17 +201,32 @@ pub fn from_rgba(width: u32, height: u32, bytes: Vec<u8>) -> Result<Attachment> 
 fn validate_dimensions(width: u32, height: u32) -> Result<()> {
     if width == 0
         || height == 0
-        || width > MAX_EDGE
-        || height > MAX_EDGE
-        || u64::from(width) * u64::from(height) > MAX_PIXELS
+        || width > MAX_SOURCE_EDGE
+        || height > MAX_SOURCE_EDGE
+        || u64::from(width) * u64::from(height) > MAX_SOURCE_PIXELS
     {
         return Err(Error::message("error.image_dimensions"));
     }
     Ok(())
 }
 
-fn normalize(name: &str, image: DynamicImage, jpeg: bool) -> Result<Attachment> {
+fn reduced_size(width: u32, height: u32) -> Option<(u32, u32)> {
+    let pixels = u64::from(width) * u64::from(height);
+    if width.max(height) <= MAX_EDGE && pixels <= MAX_PIXELS {
+        return None;
+    }
+    let scale = (f64::from(MAX_EDGE) / f64::from(width.max(height)))
+        .min((MAX_PIXELS as f64 / pixels as f64).sqrt());
+    let scaled = |edge: u32| ((f64::from(edge) * scale).floor() as u32).max(1);
+    Some((scaled(width), scaled(height)))
+}
+
+fn normalize(name: &str, mut image: DynamicImage, jpeg: bool) -> Result<Attachment> {
     let fail = || Error::message("error.image_prepare");
+    let scaled_to = reduced_size(image.width(), image.height());
+    if let Some((width, height)) = scaled_to {
+        image = image.thumbnail_exact(width, height);
+    }
     let mut bytes = Cursor::new(Vec::new());
     let media_type = if jpeg {
         let rgb = image.to_rgb8();
@@ -228,6 +254,7 @@ fn normalize(name: &str, image: DynamicImage, jpeg: bool) -> Result<Attachment> 
         name: short_name(name),
         content: Content::Image { bytes, media_type },
         pasted: false,
+        scaled_to,
         preview: Some(format!(
             "data:image/png;base64,{}",
             STANDARD.encode(thumb.into_inner())
@@ -244,4 +271,16 @@ fn short_name(name: &str) -> String {
 
 pub fn prefix(text: &str, bytes: usize) -> &str {
     crate::util::prefix(text, bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_k_panel_fits_the_existing_prepared_image_budget() {
+        // Dimensions of the Velt desktop capture loaded via Ctrl+O (FASE_4.md).
+        assert_eq!(reduced_size(5120, 2880), Some((4096, 2304)));
+        assert_eq!(reduced_size(4096, 2304), None);
+    }
 }

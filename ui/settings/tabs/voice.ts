@@ -1,11 +1,12 @@
 import { Channel } from "@tauri-apps/api/core";
+import { matchesDictationKeyDown } from "../../features/voice/dictation";
 import { ipc } from "../../ipc/commands";
 import { AudioVisualizer } from "../../lib/audio_viz";
 import {
   confirmAction, dictationModeIcon, dictationShortcutConflict, displayDictationShortcut, displayShortcut,
   errorText, escape, icon, required,
 } from "../../lib/dom";
-import { messageText, t } from "../../lib/i18n";
+import { formatDecimal, messageText, t } from "../../lib/i18n";
 import type { Message, TextKey } from "../../lib/i18n";
 import { appState } from "../../state/store";
 import type {
@@ -68,8 +69,43 @@ export class VoiceTab {
   }
 
   render() {
-    const a = appState.settings.audio;
+    this.ctx.content.innerHTML = `
+      <div class="stack voice-settings">
+        <form data-form="fish-key" class="stack compact"></form>
+        <form data-form="voice" class="stack general-section"></form>
+      </div>`;
+    this.renderKey();
+    this.renderAudio();
+  }
+
+  // Saving either form must leave the other one (including any unsaved credential) intact.
+  private renderKey() {
     const keyState = appState.settings.fish_audio_key_state;
+    required('[data-form="fish-key"]', this.ctx.content).innerHTML = `
+          <p class="muted">${escape(t("voice.audio_policy"))}</p>
+          <details class="voice-section" id="fish-credentials">
+          <summary>${escape(t("voice.fish_key_title"))} · ${escape(t(keyState === "missing" ? "connection.key_missing_short" : keyNames[keyState]))}</summary>
+          <div class="stack compact">
+          <p class="muted">${escape(t("voice.fish_key_help"))}</p>
+          <label>${escape(t("voice.fish_key"))}
+            <input name="key" type="password" aria-required="true" autocomplete="new-password" spellcheck="false" placeholder="${escape(t(keyNames[keyState]))}">
+          </label>
+          <label class="check"><input name="session_only" type="checkbox"${keyState === "session" ? " checked" : ""}> ${escape(t("tools.session_only"))}</label>
+          <div class="form-actions">
+            <button class="primary" type="submit">${escape(t("voice.save_key"))}</button>
+            <button class="secondary" type="button" data-settings="test-fish-key">${escape(t("voice.test_key"))}</button>
+            ${keyState !== "missing" ? `<button class="quiet danger" type="button" data-settings="clear-fish-key">${escape(t("voice.remove_key"))}</button>` : ""}
+          </div>
+          </div></details>`;
+  }
+
+  focusKey() {
+    required<HTMLDetailsElement>("#fish-credentials", this.ctx.content).open = true;
+    required('[data-form="fish-key"] [name="key"]', this.ctx.content).focus();
+  }
+
+  private renderAudio() {
+    const a = appState.settings.audio;
     const checked = (value: boolean) => (value ? " checked" : "");
     const inputOpts = this.audioDeviceOptions("input", a.input_device ?? "");
     const outputOpts = this.audioDeviceOptions("output", a.output_device ?? "");
@@ -110,28 +146,18 @@ export class VoiceTab {
       ...silencePresets.map((p) =>
         `<option value="${p.ms}"${a.dictation_silence_ms === p.ms ? " selected" : ""}>${escape(p.label)}</option>`),
       ...(!hasSilencePreset
-        ? [`<option value="${a.dictation_silence_ms}" selected>${(a.dictation_silence_ms / 1000).toFixed(1)} s</option>`]
+        ? [`<option value="${a.dictation_silence_ms}" selected>${formatDecimal(a.dictation_silence_ms / 1000)} s</option>`]
         : []),
     ].join("");
 
-    this.ctx.content.innerHTML = `
-      <div class="stack voice-settings">
-        <form data-form="fish-key" class="stack compact">
-          <h2>${escape(t("voice.fish_key_title"))}</h2>
-          <p class="muted">${escape(t("voice.fish_key_help"))}</p>
-          <label>${escape(t("voice.fish_key"))}
-            <input name="key" type="password" autocomplete="new-password" spellcheck="false" placeholder="${escape(t(keyNames[keyState]))}">
-          </label>
-          <label class="check"><input name="session_only" type="checkbox"${checked(keyState === "session")}> ${escape(t("tools.session_only"))}</label>
-          <div class="form-actions">
-            <button class="primary" type="submit">${escape(t("voice.save_key"))}</button>
-            <button class="secondary" type="button" data-settings="test-fish-key">${escape(t("voice.test_key"))}</button>
-            ${keyState !== "missing" ? `<button class="quiet danger" type="button" data-settings="clear-fish-key">${escape(t("voice.remove_key"))}</button>` : ""}
-          </div>
-        </form>
-
-        <form data-form="voice" class="stack general-section">
-          <h2>${escape(t("voice.dictation_section"))}</h2>
+    const form = required<HTMLFormElement>('[data-form="voice"]', this.ctx.content);
+    const expanded = new Set([...form.querySelectorAll<HTMLDetailsElement>("details[open][data-section]")].map(el => el.dataset.section));
+    const section = (id: string, title: TextKey) => `<details class="voice-section" data-section="${id}"${expanded.has(id) ? " open" : ""}>
+      <summary>${escape(t(title))}</summary><div class="stack">`;
+    form.innerHTML = `
+          <h2>${escape(t("voice.voice_prefs"))}</h2>
+          <p class="muted">${escape(t("settings.save_section"))}</p>
+          ${section("dictation", "voice.dictation_section")}
           <fieldset class="mode-cards-group">
             <legend>${escape(t("voice.dictation_mode"))}</legend>
             <div class="mode-cards">${modeCardsHtml}</div>
@@ -140,6 +166,7 @@ export class VoiceTab {
           <div class="field-pair">
             <label>${escape(t("voice.dictation_shortcut"))}
               <select name="dictation_shortcut" id="voice-dictation-shortcut">
+                <option value="disabled"${a.dictation_shortcut === "disabled" ? " selected" : ""}>${escape(t("voice.shortcut_off"))}</option>
                 <option value="primary_shift_v"${a.dictation_shortcut === "primary_shift_v" ? " selected" : ""}>${escape(t("voice.shortcut_primary_shift_v", { combo: displayDictationShortcut("primary_shift_v") }))}</option>
                 <option value="primary_shift_space"${a.dictation_shortcut === "primary_shift_space" ? " selected" : ""}>${escape(t("voice.shortcut_primary_shift_space", { combo: displayDictationShortcut("primary_shift_space") }))}</option>
                 <option value="ctrl_space"${a.dictation_shortcut === "ctrl_space" ? " selected" : ""}>${escape(t("voice.shortcut_ctrl_space"))}</option>
@@ -158,6 +185,10 @@ export class VoiceTab {
           </div>
           <p id="dictation-shortcut-conflict" class="warn-text" role="status" hidden></p>
           <p class="muted">${escape(t("voice.dictation_shortcut_help"))}</p>
+          <div class="row wrap">
+            <button type="button" id="try-dictation" class="secondary">${escape(t("voice.shortcut_try"))}</button>
+            <span class="muted" id="dictation-test-result" role="status"></span>
+          </div>
 
           <label data-auto-stop-only>${escape(t("voice.dictation_silence"))}
             <select name="dictation_silence_ms">${silenceOptionsHtml}</select>
@@ -168,7 +199,8 @@ export class VoiceTab {
             <label class="check"><input type="checkbox" role="switch" name="dictation_sounds"${checked(a.dictation_sounds)}> ${escape(t("voice.dictation_sounds"))}</label>
           </div>
 
-          <h2 class="general-section">${escape(t("voice.behavior_section"))}</h2>
+          </div></details>
+          ${section("calls", "voice.behavior_section")}
           <fieldset class="mode-cards-group">
             <legend>${escape(t("voice.voice_call_mode"))}</legend>
             <div class="mode-cards compact">
@@ -195,13 +227,13 @@ export class VoiceTab {
             <label class="check"><input type="checkbox" role="switch" name="stop_mic_on_hide"${checked(a.stop_mic_on_hide)}> ${escape(t("voice.stop_on_hide"))}</label>
           </div>
 
-          <h2 class="general-section">${escape(t("voice.output_section"))}</h2>
+          </div></details>
+          ${section("output", "voice.output_section")}
           <div class="field-pair">
             <label>${escape(t("voice.model"))}
-              <select name="tts_model">
-                <option value="s3-pro"${a.tts_model === "s3-pro" ? " selected" : ""}>${escape(t("voice.model_s3_pro"))}</option>
-                <option value="drama-3"${a.tts_model === "drama-3" ? " selected" : ""}>${escape(t("voice.model_drama_3"))}</option>
-                <option value="s3-pro-free"${a.tts_model === "s3-pro-free" ? " selected" : ""}>${escape(t("voice.model_s3_pro_free"))}</option>
+              <select name="tts_model" aria-describedby="voice-model-detail">
+                ${["s3-pro", "drama-3", "s3-pro-free"].map((model) =>
+                  `<option value="${model}"${a.tts_model === model ? " selected" : ""}>${model}</option>`).join("")}
               </select>
             </label>
             <label data-voice-latency>${escape(t("voice.latency"))}
@@ -213,6 +245,7 @@ export class VoiceTab {
             </label>
           </div>
 
+          <p id="voice-model-detail" class="muted"></p>
           <div class="stack compact">
             <div class="model-field">
               <label>${escape(t("voice.voice_id"))}
@@ -240,7 +273,7 @@ export class VoiceTab {
           </div>
 
           <label class="range-field">
-            <span id="voice-speed-label">${escape(t("voice.speed", { value: a.tts_speed.toFixed(2) }))}</span>
+            <span id="voice-speed-label">${escape(t("voice.speed", { value: formatDecimal(a.tts_speed, 2) }))}</span>
             <input type="range" name="tts_speed" min="0.7" max="1.5" step="0.05" value="${a.tts_speed.toFixed(2)}">
           </label>
 
@@ -248,17 +281,18 @@ export class VoiceTab {
             <summary>${escape(t("voice.advanced_drama"))}</summary>
             <div class="stack compact">
               <label class="range-field">
-                <span id="voice-temp-label">${escape(t("voice.drama_temp", { value: a.drama_temperature.toFixed(2) }))}</span>
+                <span id="voice-temp-label">${escape(t("voice.drama_temp", { value: formatDecimal(a.drama_temperature, 2) }))}</span>
                 <input type="range" name="drama_temperature" min="0" max="1" step="0.05" value="${a.drama_temperature.toFixed(2)}">
               </label>
               <label class="range-field">
-                <span id="voice-topp-label">${escape(t("voice.drama_top_p", { value: a.drama_top_p.toFixed(2) }))}</span>
+                <span id="voice-topp-label">${escape(t("voice.drama_top_p", { value: formatDecimal(a.drama_top_p, 2) }))}</span>
                 <input type="range" name="drama_top_p" min="0" max="1" step="0.05" value="${a.drama_top_p.toFixed(2)}">
               </label>
             </div>
           </details>
 
-          <h2 class="general-section">${escape(t("voice.devices_section"))}</h2>
+          </div></details>
+          ${section("devices", "voice.devices_section")}
           ${permWarn}
           <div class="field-pair">
             <label>${escape(t("voice.input_device"))}
@@ -273,12 +307,28 @@ export class VoiceTab {
             <canvas id="mic-test-canvas" class="mic-test-canvas" aria-hidden="true"></canvas>
           </div>
 
-          <div class="form-actions">
+          </div></details>
+          <div class="form-actions voice-save">
             <button class="primary" type="submit">${escape(t("voice.save"))}</button>
-          </div>
-        </form>
-      </div>`;
+            <button type="button" class="quiet" data-settings="reset-voice">${escape(t("settings.discard_here"))}</button>
+          </div>`;
 
+    const test = required<HTMLButtonElement>("#try-dictation", form);
+    const result = required("#dictation-test-result", form);
+    const shortcut = () => required<HTMLSelectElement>("#voice-dictation-shortcut", form).value as DictationShortcut;
+    test.addEventListener("click", () => {
+      test.focus();
+      result.textContent = t("voice.shortcut_wait", { shortcut: displayDictationShortcut(shortcut()) });
+    });
+    test.addEventListener("keydown", (event) => {
+      if (!matchesDictationKeyDown(event, shortcut())) return;
+      event.preventDefault();
+      event.stopPropagation();
+      result.textContent = t("voice.shortcut_ok");
+    });
+    required('details[data-section="devices"]', form).addEventListener("toggle", (event) => {
+      if (!(event.target as HTMLDetailsElement).open) this.stopMicTest();
+    });
     this.syncVoiceModelFields();
     this.syncShortcutConflict();
     if (this.voiceCatalogOpen) this.renderVoiceCatalogItems();
@@ -291,10 +341,13 @@ export class VoiceTab {
     const warning = this.ctx.content.querySelector<HTMLElement>("#dictation-shortcut-conflict");
     if (!select || !warning) return;
     const conflict = dictationShortcutConflict(select.value as DictationShortcut, appState.shortcut);
-    const text = conflict ? t("voice.dictation_shortcut_conflict", { shortcut: displayShortcut(conflict) }) : "";
+    const text = conflict ? t("voice.dictation_shortcut_conflict", { shortcut: displayShortcut(conflict) })
+      : select.value === "primary_shift_v" ? t("voice.shortcut_paste") : "";
     if (warning.textContent !== text) warning.textContent = text;
-    warning.hidden = !conflict;
-    if (conflict) select.setAttribute("aria-describedby", warning.id);
+    warning.hidden = !text;
+    required<HTMLButtonElement>("#try-dictation", this.ctx.content).disabled = Boolean(conflict) || select.value === "disabled";
+    required("#dictation-test-result", this.ctx.content).textContent = "";
+    if (text) select.setAttribute("aria-describedby", warning.id);
     else select.removeAttribute("aria-describedby");
   }
 
@@ -341,6 +394,8 @@ export class VoiceTab {
     const form = this.ctx.content.querySelector<HTMLFormElement>('[data-form="voice"]');
     if (!form) return;
     const model = required<HTMLSelectElement>('[name="tts_model"]', form).value as FishTtsModel;
+    required("#voice-model-detail", form).textContent = t(model === "s3-pro" ? "voice.model_s3_pro"
+      : model === "s3-pro-free" ? "voice.model_s3_pro_free" : "voice.model_drama_3");
     const latencyWrap = form.querySelector<HTMLElement>("[data-voice-latency]");
     const latencySel = form.querySelector<HTMLSelectElement>('[name="tts_latency"]');
     const isFree = model === "s3-pro-free";
@@ -428,15 +483,15 @@ export class VoiceTab {
     }
     if (input.name === "tts_speed") {
       const label = this.ctx.content.querySelector("#voice-speed-label");
-      if (label) label.textContent = t("voice.speed", { value: Number(input.value).toFixed(2) });
+      if (label) label.textContent = t("voice.speed", { value: formatDecimal(Number(input.value), 2) });
     }
     if (input.name === "drama_temperature") {
       const label = this.ctx.content.querySelector("#voice-temp-label");
-      if (label) label.textContent = t("voice.drama_temp", { value: Number(input.value).toFixed(2) });
+      if (label) label.textContent = t("voice.drama_temp", { value: formatDecimal(Number(input.value), 2) });
     }
     if (input.name === "drama_top_p") {
       const label = this.ctx.content.querySelector("#voice-topp-label");
-      if (label) label.textContent = t("voice.drama_top_p", { value: Number(input.value).toFixed(2) });
+      if (label) label.textContent = t("voice.drama_top_p", { value: formatDecimal(Number(input.value), 2) });
     }
     if (input.id === "voice-catalog-filter") {
       this.voiceCatalogQuery = input.value;
@@ -449,6 +504,13 @@ export class VoiceTab {
   }
 
   async onButton(action: string, id: string, button: HTMLButtonElement): Promise<boolean> {
+    if (action === "reset-voice") {
+      if (!await confirmAction(t("settings.discard_here"), t("app.discard_detail"), t("settings.discard_here"), true)) return true;
+      this.stopMicTest();
+      this.renderAudio();
+      required('[data-settings="reset-voice"]', this.ctx.content).focus();
+      return true;
+    }
     if (action === "clear-fish-key") {
       await this.ctx.runScoped("fish-key", button, async (isCurrent) => {
         if (!await confirmAction(
@@ -456,7 +518,8 @@ export class VoiceTab {
         )) return;
         this.ctx.replaceSettings(await ipc.saveFishAudioKey(null, false));
         if (!isCurrent()) return;
-        this.render();
+        this.renderKey();
+        this.focusKey();
         this.ctx.setStatus(t("voice.fish_key_removed"));
       });
       return true;
@@ -565,8 +628,8 @@ export class VoiceTab {
     if (!key) throw new Error(t("voice.key_needed"));
     this.ctx.replaceSettings(await ipc.saveFishAudioKey(key, data.has("session_only")));
     if (!isCurrent()) return;
-    this.render();
-    required('[data-form="fish-key"] [type="submit"]', this.ctx.content).focus();
+    this.renderKey();
+    required("#fish-credentials summary", this.ctx.content).focus();
     this.ctx.setStatus(t("voice.fish_key_saved"));
   }
 
@@ -583,7 +646,7 @@ export class VoiceTab {
       expressive_cues: data.has("expressive_cues"),
       stt_language: field("stt_language").trim() || null,
       dictation_mode: (field("dictation_mode") || "toggle") as DictationMode,
-      dictation_shortcut: (field("dictation_shortcut") || "primary_shift_v") as DictationShortcut,
+      dictation_shortcut: (field("dictation_shortcut") || "disabled") as DictationShortcut,
       dictation_silence_ms: Number(field("dictation_silence_ms") || "1800"),
       dictation_sounds: data.has("dictation_sounds"),
       auto_send_dictation: data.has("auto_send_dictation"),
@@ -596,7 +659,7 @@ export class VoiceTab {
     };
     this.ctx.replaceSettings(await ipc.saveAudioSettings(audio));
     if (!isCurrent()) return;
-    this.render();
+    this.renderAudio();
     required('[data-form="voice"] [type="submit"]', this.ctx.content).focus();
     this.ctx.setStatus(t("voice.saved"));
   }

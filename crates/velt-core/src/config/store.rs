@@ -1,10 +1,13 @@
 use super::{
     DEFAULT_SHORTCUT, FISH_AUDIO_SLOT, LEGACY_DEFAULT_SHORTCUT, SHORTCUT_REVISION, Secret, Vault,
     profile::{Auth, SearchProvider},
-    schema::{Appearance, ProfileView, Settings, SettingsView},
+    schema::{Appearance, ProfileView, Settings, SettingsView, TextSize},
 };
 use crate::{
-    Error, Result, audio::AudioSettings, locale::Language, update::UpdateSettings,
+    Error, Result,
+    audio::{AudioSettings, DictationShortcut},
+    locale::Language,
+    update::UpdateSettings,
     util::atomic_write,
 };
 use std::{
@@ -25,6 +28,16 @@ pub struct Config {
     path: PathBuf,
     pub(super) vault: Box<dyn Vault>,
     pub(super) stored: Mutex<Stored>,
+}
+
+impl Settings {
+    fn effective_audio(&self) -> AudioSettings {
+        let mut audio = self.audio.clone();
+        if self.dictation_button_only {
+            audio.dictation_shortcut = DictationShortcut::Disabled;
+        }
+        audio
+    }
 }
 
 fn bound_reference(reference: &str, binding: &str) -> bool {
@@ -56,6 +69,15 @@ pub(super) fn validate_key(key: &str) -> Result<()> {
 
 impl Config {
     pub fn open(path: PathBuf, vault: Box<dyn Vault>) -> Result<Self> {
+        Self::open_with_language(path, vault, Language::default())
+    }
+
+    /// Use the desktop preference only when creating a new configuration.
+    pub fn open_with_language(
+        path: PathBuf,
+        vault: Box<dyn Vault>,
+        language: Language,
+    ) -> Result<Self> {
         let settings = match File::open(&path) {
             Ok(file) => {
                 let mut bytes = vec![];
@@ -100,10 +122,20 @@ impl Config {
                     settings.fish_audio_credential = None;
                 }
                 let _ = settings.audio.normalize();
+                if settings.audio.dictation_shortcut == DictationShortcut::Disabled {
+                    settings.dictation_button_only = true;
+                    settings.audio.dictation_shortcut = DictationShortcut::default();
+                }
                 normalize_shortcut(&mut settings);
                 settings
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings::default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings {
+                language,
+                // Leave paste-as-plain-text available. Existing files keep their saved
+                // shortcut, including the legacy default when the audio field was absent.
+                dictation_button_only: true,
+                ..Settings::default()
+            },
             Err(_) => return Err(Error::message("error.settings_open")),
         };
         Ok(Self {
@@ -161,7 +193,7 @@ impl Config {
             shortcut: stored.settings.shortcut.clone(),
             disabled_skills: stored.settings.disabled_skills.clone(),
             updates: stored.settings.updates.clone(),
-            audio: stored.settings.audio.clone(),
+            audio: stored.settings.effective_audio(),
             fish_audio_key_state: key_state(
                 FISH_AUDIO_SLOT,
                 stored.settings.fish_audio_credential.is_some(),
@@ -170,6 +202,9 @@ impl Config {
             always_on_top: stored.settings.always_on_top,
             hide_on_blur: stored.settings.hide_on_blur,
             appearance: stored.settings.appearance,
+            text_size: stored.settings.text_size,
+            notify_when_hidden: stored.settings.notify_when_hidden,
+            hold_answer_start: stored.settings.hold_answer_start,
         }
     }
 
@@ -216,6 +251,26 @@ impl Config {
         Ok(self.view())
     }
 
+    pub fn notify_when_hidden(&self) -> bool {
+        self.stored.lock().unwrap().settings.notify_when_hidden
+    }
+
+    pub fn set_notify_when_hidden(&self, enabled: bool) -> Result<SettingsView> {
+        self.update(|next| {
+            next.notify_when_hidden = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
+    pub fn set_hold_answer_start(&self, enabled: bool) -> Result<SettingsView> {
+        self.update(|next| {
+            next.hold_answer_start = enabled;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
     pub fn always_on_top(&self) -> bool {
         self.stored.lock().unwrap().settings.always_on_top
     }
@@ -244,6 +299,14 @@ impl Config {
         Ok(self.view())
     }
 
+    pub fn set_text_size(&self, size: TextSize) -> Result<SettingsView> {
+        self.update(|next| {
+            next.text_size = size;
+            Ok(())
+        })?;
+        Ok(self.view())
+    }
+
     pub fn set_skipped_version(&self, version: Option<String>) -> Result<SettingsView> {
         let normalized = version
             .as_deref()
@@ -263,12 +326,16 @@ impl Config {
     }
 
     pub fn audio_settings(&self) -> AudioSettings {
-        self.stored.lock().unwrap().settings.audio.clone()
+        self.stored.lock().unwrap().settings.effective_audio()
     }
 
     pub fn save_audio_settings(&self, mut audio: AudioSettings) -> Result<SettingsView> {
         audio.normalize()?;
         self.update(|next| {
+            next.dictation_button_only = audio.dictation_shortcut == DictationShortcut::Disabled;
+            if next.dictation_button_only {
+                audio.dictation_shortcut = next.audio.dictation_shortcut;
+            }
             next.audio = audio;
             Ok(())
         })?;

@@ -5,8 +5,7 @@ import type { Language, TextKey } from "../../lib/i18n";
 import { renderSanitizedNotes } from "../../lib/markdown";
 import { isManualUpgradeWarning } from "../../shell/updates";
 import { appState } from "../../state/store";
-import type { Appearance, AvailableUpdate, InstallKind } from "../../types";
-import { discardEdits } from "../context";
+import type { Appearance, AvailableUpdate, InstallKind, TextSize } from "../../types";
 import type { SettingsContext } from "../context";
 
 const appearances: Array<{ id: Appearance; key: TextKey; glyph: Parameters<typeof icon>[0] }> = [
@@ -66,6 +65,7 @@ export class GeneralTab {
       <div class="stack general-settings">
         <section class="stack compact">
           <h2>${escape(t("general.interface"))}</h2>
+          <p class="muted">${escape(t("settings.apply_now"))}</p>
           <label>${escape(t("general.language"))}
             <select id="interface-language">
               <option value="en" lang="en">${escape(t("language.english"))}</option>
@@ -76,6 +76,27 @@ export class GeneralTab {
             <span id="appearance-label">${escape(t("general.appearance"))}</span>
             <div class="mode-toggle" role="group" aria-labelledby="appearance-label">${appearances.map((item) =>
               `<button type="button" data-settings="appearance" data-id="${item.id}" aria-pressed="${(appState.settings.appearance ?? "system") === item.id}">${icon(item.glyph)}<span>${escape(t(item.key))}</span></button>`).join("")}</div>
+          </div>
+          <div class="field-pair text-size">
+            <label>${escape(t("general.text_size"))}
+              <select id="text-size">
+                ${(["standard", "large", "larger"] as const).map((size) =>
+                  `<option value="${size}"${size === appState.settings.text_size ? " selected" : ""}>${escape(t(`general.size_${size}`))}</option>`).join("")}
+              </select>
+            </label>
+            <button type="button" class="quiet" data-settings="reset-text">${escape(t("general.text_reset"))}</button>
+          </div>
+          <p class="text-preview">${escape(t("general.size_example"))}</p>
+        </section>
+        <section class="stack compact">
+          <h2>${escape(t("general.answers"))}</h2>
+          <div class="switch-row">
+            <label class="check"><input type="checkbox" role="switch" id="hold-answer" aria-describedby="hold-answer-detail" ${appState.settings.hold_answer_start ? "checked" : ""}> ${escape(t("general.hold_answer"))}</label>
+            <p id="hold-answer-detail" class="muted">${escape(t("general.hold_answer_detail"))}</p>
+          </div>
+          <div class="switch-row">
+            <label class="check"><input type="checkbox" role="switch" id="notify-hidden" aria-describedby="notify-detail" ${appState.settings.notify_when_hidden ? "checked" : ""}> ${escape(t("general.notify_hidden"))}</label>
+            <p id="notify-detail" class="muted">${escape(t("general.notify_detail"))}</p>
           </div>
           <div class="switch-row">
             <label class="check"><input type="checkbox" role="switch" id="follow-ups" aria-describedby="follow-ups-detail" ${appState.settings.follow_ups ? "checked" : ""}> ${escape(t("general.follow_ups"))}</label>
@@ -252,6 +273,17 @@ export class GeneralTab {
     if (input.isConnected) input.checked = Boolean(appState.settings.follow_ups);
   }
 
+  private async changeAnswerPreference(input: HTMLInputElement) {
+    const notify = input.id === "notify-hidden";
+    const enabled = input.checked;
+    await this.ctx.runScoped(input.id, input, async () => {
+      this.ctx.replaceSettings(await (notify ? ipc.setNotifyWhenHidden(enabled) : ipc.setHoldAnswerStart(enabled)));
+    }, true);
+    if (input.isConnected) {
+      input.checked = notify ? appState.settings.notify_when_hidden : appState.settings.hold_answer_start;
+    }
+  }
+
   private async changeAlwaysOnTop(input: HTMLInputElement) {
     const enabled = input.checked;
     await this.ctx.runScoped("always-on-top", null, async () => {
@@ -277,6 +309,18 @@ export class GeneralTab {
     }
   }
 
+  private async changeTextSize(size: TextSize) {
+    const input = required<HTMLSelectElement>("#text-size", this.ctx.content);
+    await this.ctx.runScoped("text-size", input, async (isCurrent) => {
+      this.ctx.replaceSettings(await ipc.setTextSize(size));
+      if (isCurrent()) this.ctx.setStatus(t("general.size_applied"));
+    }, true);
+    if (input.isConnected) {
+      input.value = appState.settings.text_size;
+      input.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   private async changeLanguage(input: HTMLSelectElement) {
     const language = input.value as Language;
     await this.ctx.runScoped("language", null, async (isCurrent) => {
@@ -295,6 +339,14 @@ export class GeneralTab {
   }
 
   onChange(target: EventTarget | null): boolean {
+    if (target instanceof HTMLInputElement && (target.id === "hold-answer" || target.id === "notify-hidden")) {
+      void this.changeAnswerPreference(target);
+      return true;
+    }
+    if (target instanceof HTMLSelectElement && target.id === "text-size") {
+      void this.changeTextSize(target.value as TextSize);
+      return true;
+    }
     if (target instanceof HTMLInputElement && target.id === "auto-update-check") {
       void this.changeAutoUpdate(target);
       return true;
@@ -344,6 +396,10 @@ export class GeneralTab {
   }
 
   async onButton(action: string, id: string, button: HTMLButtonElement): Promise<boolean> {
+    if (action === "reset-text") {
+      await this.changeTextSize("standard");
+      return true;
+    }
     if (action === "appearance" && (id === "system" || id === "light" || id === "dark")) {
       await this.changeAppearance(id, button);
       return true;
@@ -422,7 +478,7 @@ export class GeneralTab {
     }
     if (action === "quit") {
       await this.ctx.runScoped("quit", button, async () => {
-        if (!this.ctx.hasCurrentEdits() || await discardEdits()) await ipc.quit();
+        if (await this.ctx.confirmLeave()) await ipc.quit();
       });
       return true;
     }

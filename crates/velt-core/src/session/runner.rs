@@ -3,7 +3,7 @@ use super::{
     tools::{SearchArgs, validate_call},
     types::{
         ATTEMPT_TIME, Event, Job, MAX_ANSWER, Opening, REPLAY_BYTES, REPLAY_SENT_BYTES,
-        REPLAY_TEXT_BYTES, Replay, SESSION_BYTES, Snapshot, State, TurnLifecycle, secret_str,
+        REPLAY_TEXT_BYTES, Replay, Snapshot, State, TurnLifecycle, secret_str,
     },
 };
 use crate::{
@@ -485,21 +485,11 @@ impl Assistant {
                     turn.answer = prefix(&reply.text, MAX_ANSWER).to_owned();
                     turn.citations = reply.citations;
                     if !skip_history_commit {
+                        if let Some(id) = state.last.as_ref().and_then(|f| f.regenerates.as_ref()) {
+                            state.history.retain(|replay| &replay.id != id);
+                        }
                         state.history.push(Arc::new(replay));
-                        let bytes: usize = state.history.iter().map(|entry| entry.bytes).sum();
-                        let mut remaining = bytes;
-                        let mut remove = 0;
-                        for entry in &state.history {
-                            if remaining <= SESSION_BYTES {
-                                break;
-                            }
-                            remaining -= entry.bytes;
-                            remove += 1;
-                        }
-                        if remove > 0 {
-                            state.history.drain(..remove);
-                            state.context_trimmed = true;
-                        }
+                        state.trim_history();
                     }
                 }
                 Err(error) => {

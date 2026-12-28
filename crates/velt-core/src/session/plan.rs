@@ -247,10 +247,19 @@ impl Assistant {
             isolated: false,
             skip_follow_ups: false,
             skip_history_commit: false,
+            regenerates: None,
         })
     }
 
+    pub(super) fn prepare_regeneration(&self, id: &str) -> Result<Job> {
+        self.repeat_last(false, Some(id))
+    }
+
     pub(super) fn prepare_retry(&self, without_search: bool) -> Result<Job> {
+        self.repeat_last(without_search, None)
+    }
+
+    fn repeat_last(&self, without_search: bool, regenerate: Option<&str>) -> Result<Job> {
         let mut state = self.state.lock().unwrap();
         if state.active.is_some() {
             return Err(Error::message("error.retry_active"));
@@ -259,7 +268,18 @@ impl Assistant {
             .last
             .clone()
             .ok_or_else(|| Error::message("error.retry_missing"))?;
-        if state
+        if let Some(id) = regenerate {
+            if state
+                .turns
+                .last()
+                .is_none_or(|turn| turn.id != id || turn.state != "complete" || turn.voice_mode)
+            {
+                return Err(Error::message("error.regenerate_state"));
+            }
+            if state.turns.len() >= MAX_TURNS {
+                return Err(Error::message("error.turn_count"));
+            }
+        } else if state
             .turns
             .last()
             .is_none_or(|turn| !matches!(turn.state, "stopped" | "failed"))
@@ -267,6 +287,7 @@ impl Assistant {
             return Err(Error::message("error.retry_state"));
         }
 
+        let replaces = regenerate.map(str::to_owned).or(last.regenerates.clone());
         if let Some(turn_cmd) = last.command.as_ref() {
             let current = self
                 .commands
@@ -276,7 +297,7 @@ impl Assistant {
                 return Err(Error::message("error.retry_command_disabled"));
             }
             let profile = self.config.profile(&last.profile.id)?;
-            if !last.isolated && !profile.same_route(&last.profile) {
+            if (!last.isolated || replaces.is_some()) && !profile.same_route(&last.profile) {
                 return Err(Error::message("error.connection_changed"));
             }
             let rendered = render_command(&current, &last.command_argument);
@@ -286,6 +307,11 @@ impl Assistant {
                 || current.web_search == CommandWebSearch::Off
                 || last.search_service().is_none();
             let mut frozen = self.plan(profile, input, omit_search, false)?;
+            if regenerate.is_some()
+                && (frozen.tools != last.tools || frozen.search_provider != last.search_provider)
+            {
+                return Err(Error::message("error.retry_tools"));
+            }
             frozen.display_question = last.display_question.clone();
             frozen.attachment_names = last.attachment_names.clone();
             frozen.command_argument = last.command_argument.clone();
@@ -300,7 +326,8 @@ impl Assistant {
             frozen.isolated = last.isolated;
             frozen.skip_follow_ups = true;
             frozen.skip_history_commit = last.skip_history_commit;
-            return Ok(Self::start(&mut state, frozen, true));
+            frozen.regenerates = replaces;
+            return Ok(Self::start(&mut state, frozen, regenerate.is_none()));
         }
 
         let profile = self.config.profile(&last.profile.id)?;
@@ -325,7 +352,8 @@ impl Assistant {
         {
             return Err(Error::message("error.retry_tools"));
         }
-        Ok(Self::start(&mut state, frozen, true))
+        frozen.regenerates = replaces;
+        Ok(Self::start(&mut state, frozen, regenerate.is_none()))
     }
 
     pub(super) fn start(state: &mut State, frozen: Frozen, replace_last: bool) -> Job {
@@ -343,6 +371,8 @@ impl Assistant {
         let search_service = frozen.search_service();
         let mut turn = Turn {
             id: id.clone(),
+            alternative: frozen.regenerates.is_some(),
+            profile_id: frozen.profile.id.clone(),
             question: frozen.display_question.clone(),
             answer: String::new(),
             citations: vec![],
@@ -365,11 +395,17 @@ impl Assistant {
         turn.open_step("connecting", Message::new("steps.connected"), None);
         state.turns.push(turn);
         state.sequence += 1;
+        let history = state
+            .history
+            .iter()
+            .filter(|replay| Some(&replay.id) != frozen.regenerates.as_ref())
+            .cloned()
+            .collect();
         Job {
             id,
             frozen,
             token,
-            history: state.history.clone(),
+            history,
         }
     }
 }

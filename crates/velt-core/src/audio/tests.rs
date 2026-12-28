@@ -76,6 +76,7 @@ fn dictation_modes_and_shortcuts_round_trip_json() {
         DictationMode::AutoStop,
     ] {
         for shortcut in [
+            DictationShortcut::Disabled,
             DictationShortcut::PrimaryShiftSpace,
             DictationShortcut::PrimaryShiftV,
             DictationShortcut::CtrlSpace,

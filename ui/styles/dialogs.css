@@ -2,10 +2,34 @@ dialog { padding: 0; border: 1px solid var(--border); border-radius: var(--radiu
 dialog[open] { animation: pop var(--dur-base) var(--ease-out) both; }
 dialog::backdrop { background: var(--scrim); }
 #settings { width: min(660px, calc(100% - 24px)); height: min(474px, calc(100vh - 24px)); }
-.confirmation { width: min(380px, calc(100% - 32px)); padding: 18px; }
+.confirmation { width: min(400px, calc(100% - 24px)); max-height: calc(100vh - 16px); padding: 16px; overflow-y: auto; overflow-wrap: anywhere; }
+.export-preview { width: min(540px, calc(100vw - 20px)); max-height: calc(100vh - 16px); padding: 16px; overflow: auto; }
+.export-preview h2 { font: var(--text-title); }
+.export-preview textarea { width: 100%; font: var(--text-code); background: var(--surface); border: 1px solid var(--control); border-radius: var(--radius-8); padding: 10px; max-height: 42vh; min-height: 0; resize: none; }
+.export-preview .form-actions { justify-content: end; }
 .confirmation h2 { font: var(--text-title); letter-spacing: var(--tracking-title); }
-.confirmation p { margin: 6px 0 14px; color: var(--muted); line-height: 1.5; }
+.confirmation p { margin-top: 8px; color: var(--muted); line-height: 1.5; white-space: pre-line; }
+.dialog-review { min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 4px; }
+.dialog-review:focus-visible { outline-offset: -2px; border-radius: var(--radius-6); }
+.export-preview p { margin-top: var(--space-4); font: var(--text-ui); font-weight: 400; }
+.confirmation form.stack, .export-preview form.stack { max-height: calc(100vh - 52px); grid-template-rows: minmax(0, 1fr) auto; }
+.export-preview form.stack { grid-template-rows: auto minmax(0, 1fr) auto; }
 .confirmation .form-actions { justify-content: flex-end; gap: var(--space-6); }
+.confirmation.unsaved { width: min(436px, calc(100% - 24px)); max-height: calc(100vh - 16px); overflow-y: auto; }
+.confirmation.unsaved .danger { margin-inline-start: auto; }
+@media (max-width: 420px) {
+  .confirmation.unsaved { padding: 12px; }
+  .confirmation.unsaved p { margin: 4px 0; }
+  .confirmation.unsaved .form-actions { display: grid; grid-template-columns: 1fr auto; }
+  .confirmation.unsaved .danger { grid-column: 1 / -1; justify-self: start; margin: 0; }
+}
+@media (max-height: 320px) {
+  .confirmation, .confirmation.unsaved, .export-preview { padding: 9px; }
+  .confirmation form.stack, .export-preview form.stack { max-height: calc(100vh - 38px); gap: var(--space-4); }
+  .confirmation p { font: var(--text-ui); }
+  .export-preview p { font: var(--text-caption); }
+  .export-preview .form-actions button { padding-inline: var(--space-8); }
+}
 
 /* Generic app message view (app-level warnings and info notices) */
 .app-message { width: min(440px, calc(100% - 24px)); max-height: calc(100vh - 24px); }
@@ -36,8 +60,8 @@ dialog::backdrop { background: var(--scrim); }
 .app-message-steps li { display: flex; align-items: flex-start; gap: var(--space-8); color: var(--muted); font: var(--text-ui); font-weight: 400; line-height: 1.5; overflow-wrap: anywhere; }
 .app-message-step-num { display: inline-grid; place-items: center; flex: 0 0 auto; width: 20px; height: 20px; margin-top: 1px; border-radius: var(--radius-pill); background: var(--raised); color: var(--text); font: var(--text-kbd); }
 .app-message-command { margin: 0; }
-.app-message-command pre { padding: 8px 12px 10px; font-size: 12px; line-height: 1.5; }
-.app-message-details-body { margin-top: var(--space-8); padding-top: var(--space-8); border-top: 1px solid var(--border); max-height: 150px; overflow-y: auto; font-size: 12.5px; line-height: 1.5; scrollbar-width: thin; }
+.app-message-command pre { padding: 8px 12px 10px; font-size: var(--size-caption); line-height: 1.5; }
+.app-message-details-body { margin-top: var(--space-8); padding-top: var(--space-8); border-top: 1px solid var(--border); max-height: 150px; overflow-y: auto; font-size: var(--size-ui); line-height: 1.5; scrollbar-width: thin; }
 .app-message-status { flex-shrink: 0; padding: var(--space-8) 18px; border-top: 1px solid var(--border); color: var(--muted); font: var(--text-caption); }
 .app-message-status:empty { padding: 0; border: 0; }
 .app-message-status.error { color: var(--bad); }
@@ -45,15 +69,46 @@ dialog::backdrop { background: var(--scrim); }
 .lightbox { width: min(92vw, 960px); max-height: 90vh; }
 .lightbox-shell { display: flex; flex-direction: column; max-height: 90vh; }
 .lightbox-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: var(--space-8) var(--space-8) var(--space-8) var(--space-16); border-bottom: 1px solid var(--border); }
-.lightbox-head h2 { font: var(--text-title); font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lightbox-info { min-width: 0; }
+.lightbox-head button { flex-shrink: 0; }
+.lightbox-head h2 { font: var(--text-title); font-size: 1rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lightbox-body { display: grid; place-items: center; padding: 14px; overflow: auto; background: var(--surface); }
 .lightbox-body img { max-width: 100%; max-height: calc(90vh - 82px); object-fit: contain; border-radius: var(--radius-8); border: 1px solid var(--border); }
+
+.lightbox-body.actual-size { display: block; }
+.lightbox-body.actual-size img { max-width: none; max-height: none; }
+.lightbox-body:focus-visible { outline-offset: -3px; }
+.lightbox-head button[aria-pressed="true"] { background: var(--selected); color: var(--accent); }
 
 /* Settings shell */
 .settings-shell { display: flex; flex-direction: column; height: 100%; }
 .settings-head { display: flex; align-items: center; justify-content: space-between; padding: 12px 12px 6px 18px; }
-.settings-head h1 { font: var(--text-title); letter-spacing: var(--tracking-title); }
+.settings-head h1, .guide h2 { font: var(--text-title); letter-spacing: var(--tracking-title); }
+.settings-head .help-button { margin-inline-start: auto; font: var(--text-label); }
+@media (max-width: 480px) {
+  .help-button span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .settings-head { padding-inline: 10px; }
+}
+@media (max-width: 320px) {
+  .help-button kbd { display: none; }
+  .settings-head h1 { min-width: 0; overflow-wrap: anywhere; }
+}
+.guide { width: min(540px, calc(100% - 24px)); height: min(450px, calc(100vh - 16px)); }
+.guide[open] { display: flex; flex-direction: column; }
+.guide .settings-head { padding-block: 4px; }
+.guide input { flex-shrink: 0; margin-inline: 14px; padding: 6px 9px; min-height: 34px; background: var(--surface); border: 1px solid var(--control); border-radius: var(--radius-10); font: var(--text-ui); }
+.guide p { margin: 6px 16px; }
+.guide ul { overflow-y: auto; margin: 0; list-style: none; padding: 4px 10px 10px; scroll-padding-block: 5px; border-top: 1px solid var(--border); }
+.guide ul:focus-visible { outline-offset: -3px; }
+.guide li + li { border-top: 1px solid var(--border); }
+.guide li:not(:has(button)), .guide li button { width: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; text-align: left; padding: 8px; font: var(--text-ui); overflow-wrap: anywhere; }
+.guide li > span, .guide li button > span { flex: 1 1 48%; }
+.guide code { font: var(--text-code); color: var(--muted); }
+.guide kbd { min-height: 24px; line-height: 1.35; overflow-wrap: anywhere; }
+.guide svg { color: var(--accent); }
 .tabs { display: flex; gap: var(--space-2); flex-shrink: 0; margin: 0 14px; padding: 3px; overflow-x: auto; background: var(--raised); border-radius: var(--radius-12); scrollbar-width: none; }
+.section-picker { margin-inline: 12px; }
+.settings-shell .section-picker select { font-weight: 600; }
 .tabs button { flex: 0 0 auto; display: inline-flex; align-items: center; gap: var(--space-6); min-height: 32px; padding: 5px 11px; border: 0; border-radius: calc(var(--radius-12) - 3px); color: var(--muted); font: var(--text-ui); white-space: nowrap; transition: background-color var(--dur-base) var(--ease-out), color var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out); }
 .tabs button svg { width: 14px; height: 14px; }
 .tabs button:hover:not(:disabled) { color: var(--text); background: transparent; }
@@ -63,11 +118,11 @@ dialog::backdrop { background: var(--scrim); }
 .settings-status { padding: var(--space-8) var(--space-16); border-top: 1px solid var(--border); color: var(--muted); font: var(--text-caption); }
 .settings-status:empty { padding: 0; border: 0; }
 .settings-status.error { color: var(--bad); }
-.settings-shell h2 { font: var(--text-ui); font-size: 14px; font-weight: 600; }
+.settings-shell h2 { font: var(--text-ui); font-size: 1rem; font-weight: 600; }
 .settings-shell h3 { font: var(--text-ui); font-weight: 600; margin: 0; }
-.settings-shell label:not(.check):not(.mode-card) { display: grid; min-width: 0; gap: var(--space-4); color: var(--text); font-size: 12.5px; font-weight: 500; }
+.settings-shell label:not(.check):not(.mode-card) { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: var(--space-4); color: var(--text); font-size: var(--size-ui); font-weight: 500; }
 .settings-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), .settings-shell select, .settings-shell textarea, #filter-skills { background: var(--surface); color: var(--text); border: 1px solid var(--control); border-radius: var(--radius-12); padding: 6px 9px; min-height: 34px; min-width: 0; width: 100%; font: var(--text-ui); font-weight: 400; }
-.settings-shell select { appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
+.settings-shell select { overflow: hidden; text-overflow: ellipsis; appearance: none; padding-right: 28px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
 .settings-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):focus-visible, .settings-shell select:focus-visible, .settings-shell textarea:focus-visible, #filter-skills:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .settings-shell input:not([type="checkbox"]):not([type="radio"]):not([type="range"])[aria-invalid="true"] { border-color: var(--bad); }
 .settings-shell input[readonly] { background: var(--bar); color: var(--muted); cursor: default; }
@@ -82,7 +137,7 @@ option { background-color: var(--layer); color: var(--text); }
 .muted { color: var(--muted); font: var(--text-caption); line-height: 1.5; }
 .muted.error { color: var(--bad); }
 .field-error { margin: 0; font: var(--text-caption); line-height: 1.5; }
-.check { display: inline-flex; align-items: center; gap: var(--space-8); min-height: 24px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.check { display: inline-flex; align-items: center; gap: var(--space-8); min-height: 24px; color: var(--muted); font-size: var(--size-ui); cursor: pointer; }
 input[type="checkbox"] { margin: 0 2px; flex-shrink: 0; accent-color: var(--primary); }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .field-pair.align-center { align-items: center; }

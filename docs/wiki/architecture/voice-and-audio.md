@@ -61,7 +61,7 @@ All Fish Audio URLs are hard-pinned in [`crates/velt-core/src/audio/fish/mod.rs`
   - `hybrid`: Tap `< 300 ms` latches into toggle mode; hold `>= 300 ms` behaves as push-to-talk.
   - `auto_stop`: Local `earshot` VAD + `AutoStopTracker` (160 ms earcon grace, 80 ms voice onset, configurable silence `1200`/`1800`/`2600 ms`, 560 ms `"Finishing…"` cue, 8 s no-speech auto-cancel).
 - **Local DSP & UX:** Optional `sonora` APM (HPF + NS + AGC2 `AdaptiveDigital`), 24 kHz raised-cosine sine earcons (`Start` 520→680 Hz, `Stop` 600→440 Hz, `Cancel` 310→230 Hz), zero-PCM local guard (skips API call on dead/muted mic), `Right Ctrl + key` chord guard, `window.blur` safety release, and `execCommand("insertText")` so `Ctrl/Cmd+Z` natively undoes dictated text.
-- **6 `DictationShortcut` presets:** `primary_shift_v` (default), `primary_shift_space`, `ctrl_space`, `alt_space`, `right_ctrl`, `f8` — with automatic conflict detection against the global summon shortcut (`ui/lib/dom.ts::dictationShortcutConflict`).
+- **Dictation activation** — `disabled` (button only on first run) or one of six keyboard presets, `primary_shift_v` (legacy default), `primary_shift_space`, `ctrl_space`, `alt_space`, `right_ctrl`, `f8` — with automatic conflict detection against the global summon shortcut (`ui/lib/dom.ts::dictationShortcutConflict`).
 
 ### 3.2 Read-Aloud (`src-tauri/src/audio/read_aloud.rs`, `speaker.rs`)
 
@@ -116,6 +116,7 @@ flowchart LR
 Stored under `settings.audio` with `#[serde(default, deny_unknown_fields)]` ([`crates/velt-core/src/audio/settings.rs`](../../../crates/velt-core/src/audio/settings.rs)):
 
 - **TTS:** `tts_model` (`"s3-pro"`), `tts_latency` (`"balanced"`), `voice_id` (`""`), `voice_name` (`""`), `tts_speed` (`1.0`, `0.7..=1.5`), `drama_temperature` (`0.7`), `drama_top_p` (`0.7`), `expressive_cues` (`false`).
-- **Dictation:** `stt_language` (`None`), `dictation_mode` (`"toggle"`), `dictation_shortcut` (`"primary_shift_v"`), `dictation_silence_ms` (`1800`, `800..=5000`), `dictation_sounds` (`true`), `auto_send_dictation` (`false`).
+- **Dictation:** `stt_language` (`None`), `dictation_mode` (`"toggle"`), `dictation_shortcut` (the effective first-run value is `disabled` in the UI and API), `dictation_silence_ms` (`1800`, `800..=5000`), `dictation_sounds` (`true`), `auto_send_dictation` (`false`).
 - **Voice Call & Devices:** `voice_input_mode` (`"hands_free"`), `echo_cancellation` (`true`), `barge_in` (`true`), `stop_mic_on_hide` (`true`), `input_device` (`None`), `output_device` (`None`).
+- **Settings compatibility** — Velt 0.1.9 validates the nested audio object strictly. The optional top-level `dictation_button_only` preference disables the effective shortcut while retaining the last supported chord in `audio.dictation_shortcut`. New settings start with the button only. Previously saved settings that lack the flag keep their own shortcut. An older build still uses the stored chord and can drop newer preferences if it rewrites the file.
 - **Credential slot:** Vault/session slot `"fish-audio"` (`SettingsView.fish_audio_key_state: "saved" | "session" | "missing"`).

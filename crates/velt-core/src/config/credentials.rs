@@ -1,6 +1,6 @@
 use super::{
     FISH_AUDIO_SLOT, Secret,
-    profile::{Auth, Profile, SearchProvider},
+    profile::{Auth, Profile, Provider, SearchProvider},
     schema::SettingsView,
     store::{Config, validate_key},
 };
@@ -21,10 +21,34 @@ impl Config {
 
     pub fn save_profile(
         &self,
+        profile: Profile,
+        key: Option<Secret>,
+        session_only: bool,
+        clear_key: bool,
+    ) -> Result<SettingsView> {
+        self.save_profile_inner(profile, key, session_only, clear_key, None)
+    }
+
+    /// An explicit, session-only copy for a second model. References in the OS keychain
+    /// are bound to one profile and must never be copied or exposed to the webview.
+    pub fn add_model_with_session_key(
+        &self,
+        profile: Profile,
+        source: &str,
+    ) -> Result<SettingsView> {
+        if !profile.id.is_empty() || profile.provider == Provider::Compatible {
+            return Err(Error::message("error.connection_changed"));
+        }
+        self.save_profile_inner(profile, None, true, false, Some(source))
+    }
+
+    fn save_profile_inner(
+        &self,
         mut profile: Profile,
         key: Option<Secret>,
         session_only: bool,
         clear_key: bool,
+        source: Option<&str>,
     ) -> Result<SettingsView> {
         profile.normalize()?;
         if profile.id.is_empty() {
@@ -43,7 +67,18 @@ impl Config {
             && profile.auth != Auth::None
             && !clear_key
             && key.is_none();
-        let valid_key = key.filter(|_| profile.auth != Auth::None && !clear_key);
+        let valid_key = if let Some(source) = source {
+            // Resolve and check under the same lock as the write, including the workspace.
+            let origin = stored
+                .settings
+                .profiles
+                .iter()
+                .find(|p| p.id == source && p.binding() == profile.binding())
+                .ok_or_else(|| Error::message("error.connection_changed"))?;
+            Some(self.key(&stored, source, origin.credential.as_deref())?)
+        } else {
+            key.filter(|_| profile.auth != Auth::None && !clear_key)
+        };
         let staged = self.stage_key(
             valid_key.as_deref().map(String::as_str),
             session_only,
@@ -79,9 +114,28 @@ impl Config {
     }
 
     pub fn select_profile(&self, id: &str) -> Result<()> {
+        self.select_chat_profile(id, None)
+    }
+
+    pub(crate) fn selected_profile(&self) -> Option<Profile> {
+        let stored = self.stored.lock().unwrap();
+        stored
+            .settings
+            .profiles
+            .iter()
+            .find(|p| p.id == stored.settings.selected_profile)
+            .cloned()
+    }
+
+    pub(crate) fn select_chat_profile(&self, id: &str, expected: Option<&Profile>) -> Result<()> {
         self.update(|next| {
-            if !next.profiles.iter().any(|p| p.id == id) {
-                return Err(Error::message("error.connection_existing"));
+            let profile = next
+                .profiles
+                .iter()
+                .find(|p| p.id == id)
+                .ok_or_else(|| Error::message("error.connection_existing"))?;
+            if expected.is_some_and(|saved| !saved.same_route(profile)) {
+                return Err(Error::message("error.connection_changed"));
             }
             next.selected_profile = id.to_owned();
             Ok(())

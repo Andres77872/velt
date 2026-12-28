@@ -102,7 +102,7 @@ COMMIT;
 - **Diagnostics & observability:** Capture provider `x-request-id`, token usage (`input_tokens`, `output_tokens`, cached tokens), and request durations for debugging without logging prompts or secrets.
 - **OpenAI consulted sources:** Evaluate adding `web_search_call.action.sources` to OpenAI Responses `include` alongside `reasoning.encrypted_content`.
 - **Skills enhancements:** Optional bundled skills (`resource_dir()/skills/` with source-qualified IDs), displaying validation errors for malformed skill files instead of silently omitting them from `Skills::list()`, folder-bundle import, and revision-conflict diff/review UI on `error.skill_changed`.
-- **Other deferred ideas:** Settings export & full-conversation Markdown export; automatic oversized-image downscaling with chip indicator (currently rejects `> 4096 px` / `> 12 MP` / `> 6 MiB`); separate dev vs. prod vault namespaces; macOS `NSPanel` / Wayland Layer Shell escalation if ordinary windows regress on Spaces/overlays.
+- **Other deferred ideas** include settings export, exporting a full conversation, separate vault namespaces for development and production, and native window alternatives for macOS and Wayland. The working tree exports one reviewed exchange and can scale an oversized source image within bounded import limits.
 
 ---
 
@@ -117,21 +117,19 @@ COMMIT;
 
 ## 5. Minor Open UI/UX, Design System, and Accessibility Items
 
-1. **Bug — Citation preview card breaks WCAG 1.4.13 (`ui/styles/feed.css:40`):** `.cite-card` sets `pointer-events: none`, preventing `pointerenter`/`pointerleave` in `ui/features/feed.ts:566-567` from firing so users cannot hover onto the tooltip without it dismissing after 160 ms.
-2. **Bug — `flashCopied` rapid re-click (`ui/shell/status.ts:59-75`):** Clicking Copy again while `dataset.copied === "true"` captures `"Copied"` as `originalText`. Store the original label in `dataset.copyLabel` (or WeakMap metadata) before swapping.
-3. **Bug — Hardcoded English ARIA label (`ui/shell/template.ts:69`):** `#voice-dock` has hardcoded `aria-label="Voice call"` instead of a localized `data-label` key.
+1. **Citation previews** still need a live search with sources. Check movement from a reference to its preview, Escape, focus and target size. The earlier observation about pointer events in the stylesheet has no confirmation from a live search in the current build.
+2. **Resolved in the working tree** — Copy actions now keep a stable accessible name. A second activation restarts the visual timer. The missing-key indicator uses text and an icon. See [the reliability checks](../../211226_auditoria_ux_velt/FASE_1.md).
+3. **Localized in the working tree** — `#voice-dock` uses a localized label. Confirm call controls with real audio and assistive technology.
 4. **Missing ARIA attributes & announcements vs. Design System contract:**
-   - `confirmAction` (`ui/lib/dom.ts:267`) lacks `role="alertdialog"`; `.turn-feedback.failure` (`feed.ts:324`) lacks `role="alert"`; `#context-notice` (`template.ts:59`) lacks `role="status"`; `.followups` (`feed.ts:291`) lacks `role="group"` / `aria-labelledby`.
-   - Running steps `<summary>` (`feed.ts:241`) is not inside a polite live region, and `announce(t("app.reply_ready"))` (`composer.ts:247`) omits the source count.
-5. **WCAG 1.4.11 non-text border contrast drift:** After the Variant C palette update, 6 controls dropped below 3.0:1 boundary contrast:
-   - `.capabilities` (`ui/styles/settings-tabs.css:34`) lacks a `--control-subtle` border (`--bar` vs `--layer` = 1.06:1).
-   - `.profile-picker` (`composer.css:58`), `.chip-button` (`composer.css:36`), `.suggestion` (`shell.css:32`), `.src-pill` (`feed.css:78`), and `.code-block` (`feed.css:22`) use `--border` (1.32:1–1.45:1) instead of `--control-subtle` (≥ 3.31:1).
+   - Check errors and context notices with assistive technology. The related questions now form a named group.
+   - Completion announces the F6 reading path. Verify source counts with real search results. See [native access checks](../../211226_auditoria_ux_velt/FASE_2.md).
+5. **Control boundaries** use `--control-subtle` on capabilities, connection selection, composer chips, suggestions and code blocks. Measured against surface, bar and layer, the minimum contrast is 3.31∶1 in light mode and 3.89∶1 in dark mode. See the [native continuity checks](../../211226_auditoria_ux_velt/FASE_4.md).
+   - The sources pill and citation targets still need verification against actual search results.
    - Some compact voice controls (`voice.css`) sit at `24–32 px` height vs the `≥ 34 px` target guideline.
 6. **Design system & i18n polish:**
-   - Wire model-pill readiness dot (`.profile-picker::before` in `composer.css:60`) to switch from `--ok` to `--warn` when the selected connection has no API key.
-   - Format step durations (`feed.ts:42-44`) via `Intl.NumberFormat` so Spanish shows `4,2 s` instead of `4.2 s`; use `--font-mono` + `tabular-nums` on `.dictation-timer` (`voice.css:56`).
+   - Step durations and voice labels follow the interface language. Check the dictation timer with live audio.
    - Optionally convert Skills tab Enable/Disable button (`skills.ts:114`) to `role="switch"`, and wire or prune unused locale keys (`context.lines_one`, `context.lines_many`, `steps.show`, `steps.hide`, `citation.preview`, `key.complete`) and dead CSS (`.voice-dock-time`, `.cmd-thumb`).
    - Show live modifier preview (`Ctrl + Shift + …`) while holding keys in `GeneralTab` shortcut recorder (`ui/settings/tabs/general.ts:299`); guard `ToolsTab.renderToolsProfile` / `renderSearchKey` (`tools.ts:32,81`) with a generation check; align Spanish `error.vault_locked` wording (`locales/es.json:101`) verbatim with `"Usar solo en esta sesión"`.
    - Optional future enhancement: rounded transparent undecorated window (`16 px` corners on platforms supporting window transparency).
 7. **Shortcut parser test coverage (`src-tauri/src/desktop/mod.rs`):** Expand `Shortcut::from_str` unit tests to cover every token/chord emitted by `ui/lib/dom.ts::captureShortcut` (including macOS `Control+Option+Space`, `Cmd+K`, arrows, and punctuation).
-8. **Automated contrast / `axe-core` & manual assistive-tech QA:** Add a token-contrast verification script over `ui/styles/tokens.css` to `scripts/check.{sh,ps1}`, add Playwright + `axe-core` coverage (dark & light, `420 px` ES, `352×260` 200% zoom), and complete manual sign-off with Orca (Linux WebKitGTK), VoiceOver (macOS WKWebView), and NVDA/Narrator (Windows WebView2) — especially verifying `aria-activedescendant` announcements on `@`/`/` listboxes.
+8. **Accessibility verification** now includes local axe-core measurements and Orca checks for menus, completion and F6 in Linux WebKitGTK. Repository automation, live citations, participant testing, VoiceOver on macOS and NVDA or Narrator on Windows remain open.

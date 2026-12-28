@@ -1,9 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { Language } from "../lib/i18n";
 import type {
-  Appearance, AudioDevices, AudioSettings, Bootstrap, CatalogModel, ClipboardProbe, DictationMode, DictationResult,
+  Appearance, AudioDevices, AudioSettings, Bootstrap, CatalogModel, ChatChange, ClipboardProbe, DictationMode, DictationResult,
   FishTtsModel, ImportCommandsResult, Profile, PromptCommand, SaveCommandInput, SearchProvider, Session, Settings,
-  Skill, SkillFile, UpdateSnapshot, VoiceCatalogPage, VoiceInputMode, VoiceSnapshot,
+  Skill, SkillFile, TextSize, UpdateSnapshot, VoiceCatalogPage, VoiceInputMode, VoiceSnapshot,
 } from "../types";
 
 export interface ProfileDraftInput {
@@ -11,6 +11,7 @@ export interface ProfileDraftInput {
   key: string | null;
   sessionOnly: boolean;
   clearKey: boolean;
+  sessionKeySource?: string;
 }
 
 export interface AskInput {
@@ -23,6 +24,7 @@ export interface AskInput {
 export const ipc = {
   // Lifecycle
   bootstrap: () => invoke<Bootstrap>("bootstrap"),
+  announceAnswerReady: () => invoke<boolean>("announce_answer_ready"),
   hidePanel: () => invoke<void>("hide_panel"),
   quit: () => invoke<void>("quit"),
 
@@ -31,8 +33,13 @@ export const ipc = {
   getSession: () => invoke<Session>("get_session"),
   ask: (input: AskInput) => invoke<Session>("ask", { input }),
   retry: (withoutSearch: boolean) => invoke<Session>("retry", { withoutSearch }),
+  regenerate: (id: string) => invoke<Session>("regenerate", { id }),
+  previewExchange: (id: string) => invoke<string>("preview_exchange", { id }),
+  exportExchange: (id: string) => invoke<boolean>("export_exchange", { id }),
   stop: () => invoke<Session>("stop"),
   newChat: () => invoke<Session>("new_chat"),
+  previousChatMismatch: () => invoke<string | null>("previous_chat_mismatch"),
+  changeChat: (change: ChatChange, draft: string) => invoke<Session>("change_chat", { change, draft }),
   copyText: (value: string) => invoke<void>("copy_text", { value }),
   openCitation: (turnId: string | undefined, id: string | undefined) =>
     invoke<void>("open_citation", { turnId, id }),
@@ -50,7 +57,6 @@ export const ipc = {
 
   // Settings & Profiles
   saveProfile: (input: ProfileDraftInput) => invoke<Settings>("save_profile", { ...input }),
-  selectProfile: (id: string) => invoke<void>("select_profile", { id }),
   removeProfile: (id: string) => invoke<Settings>("remove_profile", { id }),
   saveSearchKey: (provider: SearchProvider, key: string | null, sessionOnly: boolean) =>
     invoke<Settings>("save_search_key", { provider, key, sessionOnly }),
@@ -61,9 +67,12 @@ export const ipc = {
   setShortcut: (shortcut: string) => invoke<void>("set_shortcut", { shortcut }),
   setLanguage: (language: Language) => invoke<Settings>("set_language", { language }),
   setFollowUps: (enabled: boolean) => invoke<Settings>("set_follow_ups", { enabled }),
+  setNotifyWhenHidden: (enabled: boolean) => invoke<Settings>("set_notify_when_hidden", { enabled }),
+  setHoldAnswerStart: (enabled: boolean) => invoke<Settings>("set_hold_answer_start", { enabled }),
   setAlwaysOnTop: (enabled: boolean) => invoke<Settings>("set_always_on_top", { enabled }),
   setHideOnBlur: (enabled: boolean) => invoke<Settings>("set_hide_on_blur", { enabled }),
   setAppearance: (appearance: Appearance) => invoke<Settings>("set_appearance", { appearance }),
+  setTextSize: (size: TextSize) => invoke<Settings>("set_text_size", { size }),
 
   // Updates
   checkForUpdates: () => invoke<UpdateSnapshot>("check_for_updates"),

@@ -2,6 +2,7 @@ mod audio;
 mod audio_io;
 mod commands;
 mod desktop;
+mod notifications;
 mod portable;
 mod state;
 mod tray;
@@ -17,9 +18,22 @@ use vault::NativeVault;
 use velt_core::{
     commands::{CommandUsageStore, Commands},
     config::Config,
+    locale::Language,
     session::Assistant,
     skills::Skills,
 };
+
+fn desktop_language() -> Language {
+    sys_locale::get_locales()
+        .find_map(
+            |locale| match locale.split('-').next()?.to_ascii_lowercase().as_str() {
+                "es" => Some(Language::Spanish),
+                "en" => Some(Language::English),
+                _ => None,
+            },
+        )
+        .unwrap_or_default()
+}
 
 fn activation_token(args: &[String]) -> Option<String> {
     args.iter()
@@ -56,13 +70,18 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::init())
         .setup(move |app| {
             let handle = app.handle().clone();
             let config_dir = app.path().app_config_dir()?;
             let local_data_dir = app.path().app_local_data_dir()?;
-            let config = Config::open(config_dir.join("settings.json"), Box::new(NativeVault))?;
+            let config = Config::open_with_language(
+                config_dir.join("settings.json"),
+                Box::new(NativeVault),
+                desktop_language(),
+            )?;
             let shortcut = config.view().shortcut;
             let always_on_top = config.always_on_top();
             let language = config.language();
@@ -70,12 +89,14 @@ pub fn run() {
             let prompt_commands = Commands::open(config_dir.join("commands.json"))?;
             let command_usage = CommandUsageStore::open(local_data_dir.join("command_usage.json"));
             let events = handle.clone();
+            let notices = notifications::AnswerNotices::default();
             let assistant = Arc::new(Assistant::with_commands(
                 config,
                 Skills::new(library),
                 prompt_commands,
                 command_usage,
                 move |event| {
+                    notices.observe(&events, &event);
                     let _ = events.emit_to("main", "assistant-event", event);
                 },
             )?);
@@ -85,6 +106,7 @@ pub fn run() {
             app.manage(Arc::clone(&updater));
             app.manage(audio);
             app.manage(Desktop::new(shortcut.clone(), always_on_top));
+            notifications::init(&handle);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(always_on_top);
                 desktop::attach_window_hooks(&handle, &window);
@@ -111,6 +133,9 @@ pub fn run() {
                 desktop::hide_window(window.app_handle());
             }
             WindowEvent::Focused(focused) => {
+                if *focused {
+                    notifications::dismiss(window.app_handle());
+                }
                 desktop::on_window_focus_changed(window.app_handle(), *focused);
             }
             WindowEvent::DragDrop(event) => {
@@ -126,8 +151,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::bootstrap,
+            commands::announce_answer_ready,
             commands::settings::save_profile,
-            commands::settings::select_profile,
             commands::settings::remove_profile,
             commands::settings::save_search_key,
             commands::settings::test_connection,
@@ -136,9 +161,12 @@ pub fn run() {
             commands::settings::set_shortcut,
             commands::settings::set_language,
             commands::settings::set_follow_ups,
+            commands::settings::set_notify_when_hidden,
+            commands::settings::set_hold_answer_start,
             commands::settings::set_always_on_top,
             commands::settings::set_hide_on_blur,
             commands::settings::set_appearance,
+            commands::settings::set_text_size,
             commands::updates::get_update_state,
             commands::updates::check_for_updates,
             commands::updates::set_auto_update_check,
@@ -151,8 +179,13 @@ pub fn run() {
             commands::chat::get_session,
             commands::chat::ask,
             commands::chat::retry,
+            commands::chat::regenerate,
+            commands::chat::preview_exchange,
+            commands::chat::export_exchange,
             commands::chat::stop,
             commands::chat::new_chat,
+            commands::chat::previous_chat_mismatch,
+            commands::chat::change_chat,
             commands::hide_panel,
             commands::quit,
             commands::audio::save_audio_settings,

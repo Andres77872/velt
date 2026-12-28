@@ -3,6 +3,7 @@ import { createAttachments } from "./features/attachments";
 import { createComposer } from "./features/composer";
 import type { AppContext } from "./features/context";
 import { createFeed } from "./features/feed";
+import { createNavigation } from "./features/navigation";
 import { createPopovers } from "./features/popovers";
 import { createShortcuts } from "./features/shortcuts";
 import { createVoiceCall } from "./features/voice/call";
@@ -14,7 +15,6 @@ import { announcePanelReady, subscribeDesktopEvents } from "./ipc/events";
 import { errorText, required, setBeforeModal } from "./lib/dom";
 import { localizeMarkup, setLanguage, t } from "./lib/i18n";
 import { SettingsPanel } from "./settings/panel";
-import type { SettingsTab } from "./settings/panel";
 import { createBlurGuard, hasWorkInView } from "./shell/blur_guard";
 import { observeDock } from "./shell/dock";
 import { createLauncher } from "./shell/launcher";
@@ -34,9 +34,9 @@ let panel: SettingsPanel | undefined;
 const ctx: AppContext = {
   dom,
 
-  showSettings(tab?: SettingsTab, profileId?: string, forSearch?: boolean) {
+  showSettings(tab, profileId, target) {
     popovers.showPopup(null);
-    void launcher.exit().then(() => panel?.show(tab, profileId, forSearch));
+    void launcher.exit().then(() => panel?.show(tab, profileId, target));
   },
   showUpdates() {
     popovers.showPopup(null);
@@ -84,11 +84,16 @@ const ctx: AppContext = {
   clearDraftTimer: () => composer.clearDraftTimer(),
   submit: () => composer.submit(),
   enableVision: () => composer.enableVision(),
-  newChat: (confirmed) => composer.newChat(confirmed),
+  newChat: () => navigation.newChat(),
+  restoreChat: () => navigation.restoreChat(),
+  switchProfile: (id) => navigation.switchProfile(id),
 
   renderFeed: (follow, relabel) => feed.renderFeed(follow, relabel),
   isFollowing: () => feed.isFollowing(),
-  revealLatest: () => feed.revealLatest(),
+  toggleFollow: () => feed.toggleFollow(),
+  reflowQuestions: () => feed.reflowQuestions(),
+  toggleReading: () => feed.toggleReading(),
+  leaveReading: () => feed.leaveReading(),
   syncReadAloudButtons: () => feed.syncReadAloudButtons(),
 
   showPopup: (which) => popovers.showPopup(which),
@@ -102,6 +107,7 @@ const ctx: AppContext = {
   handlePopupKeydown: (event) => popovers.handlePopupKeydown(event),
   handleCommandKeydown: (event) => popovers.handleCommandKeydown(event),
   attachFrom: (action) => popovers.attachFrom(action),
+  probeClipboardSoon,
 
   exitLauncher: () => launcher.exit(),
   async hidePanel() {
@@ -164,6 +170,7 @@ const dictation = createDictation(ctx);
 const voiceCall = createVoiceCall(ctx);
 const readAloud = createReadAloud(ctx);
 const composer = createComposer(ctx);
+const navigation = createNavigation(ctx);
 const shortcuts = createShortcuts(ctx, () => popovers.closeWithFocus());
 const launcher = createLauncher(ctx);
 
@@ -175,20 +182,30 @@ observeDock(dom.panelRoot, required(".composer-wrap"), (height) => {
 window.addEventListener("resize", () => launcher.onViewportResize());
 
 let probeTimer = 0;
-/** Clipboard type check (never its contents) on reveal and focus, for the offer chip and the @ menu. */
-function probeClipboardSoon() {
+let probeSequence = 0;
+/** Refresh offered types only. Copy and paste can change them without a focus event. */
+function probeClipboardSoon(used = false) {
   if (!isTauri()) return;
+  const sequence = ++probeSequence;
   window.clearTimeout(probeTimer);
   probeTimer = window.setTimeout(() => {
     void ipc.clipboardProbe().then((probe) => {
+      if (sequence !== probeSequence) return;
       const before = appState.clipboard;
-      if (before.image === probe.image && before.text === probe.text && before.change === probe.change) return;
-      appState.clipboard = { ...before, ...probe };
+      const usedChange = used ? probe.change : before.usedChange;
+      if (before.image === probe.image && before.text === probe.text && before.change === probe.change
+          && before.usedChange === usedChange) return;
+      appState.clipboard = { ...probe, usedChange };
       composer.renderComposer();
     }).catch(() => {});
   }, 150);
 }
-window.addEventListener("focus", probeClipboardSoon);
+window.addEventListener("focus", () => probeClipboardSoon());
+for (const name of ["copy", "cut"]) {
+  document.addEventListener(name, (event) => {
+    if (event.isTrusted && !document.querySelector("dialog[open]")) probeClipboardSoon();
+  });
+}
 
 const blurGuard = createBlurGuard();
 blurGuard.bind();
@@ -233,7 +250,7 @@ async function initialize() {
     onPanelRevealed: (opening) => {
       appState.lastRevealedAt = performance.now();
       blurGuard.reset(false);
-      if (!document.querySelector("dialog[open]")) dom.question.focus();
+      if (!document.querySelector("dialog[open]") && !dom.panelRoot.classList.contains("reading")) dom.question.focus();
       probeClipboardSoon();
       // Only the global shortcut asks for the quick input; the tray and a launch ask for the panel.
       // `focus` brings an already-visible window forward without reshaping it.
@@ -275,6 +292,7 @@ async function initialize() {
   const data = await ipc.bootstrap();
   appState.session = data.session.sequence >= appState.session.sequence ? data.session : appState.session;
   appState.settings = data.settings;
+  document.documentElement.dataset.textSize = data.settings.text_size;
   applyAppearance(appState.settings.appearance);
   setLanguage(appState.settings.language);
   localizeMarkup(dom.root);
