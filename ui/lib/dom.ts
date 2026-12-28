@@ -2,7 +2,7 @@ import {
   ArrowDown, ArrowUp, ArrowUpRight, AudioLines, BookOpen, Check, ChevronDown, CircleAlert, CircleDot,
   Clipboard, ClipboardPaste, Copy, CornerDownRight, Download, ExternalLink, FileText, Globe, Hand, Image, Info,
   Keyboard, KeyRound, Languages, Lightbulb, LoaderCircle, Maximize2, Mic, MicOff, Minimize2, Monitor, Moon,
-  Paperclip, Pause, Pencil, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Square, Sun, Terminal, Timer,
+  MessagesSquare, Paperclip, Pause, Pencil, Phone, PhoneOff, Pin, Play, Plug, Plus, RefreshCw, RotateCcw, Settings2, Sparkles, Square, Sun, Terminal, Timer,
   Trash2, TriangleAlert, Volume2, VolumeX, X,
   createElement,
 } from "lucide";
@@ -18,6 +18,7 @@ const glyphs = {
   "file-text": FileText, globe: Globe, hand: Hand, image: Image, info: Info, keyboard: Keyboard, "key-round": KeyRound,
   languages: Languages, lightbulb: Lightbulb, "loader-circle": LoaderCircle, "maximize-2": Maximize2, mic: Mic,
   "mic-off": MicOff, "minimize-2": Minimize2, monitor: Monitor,
+  "messages-square": MessagesSquare, phone: Phone, "phone-off": PhoneOff,
   moon: Moon, paperclip: Paperclip, pause: Pause, pencil: Pencil, pin: Pin, play: Play, plug: Plug, plus: Plus, "refresh-cw": RefreshCw,
   "rotate-ccw": RotateCcw, "settings-2": Settings2, sparkles: Sparkles, square: Square, sun: Sun,
   terminal: Terminal, timer: Timer, "trash-2": Trash2, "triangle-alert": TriangleAlert,
@@ -207,9 +208,11 @@ function dictationChord(shortcut: DictationShortcut): string | null {
 export function dictationShortcutConflict(dictation: DictationShortcut, global: Shortcut): string | null {
   const chord = dictationChord(dictation);
   if (!chord) return null;
-  const effective = global.effective && shortcutChord(global.effective) ? global.effective : null;
-  const bound = effective ?? global.requested;
-  return shortcutChord(bound) === chord ? bound : null;
+  for (const binding of [global, global.call]) {
+    const bound = binding.effective && shortcutChord(binding.effective) ? binding.effective : binding.requested;
+    if (shortcutChord(bound) === chord) return bound;
+  }
+  return null;
 }
 
 export const MODIFIER_CODES = new Set([

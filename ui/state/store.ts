@@ -92,6 +92,7 @@ export const appState: AppState = {
     selected_profile: "",
     search_key_states: { brave: "missing", serper: "missing", exa: "missing", tavily: "missing" },
     shortcut: "Ctrl+Shift+Space",
+    call_shortcut: "Ctrl+Alt+Space",
     disabled_skills: [],
     updates: { auto_check: true, skipped_version: null, last_checked_at: null },
     audio: {
@@ -140,7 +141,10 @@ export const appState: AppState = {
   },
   skills: [],
   commands: [],
-  shortcut: { requested: "Ctrl+Shift+Space", effective: null, detail: { key: "shortcut.binding" } },
+  shortcut: {
+    requested: "Ctrl+Shift+Space", effective: null, detail: { key: "shortcut.binding" },
+    call: { requested: "Ctrl+Alt+Space", effective: null, detail: { key: "shortcut.binding" } },
+  },
   updateSnapshot: {
     current_version: "0.1.1",
     install_kind: "other",

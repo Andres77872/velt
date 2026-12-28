@@ -40,6 +40,8 @@ pub(super) struct Settings {
     pub(super) search_credentials: BTreeMap<SearchProvider, String>,
     #[serde(default = "default_shortcut")]
     pub(super) shortcut: String,
+    #[serde(default = "default_call_shortcut")]
+    pub(super) call_shortcut: String,
     /// Which [`DEFAULT_SHORTCUT`] `shortcut` was last reconciled with. Files written before the
     /// field existed read as 0.
     #[serde(default)]
@@ -79,6 +81,10 @@ fn default_shortcut() -> String {
     DEFAULT_SHORTCUT.to_owned()
 }
 
+fn default_call_shortcut() -> String {
+    super::DEFAULT_CALL_SHORTCUT.to_owned()
+}
+
 fn default_hide_on_blur() -> bool {
     true
 }
@@ -93,6 +99,7 @@ impl Default for Settings {
             brave_credential: None,
             search_credentials: BTreeMap::new(),
             shortcut: default_shortcut(),
+            call_shortcut: default_call_shortcut(),
             shortcut_revision: SHORTCUT_REVISION,
             disabled_skills: vec![],
             updates: UpdateSettings::default(),
@@ -124,6 +131,7 @@ pub struct SettingsView {
     pub selected_profile: String,
     pub search_key_states: BTreeMap<SearchProvider, &'static str>,
     pub shortcut: String,
+    pub call_shortcut: String,
     pub disabled_skills: Vec<String>,
     pub updates: UpdateSettings,
     pub audio: AudioSettings,

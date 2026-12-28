@@ -26,6 +26,8 @@ function syncDictationTimers(elapsedMs: number) {
 export function createVoiceChrome(ctx: AppContext) {
   let dictationVisualizer: AudioVisualizer | null = null;
   let callVisualizer: AudioVisualizer | null = null;
+  let callTimer = 0;
+  let callStartMs = 0;
   let dictationStartMs = 0;
   let dictationTimer = 0;
 
@@ -98,7 +100,7 @@ export function createVoiceChrome(ctx: AppContext) {
     const inAnyRecording = inlinePtt || inBarDictation;
     const inCancelZone = Boolean(inlinePtt && dictationSession?.cancelZone);
     const keys = required("#mode-keys");
-    const hint = inCall ? t("voice.footer_call", { shortcut: primaryShortcut(`${t("key.shift")}+L`) })
+    const hint = inCall ? ""
       : inAnyRecording || inTranscribing ? t("voice.footer_dictate")
       : voice.mode === "read_aloud" ? t("voice.footer_speech")
       : appState.session.active_id ? t("app.stop_or_hide", { shortcut: primaryShortcut(".") }) : "";
@@ -112,6 +114,9 @@ export function createVoiceChrome(ctx: AppContext) {
 
     dock.hidden = !inCall;
     if (!inCall) {
+      window.clearInterval(callTimer);
+      callTimer = 0;
+      pill.removeAttribute("title");
       caption.hidden = true;
       caption.textContent = "";
       callVisualizer?.stop();
@@ -180,36 +185,58 @@ export function createVoiceChrome(ctx: AppContext) {
     }
 
     if (inCall) {
+      const ptt = voice.input_mode === "push_to_talk";
+      const connecting = voice.phase === "connecting";
+      const ending = !connecting && !voice.mic_active;
+      const busy = ["speaking", "thinking", "tool_running"].includes(voice.phase);
+      const phase = ending ? "ending" : voice.phase;
       pill.hidden = false;
-      pill.dataset.phase = voice.phase;
-      pillText.textContent = voice.muted
-        ? t("voice.state_muted")
-        : t("voice.call_live", { model: voice.model });
+      pill.dataset.phase = voice.muted ? "muted" : phase;
+      pill.title = t("voice.call_live", { model: voice.model });
+      if (connecting) pillText.textContent = "0:00";
+      else if (!callTimer) {
+        callStartMs = performance.now();
+        const tick = () => { pillText.textContent = formatElapsed(performance.now() - callStartMs); };
+        tick();
+        callTimer = window.setInterval(tick, 1000);
+      }
 
-      const stateLabel = voice.status ? messageText(voice.status) : t("voice.state_listening");
+      dock.dataset.phase = phase;
+      dock.classList.toggle("ptt-held", voice.ptt_active);
+      const stateLabel = ending ? t("voice.state_ending")
+        : voice.ptt_active ? t("voice.call_ptt_speaking")
+        : ptt && !voice.muted && voice.phase === "listening" ? t("voice.call_ptt_ready")
+        : voice.status ? messageText(voice.status) : t("voice.state_listening");
       required("#voice-dock-state").textContent = stateLabel;
-      required("#voice-dock-hint").textContent = voice.input_mode === "push_to_talk"
-        ? t("voice.ptt_hint")
-        : t("voice.handsfree_hint");
+      const callHint = required("#voice-dock-hint");
+      callHint.textContent = !voice.mic_active ? t("voice.call_mic_off")
+        : voice.muted ? t("voice.call_muted_hint")
+        : ptt && !voice.ptt_active ? t("voice.ptt_hint")
+        : busy ? t("voice.call_speaking_hint") : t("voice.handsfree_hint");
+      if (voice.muted || !voice.mic_active) caption.hidden = true;
+      callHint.hidden = !caption.hidden;
 
       const muteBtn = required<HTMLButtonElement>("#voice-mute-btn");
-      muteBtn.setAttribute("aria-pressed", String(voice.muted));
-      const muteLabel = t(voice.muted ? "voice.unmute" : "voice.mute");
-      muteBtn.title = muteLabel;
-      muteBtn.innerHTML = `${icon(voice.muted ? "mic-off" : "mic")}<span id="voice-mute-label">${escape(t("voice.mute"))}</span>`;
+      muteBtn.disabled = !voice.mic_active;
+      muteBtn.classList.toggle("is-muted", voice.muted);
+      muteBtn.setAttribute("aria-label", t(voice.muted ? "voice.unmute" : "voice.mute"));
+      muteBtn.title = `${t(voice.muted ? "voice.unmute" : "voice.mute")} · ${primaryShortcut(`${t("key.shift")}+M`)}`;
+      muteBtn.innerHTML = `<span class="call-icon">${icon(voice.muted ? "mic-off" : "mic")}</span><span>${escape(t(voice.muted ? "voice.call_unmute" : "voice.call_mute"))}</span>`;
 
-      required("#voice-mode-auto").setAttribute("aria-pressed", String(voice.input_mode === "hands_free"));
-      required("#voice-mode-ptt").setAttribute("aria-pressed", String(voice.input_mode === "push_to_talk"));
-
+      for (const id of ["auto", "ptt"]) {
+        const button = required<HTMLButtonElement>(`#voice-mode-${id}`);
+        button.setAttribute("aria-pressed", String(ptt === (id === "ptt")));
+        button.disabled = !voice.mic_active;
+      }
       const callPttBtn = required<HTMLButtonElement>("#voice-ptt-hold-btn");
-      callPttBtn.hidden = voice.input_mode !== "push_to_talk" || voice.muted;
+      callPttBtn.hidden = !ptt || voice.muted || !voice.mic_active;
       callPttBtn.setAttribute("aria-pressed", String(voice.ptt_active));
-      callPttBtn.classList.toggle("ptt-active", voice.ptt_active);
       required("#voice-ptt-hold-label").textContent = t(voice.ptt_active ? "voice.call_ptt_speaking" : "voice.call_ptt_hold");
 
-      required("#voice-interrupt-btn").hidden = !["speaking", "thinking", "tool_running"].includes(voice.phase);
-      dock.dataset.phase = voice.phase;
-      dock.classList.toggle("ptt-held", voice.ptt_active);
+      const interrupt = required<HTMLButtonElement>("#voice-interrupt-btn");
+      interrupt.disabled = !busy;
+      interrupt.title = `${t("voice.interrupt")} · Esc`;
+      required("#voice-end-btn").title = t("voice.footer_call", { shortcut: primaryShortcut(`${t("key.shift")}+L`) });
     } else if (inAnyRecording) {
       pill.hidden = false;
       pill.dataset.phase = inCancelZone ? "muted" : "recording";
@@ -236,14 +263,12 @@ export function createVoiceChrome(ctx: AppContext) {
       return;
     }
     if (ev.kind === "live_caption") {
-      // Calls keep the transcript as real turns ("Spoken" question bubbles); the words still being
-      // recognised show in the dock's hint line instead of a separate caption row.
-      required("#voice-caption").hidden = true;
       if (appState.voice.mode !== "call") return;
-      const hint = required("#voice-dock-hint");
-      const text = ev.text.trim();
-      if (text && !ev.is_final) hint.textContent = `“${text}”`;
-      else renderVoiceChrome();
+      const caption = required("#voice-caption");
+      const text = ev.is_final || appState.voice.muted ? "" : ev.text.trim();
+      caption.textContent = text;
+      caption.hidden = !text;
+      required("#voice-dock-hint").hidden = Boolean(text);
       return;
     }
     if (ev.kind === "dictation_complete") {
@@ -284,6 +309,9 @@ export function createVoiceChrome(ctx: AppContext) {
       }
     }
     ctx.renderComposer();
+    if (prev.mode === "call" && appState.voice.mode === "idle" && !document.querySelector("dialog[open]")) {
+      ctx.dom.question.focus({ preventScroll: true });
+    }
     if (
       prev.mode === "dictation"
       && appState.voice.mode === "idle"

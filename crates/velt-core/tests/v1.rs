@@ -801,8 +801,20 @@ fn global_shortcut_defaults_to_ctrl_shift_space() {
 
     let (_root, _, missing) = open_with_shortcut(json!({}));
     assert_eq!(missing.view().shortcut, "Ctrl+Shift+Space");
+    assert_eq!(missing.view().call_shortcut, "Ctrl+Alt+Space");
     let (_root, _, blank) = open_with_shortcut(json!({"shortcut": "  ", "shortcut_revision": 1}));
     assert_eq!(blank.view().shortcut, "Ctrl+Shift+Space");
+}
+
+#[test]
+fn disabling_the_call_shortcut_preserves_the_text_shortcut_after_restart() {
+    let (_root, path, config) = open_with_shortcut(json!({}));
+    config
+        .set_shortcuts(config.view().shortcut, Some(String::new()))
+        .unwrap();
+    let reloaded = Config::open(path, Box::new(TestVault::default())).unwrap();
+    assert!(reloaded.view().call_shortcut.is_empty());
+    assert_eq!(reloaded.view().shortcut, "Ctrl+Shift+Space");
 }
 
 #[test]

@@ -10,8 +10,8 @@
   button.search-toggle svg { display: none; }
   .suggestion-cmd:nth-child(n+2) { display: none; }
   .step-meta { display: none; }
-  .voice-dock-controls .secondary span, .voice-end-btn span, .dictation-actions .primary span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .voice-dock-controls .secondary, .voice-end-btn, .dictation-actions .primary { position: relative; padding-inline: 8px; }
+  .dictation-actions .primary span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .dictation-actions .primary { position: relative; padding-inline: 8px; }
   .voice-pill { max-width: 38%; padding-inline: 8px; }
   .ptt-inline .dictation-hint:not(.cancel-text), .dictation-bar:not(.transcribing) .dictation-hint { display: none; }
   .foot-mode-button #dictation-mode-label, .launcher-expand > span { display: none; }
@@ -140,10 +140,6 @@
   .composer textarea, .panel[data-state="ready"] .composer textarea, .panel[data-state="setup"] .composer textarea { min-height: 36px; max-height: 54px; font-size: 1rem; padding: 6px 10px 3px; }
   .composer-actions { min-height: 36px; padding: 3px 6px; flex-wrap: nowrap; }
   .attachments { max-height: 44px; padding: 4px 6px 2px; }
-  .voice-dock { padding: 6px 8px; gap: 6px; }
-  .voice-dock-top { min-height: 24px; gap: 8px; }
-  .voice-dock-meta small { display: none; }
-  .voice-orb { height: 26px; width: 52px; }
   .dictation-bar { min-height: 36px; padding: 3px 6px; }
   .panel[data-state="ready"] .ready-intro, .suggestion-cmd { display: none; }
   .suggestions { margin-top: 6px; }
@@ -165,4 +161,46 @@
   .connection-layout { display: block; height: auto; }
   .connection-form { display: block; }
   .connection-fields { overflow: visible; }
+}
+
+/* Compact call dimensions must be independent of the height we ask the OS for. */
+@media (max-width: 620px) {
+  .call-signal { width: 70px; height: 52px; border-radius: 18px; }
+  .call-signal .voice-canvas { width: 62px; height: 36px; }
+  .call-identity { gap: 10px; }
+  .call-tip { display: none; }
+  button.call-control { width: 5.5rem; }
+  .call-info strong { font-size: 1.2rem; }
+}
+@media (max-width: 530px) {
+  .panel.in-call .composer-wrap { padding-inline: 10px; }
+  .voice-dock { padding-inline: 8px; }
+  .call-main { flex-direction: column; align-items: stretch; gap: 6px; }
+  .call-identity { flex: auto; }
+  .voice-dock-controls { justify-content: space-evenly; }
+  .call-control .call-icon { width: 40px; height: 40px; }
+  .call-options { gap: 6px; }
+  .voice-ptt-hold-btn { flex: 1 0 100%; justify-content: center; order: 1; }
+  #voice-view-btn span { display: none; }
+  .voice-dock .voice-mode-toggle button { padding-inline: 6px; }
+}
+@media (max-width: 375px) {
+  .in-call .bar { padding-inline: 6px; gap: 2px; }
+  .in-call .bar .wordmark > span:last-child, .in-call .divider { display: none; }
+  .voice-mode-toggle { flex: 1; }
+  .voice-mode-toggle button { flex: auto; }
+  button.call-control { width: auto; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .panel.in-call .bar .icon-button, #voice-view-btn { padding: 0; width: 28px; justify-content: center; }
+}
+@media (max-height: 320px) {
+  .panel.in-call:not(.compact-call) .voice-dock { gap: 4px; padding-block: 4px; }
+  .in-call:not(.compact-call) .call-options { padding-top: 3px; }
+  .in-call:not(.compact-call) .call-signal { display: none; }
+  .in-call:not(.compact-call) .call-main { flex-direction: row; align-items: center; }
+  .in-call:not(.compact-call) .call-identity { flex: 1; }
+  .in-call:not(.compact-call) .call-info strong { font-size: 1rem; }
+  .in-call:not(.compact-call) .call-info #voice-dock-hint { display: none; }
+  .in-call:not(.compact-call) .call-control { width: 36px; }
+  .in-call:not(.compact-call) .call-icon { width: 34px; height: 34px; }
+  .in-call:not(.compact-call) .call-control > span:last-child { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }

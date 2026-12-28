@@ -188,7 +188,9 @@ impl Assistant {
         frozen.display_question = composed.shown;
         frozen.attachment_names = composed.names;
         frozen.spoken_ms = ask.spoken_ms;
-        state.draft.clear();
+        if !ask.voice_mode {
+            state.draft.clear();
+        }
         state.attachments.clear();
         Ok(Self::start(&mut state, frozen, false))
     }
@@ -225,6 +227,9 @@ impl Assistant {
                     search_provider = Some(provider);
                 }
             }
+        }
+        if voice_mode && functions {
+            tools.push(Tool::EndCall);
         }
         let expressive_cues = voice_mode && self.config.audio_settings().expressive_cues;
         Ok(Frozen {
@@ -390,6 +395,7 @@ impl Assistant {
             steps: Vec::new(),
             follow_ups: Vec::new(),
             voice_mode: frozen.voice_mode,
+            end_call: false,
             spoken_ms: frozen.spoken_ms,
         };
         turn.open_step("connecting", Message::new("steps.connected"), None);

@@ -356,12 +356,14 @@ export function createShortcuts(
           }
         }
       }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j" && appState.launcher) {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === "j"
+        && (appState.launcher || appState.voice.mode === "call")) {
         event.preventDefault();
         if (!event.repeat) {
           void task(async () => {
             ctx.showPopup(null);
             await ctx.exitLauncher();
+            if (appState.voice.mode === "call") return;
             ctx.sizeQuestion();
             ctx.dom.question.focus();
           });

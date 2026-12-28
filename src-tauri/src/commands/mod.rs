@@ -10,7 +10,7 @@ use crate::{
     desktop,
     state::{Bootstrap, Managed, ManagedAudio, ManagedUpdater, worker},
 };
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use velt_core::{Error, Result};
 
 #[tauri::command]
@@ -31,6 +31,10 @@ pub(crate) async fn bootstrap(
             commands: app.list_commands(),
             settings,
             shortcut: desktop::status(&handle),
+            initial_call: handle
+                .state::<desktop::Desktop>()
+                .initial_call
+                .swap(false, std::sync::atomic::Ordering::AcqRel),
             update: updater.snapshot(),
             voice: audio.snapshot(),
         })

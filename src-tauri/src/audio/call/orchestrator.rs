@@ -44,10 +44,30 @@ pub(super) fn should_block_asr_interrupt(
 struct TurnStateSummary {
     state: &'static str,
     answer: String,
+    end_call: bool,
     status: Option<Message>,
 }
 
+/// Explicit device controls also work on profiles without function calling.
+/// Only accept a whole command, never a matching fragment in a conversation.
+fn is_hangup_command(text: &str) -> bool {
+    let command = text
+        .trim_matches(|c: char| c.is_whitespace() || matches!(c, '.' | '!' | '¡'))
+        .to_lowercase();
+    matches!(
+        command.as_str(),
+        "cuelga"
+            | "cuelga la llamada"
+            | "termina la llamada"
+            | "finaliza la llamada"
+            | "hang up"
+            | "end the call"
+            | "end call"
+    )
+}
+
 trait CallHost: Send + Sync {
+    fn stop_capture(&self);
     fn language(&self) -> Language;
     fn expressive_cues(&self) -> bool;
     fn is_speaker_playing(&self) -> bool;
@@ -67,6 +87,7 @@ trait CallHost: Send + Sync {
 }
 
 struct LiveCallHost {
+    capture_cancel: CancellationToken,
     service: Arc<AudioService>,
     handle: AppHandle,
     key: String,
@@ -74,12 +95,35 @@ struct LiveCallHost {
 }
 
 impl CallHost for LiveCallHost {
+    fn stop_capture(&self) {
+        self.capture_cancel.cancel();
+        {
+            let mut state = self.service.state.lock().unwrap();
+            if !state
+                .call
+                .as_ref()
+                .is_some_and(|call| Arc::ptr_eq(&call.speaker, &self.speaker))
+            {
+                return;
+            }
+            state.snapshot.mic_active = false;
+            state.snapshot.ptt_active = false;
+            state.snapshot.status = Some(Message::new("voice.state_ending"));
+        }
+        self.service.emit_state(&self.handle);
+        crate::tray::sync_tray_menu(&self.handle);
+    }
+
     fn language(&self) -> Language {
         self.service.assistant.config.language()
     }
 
     fn expressive_cues(&self) -> bool {
-        self.service.assistant.config.audio_settings().expressive_cues
+        self.service
+            .assistant
+            .config
+            .audio_settings()
+            .expressive_cues
     }
 
     fn is_speaker_playing(&self) -> bool {
@@ -110,6 +154,7 @@ impl CallHost for LiveCallHost {
             .map(|t| TurnStateSummary {
                 state: t.state,
                 answer: t.answer,
+                end_call: t.end_call,
                 status: t.status,
             })
     }
@@ -182,6 +227,7 @@ async fn run_call_orchestrator_loop<H: CallHost>(
     timeouts: CallTimeouts,
 ) -> Option<Message> {
     let mut active_turn_id: Option<String> = None;
+    let mut ending = false;
     let mut active_tts_tx: Option<mpsc::UnboundedSender<TtsFeed>> = None;
     let mut active_tts_cancel: Option<CancellationToken> = None;
     let mut active_tts_gen: Option<u64> = None;
@@ -281,6 +327,9 @@ async fn run_call_orchestrator_loop<H: CallHost>(
     };
 
     loop {
+        if ending && active_tts_gen.is_none() {
+            break;
+        }
         assistant_busy.store(
             active_turn_id.is_some() || active_tts_gen.is_some(),
             Ordering::Release,
@@ -304,6 +353,9 @@ async fn run_call_orchestrator_loop<H: CallHost>(
             }
 
             Some(_) = interrupt_rx.recv() => {
+                if ending {
+                    break;
+                }
                 last_activity = Instant::now();
                 ignore_asr_until = None;
                 cancel_tts(
@@ -339,6 +391,12 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                     exit_error = Some(Message::new("error.audio_device"));
                     break;
                 }
+                // Finished arrives after playback drains. Only this generation
+                // can finish the farewell. An interrupt above can skip it.
+                if ending {
+                    exit_error = error;
+                    break;
+                }
                 if !barge_in && active_turn_id.is_none() {
                     ignore_asr_until = Some(Instant::now() + Duration::from_millis(300));
                 }
@@ -358,7 +416,7 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                 }
             }
 
-            bridge_ev = asr_event_rx.recv() => {
+            bridge_ev = asr_event_rx.recv(), if !ending => {
                 let Some(bridge_ev) = bridge_ev else {
                     if !cancel.is_cancelled() {
                         exit_error = Some(Message::new("error.stream_interrupted"));
@@ -399,13 +457,11 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                 );
                 match ev {
                     fish::AsrRealtimeEvent::SpeechStart if !block_asr_interrupt => {
-                        last_activity = Instant::now();
-                        speech_started_at.get_or_insert(last_activity);
+                        speech_started_at.get_or_insert_with(Instant::now);
                     }
                     fish::AsrRealtimeEvent::UserTurnTaken => {
                         if !block_asr_interrupt {
-                            last_activity = Instant::now();
-                            speech_started_at.get_or_insert(last_activity);
+                            speech_started_at.get_or_insert_with(Instant::now);
                         }
                         if barge_in
                             && (host.is_speaker_playing()
@@ -433,9 +489,9 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                         if block_asr_interrupt {
                             continue;
                         }
-                        last_activity = Instant::now();
-                        speech_started_at.get_or_insert(last_activity);
-                        if !text.is_empty() {
+                        speech_started_at.get_or_insert_with(Instant::now);
+                        if filter::has_call_content(&text) {
+                            last_activity = Instant::now();
                             host.emit_caption(text, false);
                         }
                     }
@@ -444,7 +500,8 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                             .take()
                             .map(|start| start.elapsed().as_millis() as u64)
                             .filter(|&ms| ms > 0);
-                        if !user_turn || text.trim().is_empty() || block_asr_interrupt {
+                        if !user_turn || block_asr_interrupt || !filter::has_call_content(&text) {
+                            host.emit_caption(String::new(), true);
                             continue;
                         }
                         last_activity = Instant::now();
@@ -458,6 +515,9 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                         );
                         if active_turn_id.take().is_some() {
                             host.stop_assistant();
+                        }
+                        if is_hangup_command(&text) {
+                            break;
                         }
                         tts_failed_for_turn = false;
                         lagged_turn = false;
@@ -508,7 +568,7 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                 }
             }
 
-            ev_res = lifecycle_rx.recv() => {
+            ev_res = lifecycle_rx.recv(), if !ending => {
                 match ev_res {
                     Ok(ev) => match ev {
                         TurnLifecycle::Delta { id, text }
@@ -579,11 +639,15 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                                 }
                             });
                         }
-                        TurnLifecycle::Complete { id, answer }
+                        TurnLifecycle::Complete { id, answer, end_call }
                             if active_turn_id.as_deref() == Some(id.as_str()) =>
                         {
                             last_activity = Instant::now();
                             active_turn_id = None;
+                            ending = end_call;
+                            if ending {
+                                host.stop_capture();
+                            }
                             finish_turn_speech(
                                 asr_ctrl_tx,
                                 tts_done_tx,
@@ -647,6 +711,10 @@ async fn run_call_orchestrator_loop<H: CallHost>(
                                         &mut active_tts_gen,
                                         asr_ctrl_tx,
                                     );
+                                    ending = turn.as_ref().is_some_and(|t| t.end_call);
+                                    if ending {
+                                        host.stop_capture();
+                                    }
                                     let answer = turn.map(|t| t.answer).unwrap_or_default();
                                     finish_turn_speech(
                                         asr_ctrl_tx,
@@ -754,6 +822,7 @@ impl AudioService {
         speaker: Arc<SpeakerHandle>,
         assistant_busy: Arc<AtomicBool>,
         asr_turn_open: Arc<AtomicBool>,
+        capture_cancel: CancellationToken,
         cancel: CancellationToken,
     ) {
         let (asr_ctrl_tx, asr_ctrl_rx) = mpsc::channel::<AsrCtrl>(32);
@@ -775,6 +844,7 @@ impl AudioService {
 
         let mut lifecycle_rx = self.assistant.subscribe_lifecycle();
         let host = LiveCallHost {
+            capture_cancel,
             service: self.clone(),
             handle: handle.clone(),
             key,
@@ -888,6 +958,10 @@ mod tests {
     }
 
     impl CallHost for MockCallHost {
+        fn stop_capture(&self) {
+            self.update_state(|snap| snap.mic_active = false);
+        }
+
         fn language(&self) -> Language {
             Language::English
         }
@@ -948,6 +1022,104 @@ mod tests {
             }
             (tx, cancel)
         }
+    }
+
+    #[test]
+    fn hangup_requires_a_whole_command() {
+        for command in ["¡Cuelga!", "Cuelga la llamada.", "Hang up."] {
+            assert!(is_hangup_command(command));
+        }
+        for text in [
+            "No cuelgues.",
+            "¿Qué significa la frase «cuelga la llamada»?",
+            "Gracias, eso es todo.",
+        ] {
+            assert!(!is_hangup_command(text));
+        }
+    }
+
+    #[test]
+    fn call_filters_fragments_and_releases_capture_before_the_farewell_drains() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let host = MockCallHost::new();
+            let (ctrl, _ctrl_rx) = mpsc::channel(8);
+            let (input, mut asr) = mpsc::channel(8);
+            let (done, mut playback) = mpsc::unbounded_channel();
+            let (events, mut lifecycle) = broadcast::channel(8);
+            let (_interrupt, mut interrupts) = mpsc::channel(8);
+            let busy = Arc::new(AtomicBool::new(false));
+            let open = Arc::new(AtomicBool::new(false));
+            let cancel = CancellationToken::new();
+            // User-supplied fragments and sign-off. Isolate the orchestrator at
+            // the committed transcript and speaker-drained boundaries.
+            for text in ["mm", "ss", "p", "Gracias, eso es todo."] {
+                input
+                    .try_send(AsrBridgeEvent::Event(fish::AsrRealtimeEvent::Committed {
+                        text: text.into(),
+                        user_turn: true,
+                    }))
+                    .unwrap();
+            }
+            let run = run_call_orchestrator_loop(
+                &host,
+                "p1".into(),
+                true,
+                &ctrl,
+                &mut asr,
+                &done,
+                &mut playback,
+                &mut lifecycle,
+                &mut interrupts,
+                &busy,
+                &open,
+                &cancel,
+                CallTimeouts::default(),
+            );
+            tokio::pin!(run);
+            let expected = async {
+                while host.asks.lock().unwrap().is_empty() {
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(
+                    host.asks.lock().unwrap()[0].question,
+                    "Gracias, eso es todo."
+                );
+                events
+                    .send(TurnLifecycle::Complete {
+                        id: "turn-1".into(),
+                        answer: "¡Que tengas un muy buen día!".into(),
+                        end_call: true,
+                    })
+                    .unwrap();
+                while host.snapshot.lock().unwrap().mic_active {
+                    tokio::task::yield_now().await;
+                }
+                let mut tts = host.spawned_tts.lock().unwrap();
+                let farewell = tts.last_mut().unwrap();
+                assert!(matches!(farewell.rx.try_recv(), Ok(TtsFeed::Text { .. })));
+                assert!(matches!(farewell.rx.try_recv(), Ok(TtsFeed::Finish)));
+                done.send(TtsTaskEvent::Finished {
+                    gen_id: farewell.gen_id,
+                    error: None,
+                    speaker_failed: false,
+                })
+                .unwrap();
+            };
+            tokio::select! {
+                _ = &mut run => panic!("ended before playback drained"),
+                _ = expected => {}
+                _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("no farewell"),
+            }
+            let exit = tokio::time::timeout(Duration::from_secs(2), run)
+                .await
+                .unwrap();
+            assert!(exit.is_none());
+            assert_eq!(host.asks.lock().unwrap().len(), 1);
+        });
     }
 
     #[test]
@@ -1037,6 +1209,7 @@ mod tests {
             life_tx
                 .send(TurnLifecycle::Complete {
                     id: "turn-1".into(),
+                    end_call: false,
                     answer: "Rust 1.95 shipped today [S1].".into(),
                 })
                 .unwrap();
@@ -1146,6 +1319,7 @@ mod tests {
             life_tx
                 .send(TurnLifecycle::Complete {
                     id: "turn-1".into(),
+                    end_call: false,
                     answer: "Hello there, friend! How are you doing today on this fine afternoon?"
                         .into(),
                 })

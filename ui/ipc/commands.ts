@@ -64,7 +64,7 @@ export const ipc = {
     invoke<void>("test_connection_draft", { profile, key, clearKey }),
   listModels: (profile: Profile, key: string | null, clearKey: boolean) =>
     invoke<CatalogModel[]>("list_models", { profile, key, clearKey }),
-  setShortcut: (shortcut: string) => invoke<void>("set_shortcut", { shortcut }),
+  setShortcut: (shortcut: string, callShortcut: string) => invoke<void>("set_shortcut", { shortcut, callShortcut }),
   setLanguage: (language: Language) => invoke<Settings>("set_language", { language }),
   setFollowUps: (enabled: boolean) => invoke<Settings>("set_follow_ups", { enabled }),
   setNotifyWhenHidden: (enabled: boolean) => invoke<Settings>("set_notify_when_hidden", { enabled }),

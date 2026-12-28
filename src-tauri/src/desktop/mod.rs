@@ -49,6 +49,60 @@ pub struct ShortcutStatus {
     pub detail: Message,
 }
 
+#[derive(Clone, Serialize)]
+pub struct Shortcuts {
+    #[serde(flatten)]
+    pub quick: ShortcutStatus,
+    pub call: ShortcutStatus,
+}
+
+#[derive(Clone)]
+pub struct Bindings {
+    pub quick: String,
+    pub call: String,
+}
+
+impl Bindings {
+    pub fn new(quick: String, call: String) -> Self {
+        Self { quick, call }
+    }
+
+    fn waiting(&self, detail: &'static str) -> Shortcuts {
+        Shortcuts {
+            quick: ShortcutStatus::new(&self.quick, None, detail),
+            call: ShortcutStatus::new(&self.call, None, detail),
+        }
+    }
+
+    fn call_available(&self) -> bool {
+        !self.call.is_empty()
+            && Shortcut::from_str(&self.call).is_ok_and(|key| {
+                !key.mods.is_empty() && Some(key) != Shortcut::from_str(&self.quick).ok()
+            })
+    }
+}
+
+impl ShortcutStatus {
+    fn new(requested: &str, effective: Option<String>, detail: &'static str) -> Self {
+        let key = if requested.is_empty() {
+            "shortcut.disabled"
+        } else {
+            detail
+        };
+        Self {
+            requested: requested.to_owned(),
+            effective,
+            detail: Message::new(key),
+        }
+    }
+}
+
+#[derive(Default)]
+struct NativeBindings {
+    quick: Option<Shortcut>,
+    call: Option<Shortcut>,
+}
+
 /// What the clipboard offers, from its type list alone. `change` is a counter that moves when
 /// the clipboard changes; it is only comparable with earlier values from the same run.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
@@ -85,10 +139,11 @@ pub async fn clipboard_probe(app: &AppHandle) -> ClipboardProbe {
 }
 
 pub struct Desktop {
-    status: Mutex<ShortcutStatus>,
-    native: Mutex<Option<Shortcut>>,
+    status: Mutex<Shortcuts>,
+    native: Mutex<NativeBindings>,
+    pub(crate) initial_call: AtomicBool,
     #[cfg(target_os = "linux")]
-    portal: Mutex<Option<tokio::sync::watch::Sender<String>>>,
+    portal: Mutex<Option<tokio::sync::watch::Sender<Bindings>>>,
     always_on_top: AtomicBool,
     is_focused: AtomicBool,
     last_blur: Mutex<Option<Instant>>,
@@ -104,14 +159,11 @@ pub struct Desktop {
 }
 
 impl Desktop {
-    pub fn new(shortcut: String, always_on_top: bool) -> Self {
+    pub fn new(keys: &Bindings, always_on_top: bool, initial_call: bool) -> Self {
         Self {
-            status: Mutex::new(ShortcutStatus {
-                requested: shortcut,
-                effective: None,
-                detail: Message::new("shortcut.binding"),
-            }),
-            native: Mutex::new(None),
+            status: Mutex::new(keys.waiting("shortcut.binding")),
+            native: Mutex::new(NativeBindings::default()),
+            initial_call: AtomicBool::new(initial_call),
             #[cfg(target_os = "linux")]
             portal: Mutex::new(None),
             always_on_top: AtomicBool::new(always_on_top),
@@ -174,23 +226,19 @@ pub fn set_always_on_top(app: &AppHandle, enabled: bool) {
     });
 }
 
-pub fn status(app: &AppHandle) -> ShortcutStatus {
+pub fn status(app: &AppHandle) -> Shortcuts {
     app.state::<Desktop>().status.lock().unwrap().clone()
 }
 
-pub(super) fn update(
-    app: &AppHandle,
-    requested: &str,
-    effective: Option<String>,
-    detail: &'static str,
-) {
+fn update(app: &AppHandle, next: Shortcuts) {
     let state = app.state::<Desktop>();
     let mut status = state.status.lock().unwrap();
-    if status.requested != requested {
+    if status.quick.requested != next.quick.requested
+        || status.call.requested != next.call.requested
+    {
         return;
     }
-    status.effective = effective;
-    status.detail = Message::new(detail);
+    *status = next;
     let _ = app.emit("shortcut-status", status.clone());
 }
 
@@ -208,25 +256,17 @@ pub fn is_wayland() -> bool {
 
 pub fn init(app: &AppHandle) -> tauri::Result<()> {
     if !is_wayland() {
-        app.plugin(
-            tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _, event| {
-                    if event.state() == ShortcutState::Pressed {
-                        toggle_quick(app, None);
-                    }
-                })
-                .build(),
-        )?;
+        app.plugin(tauri_plugin_global_shortcut::Builder::new().build())?;
     }
     Ok(())
 }
 
-pub fn bind(app: &AppHandle, requested: String) {
-    app.state::<Desktop>().status.lock().unwrap().requested = requested.clone();
+pub fn bind(app: &AppHandle, requested: Bindings) {
+    let desktop = app.state::<Desktop>();
+    *desktop.status.lock().unwrap() = requested.waiting("shortcut.binding");
     #[cfg(target_os = "linux")]
     if is_wayland() {
-        update(app, &requested, None, "shortcut.portal_wait");
-        let desktop = app.state::<Desktop>();
+        update(app, requested.waiting("shortcut.portal_wait"));
         let mut portal = desktop.portal.lock().unwrap();
         if let Some(sender) = &*portal {
             sender.send_replace(requested);
@@ -237,39 +277,75 @@ pub fn bind(app: &AppHandle, requested: String) {
         }
         return;
     }
-    let parsed = match Shortcut::from_str(&requested) {
-        Ok(parsed) => parsed,
-        Err(_) => {
-            update(app, &requested, None, "shortcut.invalid");
-            return;
-        }
-    };
     // Global shortcut registration dispatches to the main thread itself.
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let desktop = app.state::<Desktop>();
         let mut current = desktop.native.lock().unwrap();
-        if desktop.status.lock().unwrap().requested != requested {
+        let latest = status(&app);
+        if latest.quick.requested != requested.quick || latest.call.requested != requested.call {
             return;
         }
-        if current.as_ref() == Some(&parsed) {
-            update(&app, &requested, Some(requested.clone()), "shortcut.system");
-            return;
+        // Release an old mic binding before giving that chord to the text launcher.
+        if let Some(old) = current.call
+            && (!requested.call_available() || Some(old) != requested.call.parse().ok())
+        {
+            let _ = app.global_shortcut().unregister(old);
+            current.call = None;
         }
-        if app.global_shortcut().register(parsed).is_ok() {
-            if let Some(previous) = current.replace(parsed) {
-                let _ = app.global_shortcut().unregister(previous);
-            }
-            update(&app, &requested, Some(requested.clone()), "shortcut.system");
+        let quick = bind_native(&app, &requested.quick, &mut current.quick, Opening::Quick);
+        let call = if requested.call_available() && current.quick != requested.call.parse().ok() {
+            bind_native(&app, &requested.call, &mut current.call, Opening::Call)
         } else {
-            update(
-                &app,
-                &requested,
-                current.map(|shortcut| shortcut.into_string()),
+            ShortcutStatus::new(&requested.call, None, "shortcut.conflict")
+        };
+        update(&app, Shortcuts { quick, call });
+    });
+}
+
+fn bind_native(
+    app: &AppHandle,
+    requested: &str,
+    current: &mut Option<Shortcut>,
+    opening: Opening,
+) -> ShortcutStatus {
+    let Ok(parsed) = Shortcut::from_str(requested) else {
+        return ShortcutStatus::new(requested, None, "shortcut.invalid");
+    };
+    if *current != Some(parsed) {
+        let registered = app
+            .global_shortcut()
+            .on_shortcut(parsed, move |app, key, event| {
+                if event.state() != ShortcutState::Pressed {
+                    return;
+                }
+                if opening == Opening::Call {
+                    // A stale callback after a rebind must never open a microphone.
+                    if status(app)
+                        .call
+                        .effective
+                        .as_deref()
+                        .and_then(|s| s.parse().ok())
+                        == Some(*key)
+                    {
+                        reveal(app, None, Opening::Call);
+                    }
+                } else {
+                    toggle_quick(app, None);
+                }
+            });
+        if registered.is_err() {
+            return ShortcutStatus::new(
+                requested,
+                current.map(|key| key.into_string()),
                 "shortcut.conflict",
             );
         }
-    });
+        if let Some(previous) = current.replace(parsed) {
+            let _ = app.global_shortcut().unregister(previous);
+        }
+    }
+    ShortcutStatus::new(requested, Some(requested.to_owned()), "shortcut.system")
 }
 
 /// What a reveal opens. The global shortcut asks for the quick input, which is the one-row
@@ -279,15 +355,18 @@ pub fn bind(app: &AppHandle, requested: String) {
 #[serde(rename_all = "snake_case")]
 pub enum Opening {
     Quick,
+    Call,
     Panel,
     Focus,
 }
 
 impl Opening {
     /// `velt --show` is what a desktop keyboard shortcut runs where Velt cannot register its own,
-    /// so it stands in for the global shortcut. Any other launch opens the panel.
+    /// so it stands in for quick entry. `--call` starts or focuses a voice call.
     pub fn from_launch_args(args: &[String]) -> Self {
-        if args.iter().skip(1).any(|arg| arg == "--show") {
+        if args.iter().skip(1).any(|arg| arg == "--call") {
+            Self::Call
+        } else if args.iter().skip(1).any(|arg| arg == "--show") {
             Self::Quick
         } else {
             Self::Panel
@@ -410,9 +489,7 @@ fn is_window_focused(window: &WebviewWindow) -> bool {
     if let Ok(gtk_window) = window.gtk_window() {
         use gtk::prelude::WidgetExt;
         if let Some(gdk_window) = gtk_window.window()
-            && gdk_window
-                .state()
-                .contains(gtk::gdk::WindowState::FOCUSED)
+            && gdk_window.state().contains(gtk::gdk::WindowState::FOCUSED)
         {
             return true;
         }
@@ -426,6 +503,7 @@ pub fn hide_webview_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Re
     app.state::<crate::state::ManagedAudio>()
         .on_panel_hidden(app);
     let desktop = app.state::<Desktop>();
+    desktop.initial_call.store(false, Ordering::Release);
     desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);
     desktop.is_focused.store(false, Ordering::SeqCst);
     desktop.drag_drop_active.store(false, Ordering::SeqCst);
@@ -604,7 +682,7 @@ pub fn reveal(app: &AppHandle, token: Option<String>, opening: Opening) {
             return;
         };
         match opening {
-            Opening::Quick | Opening::Focus => {
+            Opening::Quick | Opening::Focus | Opening::Call => {
                 present(&handle, &window, token.as_deref());
                 let _ = window.emit("panel-revealed", opening);
             }
@@ -703,13 +781,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_show_launch_asks_for_the_quick_input() {
+    fn launch_routes_to_text_call_or_panel() {
         let launch = |args: &[&str]| {
             Opening::from_launch_args(&args.iter().map(|arg| (*arg).to_owned()).collect::<Vec<_>>())
         };
         assert_eq!(launch(&["velt"]), Opening::Panel);
         assert_eq!(launch(&["velt", "--background"]), Opening::Panel);
         assert_eq!(launch(&["velt", "--activation-token=abc"]), Opening::Panel);
+        assert_eq!(launch(&["velt", "--call"]), Opening::Call);
         assert_eq!(launch(&["velt", "--show"]), Opening::Quick);
         assert_eq!(
             launch(&["velt", "--show", "--activation-token=abc"]),

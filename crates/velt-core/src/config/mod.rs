@@ -20,6 +20,8 @@ pub trait Vault: Send + Sync + 'static {
 
 /// Global shortcut that shows the panel. `Ctrl` is the Control key on every platform.
 pub const DEFAULT_SHORTCUT: &str = "Ctrl+Shift+Space";
+/// Opens or focuses the call. An empty preference disables the global binding.
+pub const DEFAULT_CALL_SHORTCUT: &str = "Ctrl+Alt+Space";
 /// The default before [`SHORTCUT_REVISION`] 1. Settings still holding it move to [`DEFAULT_SHORTCUT`].
 pub(super) const LEGACY_DEFAULT_SHORTCUT: &str = "Ctrl+Alt+Space";
 /// Bumped when [`DEFAULT_SHORTCUT`] changes, so saved settings move to the new default once and a

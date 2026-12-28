@@ -327,6 +327,65 @@ async fn live_openrouter_key_and_provider_evaluation() {
     eprintln!("[LIVE] OPENROUTER KEY & PROVIDER EVALUATION PASSED!");
 }
 
+/// Text-to-tool integration only. The user-provided sign-off is already transcribed.
+/// Uses a session-only key. No microphone, ASR or speech synthesis is involved.
+#[tokio::test]
+#[ignore = "requires live OPENROUTER_KEY env var or .env.test"]
+async fn live_openrouter_call_sign_off() {
+    let key = common::live_test_key(&["OPENROUTER_KEY"]).expect("OPENROUTER_KEY");
+    let dir = tempfile::tempdir().unwrap();
+    let config = Config::open(
+        dir.path().join("settings.json"),
+        Box::new(TestVault::default()),
+    )
+    .unwrap();
+    let profile = config
+        .save_profile(
+            openrouter_profile("openai/gpt-4o-mini", true, false),
+            Some(Secret::new(key)),
+            true,
+            false,
+        )
+        .unwrap()
+        .selected_profile;
+    let app =
+        Arc::new(Assistant::new(config, Skills::new(dir.path().join("skills")), |_| {}).unwrap());
+    let mut events = app.subscribe_lifecycle();
+    for (question, expected) in [
+        ("¿Qué significa la frase «cuelga la llamada»?", false),
+        ("Gracias, eso es todo.", true),
+    ] {
+        let turn_id = app
+            .ask(Ask {
+                profile_id: profile.clone(),
+                question: question.to_owned(),
+                voice_mode: true,
+                spoken_ms: None,
+                skill: None,
+                references: vec![],
+            })
+            .await
+            .unwrap()
+            .active_id
+            .unwrap();
+        let turn = wait_complete_turn(&app, 45).await;
+        assert!(!turn.answer.trim().is_empty());
+        assert_eq!(turn.end_call, expected);
+        let completed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let TurnLifecycle::Complete { id, end_call, .. } = events.recv().await.unwrap()
+                    && id == turn_id
+                {
+                    break end_call;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(completed, expected);
+    }
+}
+
 /// Live end-to-end Voice Call pipeline combining Fish Audio Realtime ASR + OpenRouter `voice_mode`
 /// + `StreamSpeechFilter` + Fish Audio Live WS TTS + Batch ASR intelligibility verification.
 /// Run explicitly with:
@@ -528,7 +587,7 @@ async fn live_voice_call_fish_and_openrouter_e2e() {
                         }
                     }
                 }
-                TurnLifecycle::Complete { id, answer } if id == turn_id => {
+                TurnLifecycle::Complete { id, answer, .. } if id == turn_id => {
                     for (piece, flush) in speech_filter.finish() {
                         tts_sink
                             .send(WsMsg::Binary(fish::encode_tts_text(&piece).unwrap().into()))

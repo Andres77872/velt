@@ -2,7 +2,7 @@ import {
   dictationShortcutConflict, displayDictationShortcut, displayShortcut, escape, icon, prepareModal,
   primaryShortcut, required, safeIcon,
 } from "../lib/dom";
-import { t } from "../lib/i18n";
+import { messageText, t } from "../lib/i18n";
 import type { TextKey } from "../lib/i18n";
 import { appState } from "../state/store";
 import type { PromptCommand } from "../types";
@@ -24,6 +24,7 @@ function shortcuts() {
   const shift = t("key.shift");
   const rows: [TextKey, string][] = [
     ["help.open", shortcut.effective ? displayShortcut(shortcut.effective) : t("help.no_binding")],
+    ["general.call_shortcut", shortcut.call.effective ? displayShortcut(shortcut.call.effective) : messageText(shortcut.call.detail)],
     ["help.title", "F1"],
     ["app.settings", primaryShortcut(",")],
     ["app.open_full_app", primaryShortcut("J")],
@@ -45,6 +46,7 @@ function shortcuts() {
     ["voice.dictate", conflict ? t("voice.dictation_shortcut_conflict", { shortcut: displayShortcut(conflict) })
       : displayDictationShortcut(dictation)],
     ["help.call", primaryShortcut(`${shift}+L`)],
+    ["voice.call_transcript", primaryShortcut("J")],
     ["help.mute", primaryShortcut(`${shift}+M`)],
     ["voice.dictate_cancel", "Esc"],
   ];

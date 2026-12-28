@@ -2,7 +2,9 @@ import { Channel } from "@tauri-apps/api/core";
 import { ipc } from "../../ipc/commands";
 import { required } from "../../lib/dom";
 import { appState, currentProfile } from "../../state/store";
-import type { VoiceInputMode } from "../../types";
+import { needsKey, type VoiceInputMode } from "../../types";
+import { t } from "../../lib/i18n";
+import { setStatus } from "../../shell/status";
 import type { AppContext } from "../context";
 
 export function isCallSpacePttTarget(target: EventTarget | null): boolean {
@@ -12,10 +14,27 @@ export function isCallSpacePttTarget(target: EventTarget | null): boolean {
 
 export function createVoiceCall(ctx: AppContext) {
   async function startVoiceCallFlow() {
-    if (appState.startingVoiceCall) return;
+    if (appState.voice.mode === "call") {
+      focusControls();
+      return;
+    }
+    if (appState.startingVoiceCall || document.querySelector("dialog[open]")) return;
+    if (appState.session.active_id || appState.pending || appState.importingPaste) {
+      setStatus(t("error.turn_active"), true);
+      return;
+    }
+    if (appState.dictationSession || appState.voice.mode !== "idle") {
+      setStatus(t("error.voice_busy"), true);
+      return;
+    }
+    ctx.leaveReading();
     const profile = currentProfile();
     if (!profile) {
       ctx.showSettings("connections");
+      return;
+    }
+    if (needsKey(profile)) {
+      ctx.showSettings("connections", profile.id, "key");
       return;
     }
     if (appState.settings.fish_audio_key_state === "missing") {
@@ -32,10 +51,7 @@ export function createVoiceCall(ctx: AppContext) {
       if (appState.voice.mode === "call") {
         viz.start();
         ctx.renderComposer();
-        const focusTarget = appState.voice.input_mode === "push_to_talk" && !appState.voice.muted
-          ? "#voice-ptt-hold-btn"
-          : "#voice-mute-btn";
-        required(focusTarget).focus();
+        if (!document.querySelector("dialog[open]")) focusControls();
       } else {
         viz.stop();
         ctx.renderComposer();
@@ -49,6 +65,13 @@ export function createVoiceCall(ctx: AppContext) {
     }
   }
 
+  function focusControls() {
+    const { mic_active, input_mode, muted } = appState.voice;
+    const target = !mic_active ? "#voice-end-btn"
+      : input_mode === "push_to_talk" && !muted ? "#voice-ptt-hold-btn" : "#voice-mute-btn";
+    required(target).focus({ preventScroll: true });
+  }
+
   async function stopVoiceCallFlow() {
     appState.voice = await ipc.stopVoiceCall();
     ctx.renderComposer();
@@ -56,6 +79,7 @@ export function createVoiceCall(ctx: AppContext) {
   }
 
   async function toggleVoiceMute() {
+    if (!appState.voice.mic_active) return;
     appState.voice = await ipc.setVoiceMute(!appState.voice.muted);
     ctx.renderVoiceChrome();
   }
@@ -70,6 +94,7 @@ export function createVoiceCall(ctx: AppContext) {
     caption.textContent = "";
     appState.voice = await ipc.setCallInputMode(nextMode);
     ctx.renderVoiceChrome();
+    if (appState.voice.mode === "call" && nextMode === "push_to_talk" && !appState.voice.muted) focusControls();
   }
 
   async function interruptVoiceCall() {
@@ -81,7 +106,7 @@ export function createVoiceCall(ctx: AppContext) {
     event.preventDefault();
     appState.spacePttConsumed = true;
     if (event.repeat) return;
-    if (!appState.spacePttHeld && !appState.voice.muted) {
+    if (!appState.spacePttHeld && appState.voice.mic_active && !appState.voice.muted) {
       appState.spacePttHeld = true;
       if (appState.callPointerPttId === null) {
         void ipc.voicePttPress().then((snap) => {

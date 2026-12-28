@@ -27,6 +27,7 @@ export function mountAppShell(): AppShellDom {
       <button type="button" id="latest" class="secondary latest" data-action="latest" data-label="app.latest" data-title="app.latest" hidden><span class="latest-dot" aria-hidden="true" hidden></span>${icon("arrow-down")}<span class="latest-label" data-text="app.latest"></span></button>
     </div>
     <div class="window-actions">
+      <button type="button" class="quiet" id="voice-view-btn" aria-keyshortcuts="${isMac() ? "Meta" : "Control"}+J" aria-controls="feed-wrap" aria-expanded="false" hidden></button>
       <button type="button" class="secondary previous-chat" id="previous-chat" data-action="previous-chat" data-label="chat.previous" data-title="chat.previous" hidden>${icon("rotate-ccw")}<span data-text="chat.previous"></span></button>
       <button type="button" class="icon-button" id="new-chat-button" data-action="new" data-label="app.new_chat">${icon("plus")}</button>
       <button type="button" class="icon-button pin-button" id="pin-panel-button" data-action="toggle-pin" aria-pressed="false" data-label="app.pin" data-title="app.pin">${icon("pin")}</button>
@@ -59,6 +60,7 @@ export function mountAppShell(): AppShellDom {
     <section class="feed" id="feed" data-label="app.conversation" tabindex="0"></section>
     <div id="cite-card" class="cite-card" role="tooltip" hidden></div>
   </div>
+  <p class="call-empty" data-text="voice.call_empty"></p>
   <p id="answer-updates" class="sr-only" role="status" aria-atomic="true"></p>
   <div class="composer-wrap">
     <div id="update-banner" role="status" aria-atomic="true" class="update-banner" hidden>
@@ -78,26 +80,35 @@ export function mountAppShell(): AppShellDom {
         <button type="button" class="mini" data-action="dismiss-alert" data-label="app.dismiss_error">${icon("x")}</button>
       </div>
     </div>
-    <div id="voice-caption" class="voice-caption" hidden></div>
     <section id="voice-dock" class="voice-dock" data-label="voice.call_title" hidden>
       <div id="voice-dock-attachments" class="attachments" hidden></div>
-      <div class="voice-dock-top">
-        <span class="voice-orb" aria-hidden="true"><canvas id="voice-call-canvas" class="voice-canvas"></canvas></span>
-        <div class="voice-dock-meta">
-          <strong id="voice-dock-state"></strong>
-          <small id="voice-dock-hint" class="muted"></small>
+      <div class="call-main">
+        <div class="call-identity" data-tauri-drag-region>
+          <div class="call-signal" aria-hidden="true"><canvas id="voice-call-canvas" class="voice-canvas"></canvas></div>
+          <div class="call-info">
+            <strong id="voice-dock-state"></strong>
+            <span id="voice-dock-hint"></span>
+            <span id="voice-caption" dir="auto" hidden></span>
+          </div>
+        </div>
+        <div class="voice-dock-controls">
+          <button type="button" class="call-control" id="voice-mute-btn" data-action="voice-mute"></button>
+          <button type="button" class="call-control" id="voice-interrupt-btn" data-action="voice-interrupt" data-title="voice.interrupt" disabled>
+            <span class="call-icon">${icon("square")}</span><span data-text="voice.interrupt"></span>
+          </button>
+          <button type="button" class="call-control voice-end-btn" id="voice-end-btn" data-action="voice-end" data-title="voice.call_end">
+            <span class="call-icon">${icon("phone-off")}</span><span data-text="voice.call_hang_up"></span>
+          </button>
         </div>
       </div>
-      <div class="voice-dock-controls">
-        <button type="button" class="chip-button" data-action="attach-file" data-label="app.attach" data-title="app.attach">${icon("paperclip")}<span data-text="app.attach"></span></button>
-        <button type="button" class="secondary" id="voice-mute-btn" data-action="voice-mute" aria-pressed="false">${icon("mic")}<span id="voice-mute-label" data-text="voice.mute"></span></button>
+      <div class="call-options">
         <div class="mode-toggle voice-mode-toggle" role="group" data-label="voice.behavior_section">
-          <button type="button" id="voice-mode-auto" data-action="voice-input-mode" data-id="hands_free" aria-pressed="true" data-text="voice.handsfree"></button>
+          <button type="button" id="voice-mode-auto" data-action="voice-input-mode" data-id="hands_free" aria-pressed="true" data-text="voice.call_automatic"></button>
           <button type="button" id="voice-mode-ptt" data-action="voice-input-mode" data-id="push_to_talk" aria-pressed="false" data-text="voice.ptt"></button>
         </div>
-        <button type="button" class="secondary voice-ptt-hold-btn" id="voice-ptt-hold-btn" data-title="voice.call_ptt_hold" hidden>${icon("hand")}<span id="voice-ptt-hold-label" data-text="voice.call_ptt_hold"></span></button>
-        <button type="button" class="secondary" id="voice-interrupt-btn" data-action="voice-interrupt" data-title="voice.interrupt" hidden>${icon("square")}<span data-text="voice.interrupt"></span></button>
-        <button type="button" class="primary danger-solid voice-end-btn" id="voice-end-btn" data-action="voice-end" data-title="voice.call_end">${icon("x")}<span data-text="voice.call_end"></span></button>
+        <button type="button" class="secondary voice-ptt-hold-btn" id="voice-ptt-hold-btn" data-title="voice.call_ptt_hold" hidden>${icon("hand")}<span id="voice-ptt-hold-label"></span></button>
+        <span class="call-tip" data-text="voice.call_short_tip"></span>
+        <button type="button" class="icon-button" data-action="attach-file" data-label="app.attach" data-title="app.attach">${icon("paperclip")}</button>
       </div>
     </section>
     <div class="composer-slot" id="composer-slot">
@@ -135,7 +146,7 @@ export function mountAppShell(): AppShellDom {
         <div class="send-group">
           <div class="profile-picker" id="profile-picker" hidden><select data-label="app.model_connection" id="profile"></select>${icon("chevron-down")}</div>
           <button type="button" class="icon-button mic-button" id="dictate-button" data-action="dictate-start" data-label="voice.dictate">${icon("mic")}</button>
-          <button type="button" class="icon-button call-button" id="voice-call-button" data-action="voice-start" data-label="voice.call_start" data-title="voice.call_start" hidden>${icon("audio-lines")}</button>
+          <button type="button" class="icon-button call-button" id="voice-call-button" data-action="voice-start" data-label="voice.call_start" data-title="voice.call_start" hidden>${icon("phone")}</button>
           <button class="send" type="submit" id="send" data-label="app.send" data-title="app.send_hint"><span id="send-label" data-text="app.send_short"></span>${icon("arrow-up")}</button>
           <button class="send stop" type="button" data-action="stop" id="stop" data-label="app.stop" hidden><span data-text="app.stop_short"></span>${icon("square")}</button>
         </div>

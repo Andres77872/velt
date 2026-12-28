@@ -27,6 +27,21 @@ pub fn clean_asr_text(raw: &str) -> String {
         .join(" ")
 }
 
+/// Classify the entire call transcript. A short answer can be a word, a number
+/// or even one character. Never strip a hesitation from a meaningful sentence.
+pub fn has_call_content(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .any(|word| {
+            let word = word.to_ascii_lowercase();
+            let noise = word.bytes().all(|b| matches!(b, b'm' | b'h'))
+                || word.bytes().all(|b| b == b's')
+                || word.bytes().all(|b| b == b'p')
+                || matches!(word.as_str(), "uh" | "um" | "umm" | "eh" | "em");
+            !noise
+        })
+}
+
 /// Remove Velt citation tags like `[S1]`, `[S12]` so Fish Audio `s3-pro` / `drama-3`
 /// never mistake them for square-bracket voice direction cues.
 pub fn strip_citations(text: &str) -> String {
@@ -391,6 +406,27 @@ mod tests {
             clean_asr_text("<|speaker:0|>What time is it?  <|speaker:1|>Three."),
             "What time is it? Three."
         );
+    }
+
+    #[test]
+    fn call_content_ignores_isolated_sounds_but_keeps_short_answers() {
+        // Reported microphone fragments, alone and followed by actual speech.
+        for text in ["mm", "ss", "p", "Mmm…", "SS.", "P!", "mm, ss... p", "…"] {
+            assert!(!has_call_content(text), "{text}");
+        }
+        for text in [
+            "Sí.",
+            "No",
+            "OK",
+            "2",
+            "A",
+            "好",
+            "mm, sí",
+            "La P",
+            "Gracias, eso es todo.",
+        ] {
+            assert!(has_call_content(text), "{text}");
+        }
     }
 
     #[test]

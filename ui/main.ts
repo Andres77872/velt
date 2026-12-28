@@ -124,7 +124,10 @@ const ctx: AppContext = {
   setDropActive: (active) => attachments.setDropActive(active),
   isOtherEditable: (target) => attachments.isOtherEditable(target),
 
-  renderVoiceChrome: () => voiceChrome.renderVoiceChrome(),
+  renderVoiceChrome() {
+    voiceChrome.renderVoiceChrome();
+    launcher.syncCall();
+  },
   applyVoiceEvent: (ev) => voiceChrome.applyVoiceEvent(ev),
   mountDictationVisualizer: (canvasId) => voiceChrome.mountDictationVisualizer(canvasId),
   pushDictationFrame: (frame) => voiceChrome.pushDictationFrame(frame),
@@ -143,10 +146,7 @@ const ctx: AppContext = {
   handleDictationPointerCancel: (id) => dictation.handlePointerCancel(id),
   handleDictationBlur: () => dictation.handleBlur(),
 
-  async startVoiceCallFlow() {
-    await launcher.exit();
-    await voiceCall.startVoiceCallFlow();
-  },
+  startVoiceCallFlow: () => voiceCall.startVoiceCallFlow(),
   stopVoiceCallFlow: () => voiceCall.stopVoiceCallFlow(),
   toggleVoiceMute: () => voiceCall.toggleVoiceMute(),
   setCallInputMode: (mode) => voiceCall.setCallInputMode(mode),
@@ -218,6 +218,16 @@ voiceCall.bind();
 composer.bind();
 shortcuts.bind();
 
+let callOnStartup = false;
+
+function revealCall() {
+  if (!appState.bootstrapped) {
+    callOnStartup = true;
+    return;
+  }
+  if (!document.querySelector("dialog[open]")) void task(() => ctx.startVoiceCallFlow());
+}
+
 async function initialize() {
   composer.updateDynamicHints();
   if (!isTauri()) {
@@ -250,6 +260,10 @@ async function initialize() {
     onPanelRevealed: (opening) => {
       appState.lastRevealedAt = performance.now();
       blurGuard.reset(false);
+      if (opening === "call") {
+        revealCall();
+        return;
+      }
       if (!document.querySelector("dialog[open]") && !dom.panelRoot.classList.contains("reading")) dom.question.focus();
       probeClipboardSoon();
       // Only the global shortcut asks for the quick input; the tray and a launch ask for the panel.
@@ -261,6 +275,7 @@ async function initialize() {
       }).catch(() => {});
     },
     onPanelHidden: () => {
+      callOnStartup = false;
       blurGuard.reset(true);
       attachments.setDropActive(false);
       popovers.showPopup(null);
@@ -329,6 +344,7 @@ async function initialize() {
   } else {
     dom.question.focus();
   }
+  if (data.initial_call || callOnStartup) revealCall();
 }
 
 void initialize().catch((error) => {

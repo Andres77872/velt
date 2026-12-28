@@ -23,17 +23,12 @@ fn tray_menu(
         true,
         None::<&str>,
     )?;
-    let stop_mic = if mic_active {
-        Some(MenuItem::with_id(
-            app,
-            "stop-mic",
-            language.text("native.stop_mic"),
-            true,
-            None::<&str>,
-        )?)
+    let (action, label) = if mic_active {
+        ("stop-mic", "native.stop_mic")
     } else {
-        None
+        ("call", "voice.call_start")
     };
+    let voice_action = MenuItem::with_id(app, action, language.text(label), true, None::<&str>)?;
     let update_item = match update_state {
         TrayUpdateState::None => None,
         TrayUpdateState::Available(version) => {
@@ -68,10 +63,7 @@ fn tray_menu(
         true,
         None::<&str>,
     )?;
-    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open];
-    if let Some(ref mic) = stop_mic {
-        items.push(mic);
-    }
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &voice_action];
     if let Some(ref upd) = update_item {
         items.push(upd);
     }
@@ -104,6 +96,7 @@ pub(crate) fn init(app: &AppHandle, language: Language) -> tauri::Result<()> {
         .tooltip("Velt")
         .on_menu_event(|app, event| match event.id().as_ref() {
             "show" => desktop::reveal(app, None, desktop::Opening::Panel),
+            "call" => desktop::reveal(app, None, desktop::Opening::Call),
             "stop-mic" => {
                 app.state::<ManagedAudio>().shutdown(app);
                 sync_tray_menu(app);

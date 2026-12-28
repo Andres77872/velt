@@ -5,7 +5,7 @@ import type { Language, TextKey } from "../../lib/i18n";
 import { renderSanitizedNotes } from "../../lib/markdown";
 import { isManualUpgradeWarning } from "../../shell/updates";
 import { appState } from "../../state/store";
-import type { Appearance, AvailableUpdate, InstallKind, TextSize } from "../../types";
+import type { Appearance, AvailableUpdate, InstallKind, ShortcutBinding, TextSize } from "../../types";
 import type { SettingsContext } from "../context";
 
 const appearances: Array<{ id: Appearance; key: TextKey; glyph: Parameters<typeof icon>[0] }> = [
@@ -28,38 +28,38 @@ const installKindKeys: Record<InstallKind, TextKey> = {
 };
 
 export class GeneralTab {
-  private recordingShortcut = false;
+  private recordingShortcut: HTMLButtonElement | null = null;
 
   constructor(private ctx: SettingsContext) {}
 
   isRecordingShortcut(): boolean {
-    return this.recordingShortcut;
+    return Boolean(this.recordingShortcut);
   }
 
   stopRecordingShortcut(restoreFocus: boolean) {
     if (!this.recordingShortcut) return;
-    this.recordingShortcut = false;
-    const button = this.ctx.content.querySelector<HTMLButtonElement>('[data-settings="record-shortcut"]');
-    if (button) {
-      button.setAttribute("aria-pressed", "false");
-      button.innerHTML = `${icon("keyboard")}<span>${escape(t("general.shortcut_record"))}</span>`;
-      if (restoreFocus) button.focus();
-    }
+    const button = this.recordingShortcut;
+    this.recordingShortcut = null;
+    button.setAttribute("aria-pressed", "false");
+    button.innerHTML = `${icon("keyboard")}<span>${escape(t("general.shortcut_record"))}</span>`;
+    if (restoreFocus) button.focus();
   }
 
-  private shortcutText(): string {
-    const detail = messageText(appState.shortcut.detail);
-    return appState.shortcut.effective ? `${displayShortcut(appState.shortcut.effective)} · ${detail}` : detail;
+  private shortcutText(binding: ShortcutBinding = appState.shortcut): string {
+    const detail = messageText(binding.detail);
+    return binding.effective ? `${displayShortcut(binding.effective)} · ${detail}` : detail;
   }
 
   updateShortcutDisplay() {
     if (this.ctx.dialog.open && this.ctx.getTab() === "general") {
       const status = this.ctx.content.querySelector("#current-shortcut");
       if (status) status.textContent = this.shortcutText();
+      const call = this.ctx.content.querySelector("#current-call-shortcut");
+      if (call) call.textContent = this.shortcutText(appState.shortcut.call);
     }
   }
 
-  render(shortcut = appState.shortcut.requested) {
+  render(shortcut = appState.shortcut.requested, call = appState.shortcut.call.requested) {
     const placeholder = isMac() ? "Control+Shift+Space" : "Ctrl+Shift+Space";
     this.ctx.content.innerHTML = `
       <div class="stack general-settings">
@@ -112,14 +112,22 @@ export class GeneralTab {
           </div>
         </section>
         <form data-form="shortcut" class="stack general-section">
-          <h2>${escape(t("general.shortcut"))}</h2>
+          <h2>${escape(t("general.shortcuts"))}</h2>
           <div class="shortcut-field">
-            <label>${escape(t("general.shortcut"))}
+            <label><span id="text-shortcut-label">${escape(t("general.shortcut"))}</span>
               <input name="shortcut" required value="${escape(appState.shortcut.requested)}" placeholder="${placeholder}">
             </label>
-            <button type="button" class="secondary" data-settings="record-shortcut" aria-pressed="false">${icon("keyboard")}<span>${escape(t("general.shortcut_record"))}</span></button>
+            <button type="button" class="secondary" data-settings="record-shortcut" aria-pressed="false" aria-describedby="text-shortcut-label">${icon("keyboard")}<span>${escape(t("general.shortcut_record"))}</span></button>
           </div>
           <p id="current-shortcut" class="muted" role="status">${escape(this.shortcutText())}</p>
+          <div class="shortcut-field">
+            <label><span id="call-shortcut-label">${escape(t("general.call_shortcut"))}</span>
+              <input name="call_shortcut" value="${escape(appState.shortcut.call.requested)}" aria-describedby="call-shortcut-note">
+            </label>
+            <button type="button" class="secondary" data-settings="record-shortcut" aria-pressed="false" aria-describedby="call-shortcut-label">${icon("keyboard")}<span>${escape(t("general.shortcut_record"))}</span></button>
+          </div>
+          <p id="call-shortcut-note" class="muted">${escape(t("general.call_shortcut_detail"))}</p>
+          <p id="current-call-shortcut" class="muted" role="status">${escape(this.shortcutText(appState.shortcut.call))}</p>
           <div class="form-actions"><button class="primary" type="submit">${escape(t("general.shortcut_save"))}</button></div>
         </form>
         <section id="updates-section" class="stack compact general-section"></section>
@@ -131,6 +139,7 @@ export class GeneralTab {
       </div>`;
     required<HTMLSelectElement>("#interface-language", this.ctx.content).value = appState.settings.language;
     required<HTMLInputElement>('[name="shortcut"]', this.ctx.content).value = shortcut;
+    required<HTMLInputElement>('[name="call_shortcut"]', this.ctx.content).value = call;
     this.renderUpdatesSection();
   }
 
@@ -326,11 +335,12 @@ export class GeneralTab {
     await this.ctx.runScoped("language", null, async (isCurrent) => {
       const value = await ipc.setLanguage(language);
       const shortcut = this.ctx.content.querySelector<HTMLInputElement>('[name="shortcut"]')?.value;
+      const call = this.ctx.content.querySelector<HTMLInputElement>('[name="call_shortcut"]')?.value;
       const restoreFocus = document.activeElement === input;
       this.ctx.replaceSettings(value);
       if (!isCurrent()) return;
       if (this.ctx.getTab() === "general") {
-        this.render(shortcut);
+        this.render(shortcut, call);
         if (restoreFocus) required("#interface-language", this.ctx.content).focus();
       } else this.ctx.render();
       this.ctx.setStatus(t("general.language_saved"));
@@ -386,7 +396,7 @@ export class GeneralTab {
       return true;
     }
     if (captured.chord) {
-      const input = this.ctx.content.querySelector<HTMLInputElement>('[name="shortcut"]');
+      const input = this.recordingShortcut.closest(".shortcut-field")?.querySelector("input");
       if (input) input.value = captured.chord;
       this.stopRecordingShortcut(false);
       this.ctx.setStatus();
@@ -409,7 +419,7 @@ export class GeneralTab {
         this.stopRecordingShortcut(true);
         this.ctx.setStatus();
       } else {
-        this.recordingShortcut = true;
+        this.recordingShortcut = button;
         this.ctx.setStatus();
         button.setAttribute("aria-pressed", "true");
         button.innerHTML = `${icon("keyboard")}<span>${escape(t("general.shortcut_listening"))}</span>`;
@@ -487,9 +497,11 @@ export class GeneralTab {
 
   async onSubmitShortcut(form: HTMLFormElement, data: FormData, isCurrent: () => boolean) {
     const shortcut = String(data.get("shortcut") ?? "").trim();
-    await ipc.setShortcut(shortcut);
+    const call = String(data.get("call_shortcut") ?? "").trim();
+    await ipc.setShortcut(shortcut, call);
     if (!isCurrent() || !form.isConnected) return;
     required<HTMLInputElement>('[name="shortcut"]', form).defaultValue = shortcut;
+    required<HTMLInputElement>('[name="call_shortcut"]', form).defaultValue = call;
     this.ctx.setStatus(t("general.shortcut_saved"));
   }
 }

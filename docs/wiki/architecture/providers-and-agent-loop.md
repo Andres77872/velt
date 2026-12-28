@@ -32,6 +32,7 @@ flowchart LR
     Ask["Ask / Retry\n(Freeze draft, attachments, skill, route)"] --> Plan["Plan Tools\n(Intersect permissions x capabilities x credentials)"]
     Plan --> Req1["Model Request 1\n(ToolChoice::Auto, parallel disabled)"]
     Req1 -->|"Final answer"| Finish["Commit Turn & Replay\n(+ optional async follow-ups)"]
+    Req1 -->|"Voice only, end_call"| Farewell["Commit farewell and close this call after playback"]
     Req1 -->|"Anthropic pause_turn"| Req2["Model Request 2\n(counts against budget)"]
     Req1 -->|"1 client tool call\n(search_web)"| Exec["Rust Executes Tool\n(search evidence)"]
     Exec --> Reset["Reset preamble\n(TurnLifecycle::AnswerReset)"]
@@ -75,6 +76,10 @@ Velt keeps both a **display transcript** (`Turn` structs with steps, citations, 
 ## 3. Built-In Tools & Web Search Connectors
 
 Tools are dispatched only when the **intersection** of profile capabilities, per-profile tool settings (Settings → Tools), available credentials, and turn resources allows them:
+
+### End call
+
+A spoken turn can offer `end_call` when the connection supports functions and any attached image also supports functions. Search settings are independent. A validated call accepts one `message` of up to 180 characters. The runner finishes the turn without another inference and retains only assistant text in history. A matching `TurnLifecycle::Complete` carries `end_call` to the active call. A lagged receiver can recover the same flag from the Rust turn snapshot. See [voice handling](voice-and-audio.md).
 
 ### Web Search (`crates/velt-core/src/search.rs` & Hosted Search)
 

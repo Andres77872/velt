@@ -89,18 +89,27 @@ pub(crate) async fn set_shortcut(
     app: State<'_, Managed>,
     handle: AppHandle,
     shortcut: String,
+    call_shortcut: String,
 ) -> Result<()> {
-    if shortcut.len() > 64
-        || shortcut
-            .parse::<tauri_plugin_global_shortcut::Shortcut>()
-            .is_err()
-    {
-        return Err(Error::message("error.shortcut"));
+    use tauri_plugin_global_shortcut::Shortcut;
+    let parse = |key: &str| {
+        if key.len() > 64 {
+            return Err(Error::message("error.shortcut"));
+        }
+        key.parse::<Shortcut>()
+            .map_err(|_| Error::message("error.shortcut"))
+    };
+    let quick = parse(&shortcut)?;
+    if !call_shortcut.is_empty() {
+        let call = parse(&call_shortcut)?;
+        if call.mods.is_empty() || call == quick {
+            return Err(Error::message("error.call_shortcut"));
+        }
     }
     let app = app.inner().clone();
-    let requested = shortcut.clone();
-    worker(move || app.config.set_shortcut(requested)).await?;
-    desktop::bind(&handle, shortcut);
+    let keys = desktop::Bindings::new(shortcut.clone(), call_shortcut.clone());
+    worker(move || app.config.set_shortcuts(shortcut, Some(call_shortcut))).await?;
+    desktop::bind(&handle, keys);
     Ok(())
 }
 

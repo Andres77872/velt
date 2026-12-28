@@ -29,7 +29,7 @@
   .chip-button[aria-expanded="true"],
   .cmd-item[aria-selected="true"],
   .voice-dock.ptt-held,
-  .voice-dock-controls .secondary[aria-pressed="true"],
+  .voice-dock-controls .is-muted,
   .composer.dictating,
   .composer.ptt-cancel-zone,
   .composer.transcribing,

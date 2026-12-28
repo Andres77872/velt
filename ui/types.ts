@@ -215,6 +215,7 @@ export interface Settings {
   selected_profile: string;
   search_key_states: Record<SearchProvider, KeyState>;
   shortcut: string;
+  call_shortcut: string;
   disabled_skills: string[];
   updates: UpdateSettings;
   audio: AudioSettings;
@@ -248,14 +249,18 @@ export interface Skill {
 
 export type SkillFile = Skill & { markdown: string };
 
-export interface Shortcut {
+export interface Shortcut extends ShortcutBinding {
+  call: ShortcutBinding;
+}
+
+export interface ShortcutBinding {
   requested: string;
   effective: string | null;
   detail: Message;
 }
 
-/** What a reveal asks for: quick input, full panel, or focus an already-visible window without reshaping it. */
-export type Opening = "quick" | "panel" | "focus";
+/** Target of a desktop reveal. The call action always starts or focuses, never toggles off. */
+export type Opening = "quick" | "panel" | "focus" | "call";
 
 export interface Citation {
   id: string;
@@ -384,6 +389,7 @@ export interface Bootstrap {
   skills: Skill[];
   commands: PromptCommand[];
   shortcut: Shortcut;
+  initial_call: boolean;
   update: UpdateSnapshot;
   voice: VoiceSnapshot;
 }

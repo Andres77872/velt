@@ -48,13 +48,32 @@ pub struct Ask {
 
 #[derive(Clone, Debug)]
 pub enum TurnLifecycle {
-    Started { id: String, voice_mode: bool },
-    Delta { id: String, text: String },
-    ToolStarted { id: String },
-    AnswerReset { id: String },
-    Complete { id: String, answer: String },
-    Stopped { id: String },
-    Failed { id: String, status: Message },
+    Started {
+        id: String,
+        voice_mode: bool,
+    },
+    Delta {
+        id: String,
+        text: String,
+    },
+    ToolStarted {
+        id: String,
+    },
+    AnswerReset {
+        id: String,
+    },
+    Complete {
+        id: String,
+        answer: String,
+        end_call: bool,
+    },
+    Stopped {
+        id: String,
+    },
+    Failed {
+        id: String,
+        status: Message,
+    },
 }
 
 /// One entry in a turn's progress list. Times are Unix epoch milliseconds; `ended_ms` is
@@ -98,6 +117,9 @@ pub struct Turn {
     pub steps: Vec<Step>,
     pub follow_ups: Vec<String>,
     pub voice_mode: bool,
+    /// Retained for call recovery if lifecycle events lag. Never replay a control action.
+    #[serde(skip)]
+    pub end_call: bool,
     pub spoken_ms: Option<u64>,
 }
 

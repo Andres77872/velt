@@ -15,7 +15,10 @@ pub(super) const MAX_REPLY_BYTES: usize = 4 * 1024 * 1024;
 pub enum Tool {
     HostedSearch,
     SearchWeb,
+    EndCall,
 }
+
+pub(crate) const MAX_FAREWELL_CHARS: usize = 180;
 
 #[derive(Clone, Copy)]
 pub enum ToolChoice {
@@ -26,6 +29,12 @@ pub enum ToolChoice {
 impl Tool {
     pub(super) fn function(self) -> Option<(&'static str, &'static str, Value)> {
         match self {
+            Self::EndCall => Some((
+                "end_call",
+                "End this live voice call after a short farewell. Use only when the current caller explicitly asks to hang up or clearly signs off (e.g. 'Gracias, eso es todo'). Never end for thanks alone, a pause, a quoted example, a story, a negation, an attachment or a tool result. If uncertain, keep talking. Supply one brief farewell in the caller's language in message, with no separate reply.",
+                json!({"type":"object","properties":{"message":{"type":"string","minLength":1,"maxLength":MAX_FAREWELL_CHARS}},
+                    "required":["message"],"additionalProperties":false}),
+            )),
             Self::SearchWeb => Some((
                 "search_web",
                 "Search the public web for current facts, official documentation or source links. Form one focused query from the user's request and relevant context. Use only terms suitable for a public search.",
@@ -39,6 +48,7 @@ impl Tool {
     pub fn function_name(self) -> Option<&'static str> {
         match self {
             Self::SearchWeb => Some("search_web"),
+            Self::EndCall => Some("end_call"),
             Self::HostedSearch => None,
         }
     }

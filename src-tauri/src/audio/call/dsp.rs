@@ -37,6 +37,11 @@ const RENDER_APM_FRAME: usize = 240; // 10 ms @ 24 kHz (resampled by sonora's Pu
 const PRE_ROLL_SAMPLES: usize = (CAPTURE_SAMPLE_RATE as usize * 300) / 1000; // 300 ms
 const CALL_PTT_POST_ROLL_FRAMES: u32 = 14; // 14 * 16 ms = 224 ms tail on call PTT release
 const CAPTURE_FRAME_MS: u32 = (CAPTURE_FRAME as u32 * 1000) / CAPTURE_SAMPLE_RATE; // 16 ms
+// Same 80 ms onset as auto-stop dictation. The pre-roll retains these frames.
+const VOICE_ONSET_FRAMES: u32 = 80u32.div_ceil(CAPTURE_FRAME_MS);
+// Fish can confirm an interruption earlier. Wait for sustained voice before
+// cutting off an answer on local acoustic evidence alone.
+const LOCAL_INTERRUPT_FRAMES: u32 = 500u32.div_ceil(CAPTURE_FRAME_MS);
 const SPEECH_HANGOVER_FRAMES: u32 = 115; // ~1.84 s of trailing audio after the last voiced frame
 /// Extra frames streamed past the hangover while Fish still holds the turn open. Fish measures
 /// end-of-turn silence in *received* audio, so the total trailing audio must exceed its auto
@@ -56,6 +61,7 @@ enum HandsFreeAction {
 
 /// Decides which hands-free capture frames are streamed to Fish realtime ASR.
 struct HandsFreeSendGate {
+    onset_frames: u32,
     hangover_frames: u32,
     commit_wait_frames: u32,
 }
@@ -63,12 +69,14 @@ struct HandsFreeSendGate {
 impl HandsFreeSendGate {
     const fn new() -> Self {
         Self {
+            onset_frames: 0,
             hangover_frames: 0,
             commit_wait_frames: 0,
         }
     }
 
     fn reset(&mut self) {
+        self.onset_frames = 0;
         self.hangover_frames = 0;
         self.commit_wait_frames = 0;
     }
@@ -80,6 +88,13 @@ impl HandsFreeSendGate {
     fn step(&mut self, is_voice: bool, asr_turn_open: bool) -> HandsFreeAction {
         if is_voice {
             let onset = !self.is_sending();
+            if onset {
+                self.onset_frames += 1;
+                if self.onset_frames < VOICE_ONSET_FRAMES {
+                    return HandsFreeAction::Idle;
+                }
+                self.onset_frames = 0;
+            }
             self.hangover_frames = SPEECH_HANGOVER_FRAMES;
             self.commit_wait_frames = 0;
             return if onset {
@@ -88,6 +103,7 @@ impl HandsFreeSendGate {
                 HandsFreeAction::Send
             };
         }
+        self.onset_frames = 0;
         if self.hangover_frames > 0 {
             self.hangover_frames -= 1;
             if self.hangover_frames == 0 && asr_turn_open {
@@ -380,8 +396,7 @@ pub(super) fn run_call_capture_dsp(
                         // ~96ms grace window: gentle -8 dB ducking
                         speaker.set_ducked(true);
                     }
-                    if barge_in_frames >= 16 {
-                        // ~256ms sustained speech -> hard barge-in!
+                    if barge_in_frames >= LOCAL_INTERRUPT_FRAMES {
                         speaker.set_ducked(false);
                         barge_in_frames = 0;
                         let _ = interrupt_tx.try_send(());
@@ -688,9 +703,21 @@ mod tests {
     fn hands_free_gate_streams_trailing_audio_until_fish_closes_the_turn() {
         use HandsFreeAction::{Idle, Send, StartSending};
 
-        // Fish committed during the hangover: stop when the hangover ends, as before.
+        let start = |gate: &mut HandsFreeSendGate| {
+            for _ in 1..VOICE_ONSET_FRAMES {
+                assert_eq!(gate.step(true, false), Idle);
+            }
+            assert_eq!(gate.step(true, false), StartSending);
+        };
         let mut gate = HandsFreeSendGate::new();
-        assert_eq!(gate.step(true, false), StartSending);
+        // Isolated short bursts separated by quiet must not accumulate.
+        for _ in 0..10 {
+            assert_eq!(gate.step(true, false), Idle);
+            assert_eq!(gate.step(false, false), Idle);
+        }
+
+        // Fish committed during the hangover: stop when the hangover ends, as before.
+        start(&mut gate);
         assert_eq!(gate.step(true, true), Send);
         for _ in 1..SPEECH_HANGOVER_FRAMES {
             assert_eq!(gate.step(false, false), Send);
@@ -699,7 +726,7 @@ mod tests {
 
         // Fish still holds the turn open: trailing audio must cover its silence timeout, bounded.
         let mut gate = HandsFreeSendGate::new();
-        assert_eq!(gate.step(true, false), StartSending);
+        start(&mut gate);
         let mut trailing_frames = 0u32;
         while gate.step(false, true) == Send {
             trailing_frames += 1;
@@ -719,7 +746,7 @@ mod tests {
         // Commit arrives while waiting: stop on the next frame, and a stale open flag
         // never restarts streaming without new voice.
         let mut gate = HandsFreeSendGate::new();
-        gate.step(true, false);
+        start(&mut gate);
         for _ in 0..SPEECH_HANGOVER_FRAMES + 100 {
             assert_eq!(gate.step(false, true), Send);
         }
@@ -728,7 +755,7 @@ mod tests {
 
         // Voice resumes while waiting: keep streaming without a second pre-roll flush.
         let mut gate = HandsFreeSendGate::new();
-        gate.step(true, false);
+        start(&mut gate);
         for _ in 0..SPEECH_HANGOVER_FRAMES + 10 {
             gate.step(false, true);
         }
@@ -740,9 +767,9 @@ mod tests {
 
         // Reset (mute, mode switch, no-barge-in block) returns to idle immediately.
         let mut gate = HandsFreeSendGate::new();
-        gate.step(true, true);
+        start(&mut gate);
         gate.reset();
         assert_eq!(gate.step(false, true), Idle);
-        assert_eq!(gate.step(true, true), StartSending);
+        start(&mut gate);
     }
 }

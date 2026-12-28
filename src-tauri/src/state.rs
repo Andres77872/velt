@@ -1,4 +1,4 @@
-use crate::{audio::AudioService, desktop::ShortcutStatus, updater::UpdaterService};
+use crate::{audio::AudioService, desktop::Shortcuts, updater::UpdaterService};
 use serde::Serialize;
 use std::sync::Arc;
 use velt_core::{
@@ -17,7 +17,8 @@ pub(crate) struct Bootstrap {
     pub(crate) settings: SettingsView,
     pub(crate) skills: Vec<SkillSummary>,
     pub(crate) commands: Vec<CommandView>,
-    pub(crate) shortcut: ShortcutStatus,
+    pub(crate) shortcut: Shortcuts,
+    pub(crate) initial_call: bool,
     pub(crate) update: UpdateSnapshot,
     pub(crate) voice: VoiceSnapshot,
 }

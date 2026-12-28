@@ -228,7 +228,9 @@ impl AudioService {
         let assistant_busy = Arc::new(AtomicBool::new(false));
         // True while Fish holds a user turn open (speech heard, not yet committed)
         let asr_turn_open = Arc::new(AtomicBool::new(false));
-        let dsp_cancel = cancel.clone();
+        // A terminal tool can release the microphone while the farewell still plays.
+        let capture_cancel = cancel.child_token();
+        let dsp_cancel = capture_cancel.clone();
         let dsp_muted = muted.clone();
         let dsp_ptt = ptt_active.clone();
         let dsp_mode = mode_state.clone();
@@ -310,6 +312,7 @@ impl AudioService {
                     speaker,
                     assistant_busy,
                     asr_turn_open,
+                    capture_cancel,
                     cancel,
                 )
                 .await;

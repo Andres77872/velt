@@ -104,7 +104,9 @@ Defined in [`ui/features/shortcuts.ts`](../../../ui/features/shortcuts.ts) and [
 | Read / return to draft | `F6` | Focus the last completed answer. Press again or press Escape to return. |
 | Copy latest complete answer | `Ctrl/Cmd+Shift+C` | Leaves selected text alone. |
 | Start / finish dictation | Button only on first run, six optional chords | Existing preferences retain their saved shortcut. Test the chord in Voice without starting audio. |
-| Start / end Voice Call | `Ctrl/Cmd+Shift+L` | Also accessible via `/voice` or the call button beside the microphone. |
+| Start or focus a call globally | `Ctrl+Alt+Space` | Configurable in General. The tray and `velt --call` use the same action. |
+| Start / end Voice Call in Velt | `Ctrl/Cmd+Shift+L` | The phone button beside the microphone also starts a call. |
+| Expand the compact call | `Ctrl/Cmd+J` | Shares the panel, conversation and audio session. |
 | Mute / unmute mic (in call) | `Ctrl/Cmd+Shift+M` | — |
 | Push-to-Talk (in call PTT mode) | Hold `Space` | Blocked when focus is in `input, textarea, select, [contenteditable]`; auto-released on `window.blur`. |
 | Zoom in / out / reset | `Ctrl/Cmd` + `+` / `-` / `0` | Enabled via `zoomHotkeysEnabled: true` in `tauri.conf.json`. |

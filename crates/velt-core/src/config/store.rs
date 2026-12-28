@@ -191,6 +191,7 @@ impl Config {
                 })
                 .collect(),
             shortcut: stored.settings.shortcut.clone(),
+            call_shortcut: stored.settings.call_shortcut.clone(),
             disabled_skills: stored.settings.disabled_skills.clone(),
             updates: stored.settings.updates.clone(),
             audio: stored.settings.effective_audio(),
@@ -209,8 +210,15 @@ impl Config {
     }
 
     pub fn set_shortcut(&self, shortcut: String) -> Result<()> {
+        self.set_shortcuts(shortcut, None)
+    }
+
+    pub fn set_shortcuts(&self, shortcut: String, call_shortcut: Option<String>) -> Result<()> {
         self.update(|next| {
             next.shortcut = shortcut;
+            if let Some(call) = call_shortcut {
+                next.call_shortcut = call;
+            }
             Ok(())
         })
     }

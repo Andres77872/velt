@@ -157,7 +157,9 @@ Built packages are placed under `target/release/bundle/`.
 | Send message / New line | `Enter` / `Shift+Enter` |
 | Dismiss menu, stop voice, or hide panel | `Escape` (closes menus/dialogs → stops dictation/speech/call → hides panel) |
 | Start / finish dictation | `Ctrl+Shift+V` (Linux/Windows) / `Cmd+Shift+V` (macOS) (configurable in **Settings → Voice**) |
-| Start / end Voice Call | `Ctrl+Shift+L` (Linux/Windows) / `Cmd+Shift+L` (macOS) |
+| Start a call or bring it to the front from any app | `Ctrl+Alt+Space` (`Control+Option+Space` on macOS), `velt --call`, or the tray |
+| Open the call transcript | `Ctrl+J` / `Cmd+J` or **Transcript**. **Compact view** returns to the controls. |
+| Start / end Voice Call with Velt focused | `Ctrl+Shift+L` (Linux/Windows) / `Cmd+Shift+L` (macOS) |
 | Mute / unmute mic (in call) | `Ctrl+Shift+M` (Linux/Windows) / `Cmd+Shift+M` (macOS) |
 | Interrupt assistant speech (in call) | `Ctrl+.` (Linux/Windows) / `Cmd+.` (macOS), or speak to barge in |
 | Push-to-Talk (when PTT enabled) | Hold `Space` while in Voice Call |
@@ -165,7 +167,7 @@ Built packages are placed under `target/release/bundle/`.
 | Copy latest reply | `Ctrl+Shift+C` (Linux/Windows) / `Cmd+Shift+C` (macOS) |
 | Zoom in / out / reset | `Ctrl`/`Cmd` + `+` / `-` / `0` |
 
-> On Wayland desktops where global shortcuts must be configured in system settings, **Settings → General** shows the current binding status and instructions for binding `velt --show`.
+> **Settings → General** lets you change the text and call shortcuts independently. Clear the call field and save to disable global voice activation. On Wayland, if the desktop cannot register a shortcut, assign `velt --show` or `velt --call` in the system keyboard settings.
 
 ### 3. Screenshots & attachments
 
@@ -200,7 +202,9 @@ Built packages are placed under `target/release/bundle/`.
 4. Use voice without leaving chat:
    - **Dictate:** Click the microphone icon in the composer (or press `Ctrl`/`Cmd+Shift+V`) to transcribe speech directly into the composer.
    - **Read Aloud:** Click **Listen** under any completed assistant reply to stream speech with pause/resume and stop controls.
-   - **Voice Call:** Click the waveform button beside the microphone (or press `Ctrl`/`Cmd+Shift+L`) to open the compact Voice Call dock above the conversation. Velt keeps the transcript, screenshots, and web search visible while prompting your LLM to give concise spoken answers in whatever language you speak.
+   - **Voice Call** opens from the phone button or the global call shortcut. It starts the microphone when the connection and Fish Audio key are configured. Repeat the global shortcut to return to the call. Switch between hands-free and push-to-talk, attach a file or open the transcript without reconnecting.
+   - Say **“hang up”** or **“cuelga”** as a standalone command to end immediately after transcription. A model with function calling enabled can also use `end_call` for a clear sign-off and play a brief farewell.
+   - Hands-free capture waits for 80 ms of voice and retains the start of each utterance. Velt filters isolated sounds such as “mm”, “ss” and “p” before asking the model. Audio can still reach Fish Audio for transcription. Use push-to-talk when other people are speaking nearby.
 
 ### 7. Language, session & local data
 

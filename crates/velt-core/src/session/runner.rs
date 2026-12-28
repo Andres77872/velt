@@ -1,6 +1,6 @@
 use super::{
     Assistant,
-    tools::{SearchArgs, validate_call},
+    tools::{EndCallArgs, SearchArgs, validate_call},
     types::{
         ATTEMPT_TIME, Event, Job, MAX_ANSWER, Opening, REPLAY_BYTES, REPLAY_SENT_BYTES,
         REPLAY_TEXT_BYTES, Replay, Snapshot, State, TurnLifecycle, secret_str,
@@ -32,6 +32,12 @@ pub(super) fn explain_length(error: Error, text_bytes: usize) -> Error {
     }
 }
 
+struct Completed {
+    reply: Reply,
+    replay: Replay,
+    end_call: bool,
+}
+
 impl Assistant {
     pub(super) fn launch(self: &Arc<Self>, job: Job) -> Snapshot {
         let snapshot = self.snapshot();
@@ -57,7 +63,7 @@ impl Assistant {
             // Follow-up suggestions are opt-in, skipped for spoken and one-shot command turns,
             // and never hold up the answer: they run on their own task after the turn is complete.
             let follow_up_answer = match &result {
-                Ok((reply, _))
+                Ok(Completed { reply, .. })
                     if !job.frozen.voice_mode
                         && !job.frozen.skip_follow_ups
                         && app.config.follow_ups() =>
@@ -88,7 +94,7 @@ impl Assistant {
             .map_err(|_| Error::message("error.credential_access"))?
     }
 
-    async fn work(self: &Arc<Self>, job: &Job, key: Option<&str>) -> Result<(Reply, Replay)> {
+    async fn work(self: &Arc<Self>, job: &Job, key: Option<&str>) -> Result<Completed> {
         let mut input = job.frozen.input.clone();
         let history = if job.frozen.isolated {
             &[][..]
@@ -139,58 +145,78 @@ impl Assistant {
         if reply.search_failed {
             return Err(Error::message("error.provider_search_empty"));
         }
-        if reply.paused || !reply.calls.is_empty() {
-            let (continuation_tools, choice) = if reply.paused {
-                if !tools.contains(&Tool::HostedSearch) || !reply.calls.is_empty() {
-                    return Err(Error::message("error.tool_permission"));
-                }
-                prior_text = std::mem::take(&mut reply.text);
-                prior_citations = std::mem::take(&mut reply.citations);
-                after.append(&mut reply.items);
-                let choice = if reply.searched {
-                    ToolChoice::None
-                } else {
-                    ToolChoice::Auto
-                };
-                (&[Tool::HostedSearch][..], choice)
+        let mut end_call = false;
+        let continuation = if reply.paused {
+            if !tools.contains(&Tool::HostedSearch) || !reply.calls.is_empty() {
+                return Err(Error::message("error.tool_permission"));
+            }
+            prior_text = std::mem::take(&mut reply.text);
+            prior_citations = std::mem::take(&mut reply.citations);
+            after.append(&mut reply.items);
+            let choice = if reply.searched {
+                ToolChoice::None
             } else {
-                let (tool, call) = validate_call(tools, &reply.calls)?;
-                let output = match tool {
-                    Tool::SearchWeb => {
-                        let args: SearchArgs = serde_json::from_value(call.args.clone())
-                            .map_err(|_| Error::message("error.search_arguments"))?;
-                        let provider = job
-                            .frozen
-                            .search_provider
-                            .ok_or_else(|| Error::message("error.tool_unavailable"))?;
-                        input.evidence = self.retrieve(&job.id, provider, &args.query).await?;
-                        let count = input.evidence.len();
-                        self.step(
-                            &job.id,
-                            "read_sources",
-                            Message::new(if count == 1 {
-                                "steps.read_sources_one"
-                            } else {
-                                "steps.read_sources_many"
-                            })
-                            .with("count", count),
-                            None,
-                        );
-                        evidence_json(&input.evidence)
-                    }
-                    Tool::HostedSearch => return Err(Error::message("error.tool_unavailable")),
-                };
-                let result = provider::tool_result(profile.dialect, &call.id, &output);
-                prior_citations = std::mem::take(&mut reply.citations);
-                for citation in &mut prior_citations {
-                    citation.end = None;
-                }
-                after.append(&mut reply.items);
-                after.push(result);
-                client_tool_used = true;
-                self.reset_answer(&job.id);
-                (tools, ToolChoice::None)
+                ToolChoice::Auto
             };
+            Some((&[Tool::HostedSearch][..], choice))
+        } else if !reply.calls.is_empty() {
+            let (tool, call) = validate_call(tools, &reply.calls)?;
+            client_tool_used = true;
+            match tool {
+                Tool::EndCall => {
+                    // A terminal tool needs no round trip. Only the farewell enters history.
+                    let args: EndCallArgs = serde_json::from_value(call.args.clone())
+                        .map_err(|_| Error::message("error.tool_arguments"))?;
+                    let farewell = args.message.trim();
+                    if !job.frozen.voice_mode
+                        || farewell.is_empty()
+                        || farewell.chars().count() > provider::MAX_FAREWELL_CHARS
+                    {
+                        return Err(Error::message("error.tool_arguments"));
+                    }
+                    if reply.text.trim().is_empty() {
+                        reply.text = farewell.to_owned();
+                    }
+                    end_call = true;
+                    None
+                }
+                Tool::SearchWeb => {
+                    let args: SearchArgs = serde_json::from_value(call.args.clone())
+                        .map_err(|_| Error::message("error.search_arguments"))?;
+                    let provider = job
+                        .frozen
+                        .search_provider
+                        .ok_or_else(|| Error::message("error.tool_unavailable"))?;
+                    input.evidence = self.retrieve(&job.id, provider, &args.query).await?;
+                    let count = input.evidence.len();
+                    self.step(
+                        &job.id,
+                        "read_sources",
+                        Message::new(if count == 1 {
+                            "steps.read_sources_one"
+                        } else {
+                            "steps.read_sources_many"
+                        })
+                        .with("count", count),
+                        None,
+                    );
+                    let output = evidence_json(&input.evidence);
+                    let result = provider::tool_result(profile.dialect, &call.id, &output);
+                    prior_citations = std::mem::take(&mut reply.citations);
+                    for citation in &mut prior_citations {
+                        citation.end = None;
+                    }
+                    after.append(&mut reply.items);
+                    after.push(result);
+                    self.reset_answer(&job.id);
+                    Some((tools, ToolChoice::None))
+                }
+                Tool::HostedSearch => return Err(Error::message("error.tool_unavailable")),
+            }
+        } else {
+            None
+        };
+        if let Some((continuation_tools, choice)) = continuation {
             messages.extend_from_slice(&after);
             reply = self
                 .request(
@@ -245,9 +271,10 @@ impl Assistant {
             .sum::<usize>()
             + input.added_text_bytes();
         let bytes = input.bytes() + sent_bytes + text_bytes;
-        Ok((
+        Ok(Completed {
             reply,
-            Replay {
+            end_call,
+            replay: Replay {
                 id: job.id.clone(),
                 opening,
                 input,
@@ -256,7 +283,7 @@ impl Assistant {
                 sent_bytes,
                 text_bytes,
             },
-        ))
+        })
     }
 
     fn history_for<'a>(&self, job: &'a Job, input: &Input) -> Result<&'a [Arc<Replay>]> {
@@ -341,9 +368,9 @@ impl Assistant {
                 }
                 Signal::Searching => {
                     writing = false;
-                    let _ = self.lifecycle.send(TurnLifecycle::ToolStarted {
-                        id: job.id.clone(),
-                    });
+                    let _ = self
+                        .lifecycle
+                        .send(TurnLifecycle::ToolStarted { id: job.id.clone() });
                     self.progress(
                         &job.id,
                         Message::new("turn.search_web"),
@@ -463,9 +490,12 @@ impl Assistant {
         (self.notify)(Event::Snapshot { snapshot });
     }
 
-    fn finish(&self, id: &str, skip_history_commit: bool, result: Result<(Reply, Replay)>) {
+    fn finish(&self, id: &str, skip_history_commit: bool, result: Result<Completed>) {
         let lifecycle_event = match &result {
-            Ok((reply, _)) => TurnLifecycle::Complete {
+            Ok(Completed {
+                reply, end_call, ..
+            }) => TurnLifecycle::Complete {
+                end_call: *end_call,
                 id: id.to_owned(),
                 answer: prefix(&reply.text, MAX_ANSWER).to_owned(),
             },
@@ -479,7 +509,12 @@ impl Assistant {
             let turn = state.turns.last_mut().unwrap();
             turn.close_steps();
             match result {
-                Ok((reply, replay)) => {
+                Ok(Completed {
+                    reply,
+                    replay,
+                    end_call,
+                }) => {
+                    turn.end_call = end_call;
                     turn.state = "complete";
                     turn.status = None;
                     turn.answer = prefix(&reply.text, MAX_ANSWER).to_owned();

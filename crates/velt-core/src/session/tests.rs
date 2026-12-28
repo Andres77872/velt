@@ -490,6 +490,7 @@ async fn lifecycle_broadcast_handles_fast_burst_without_lag() {
     let _ = app.lifecycle.send(TurnLifecycle::Complete {
         id: "t1".into(),
         answer: "done".into(),
+        end_call: false,
     });
 
     let mut deltas = 0usize;
@@ -497,7 +498,7 @@ async fn lifecycle_broadcast_handles_fast_burst_without_lag() {
     while let Ok(ev) = rx.try_recv() {
         match ev {
             TurnLifecycle::Delta { .. } => deltas += 1,
-            TurnLifecycle::Complete { id, answer } => {
+            TurnLifecycle::Complete { id, answer, .. } => {
                 assert_eq!(id, "t1");
                 assert_eq!(answer, "done");
                 saw_complete = true;
@@ -559,6 +560,30 @@ async fn openrouter_probe_connection_retries_empty_stream_and_maps_402_credits()
         .unwrap_err();
     let _ = mock_http::take_requests();
     assert_eq!(err.0.key, "error.http_credits");
+}
+
+#[test]
+fn only_voice_turns_with_function_support_offer_hangup() {
+    let root = tempfile::tempdir().unwrap();
+    let config = Config::open(root.path().join("settings.json"), Box::new(SessionVault)).unwrap();
+    let app = Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap();
+    // Same profile and spoken sign-off as live_openrouter_call_sign_off.
+    let mut profile: Profile = serde_json::from_value(json!({
+        "name":"OpenRouter", "provider":"open_router", "dialect":"chat_completions",
+        "model":"openai/gpt-4o-mini", "capabilities":{"functions":true},
+        "tools":{"web_search":false}
+    }))
+    .unwrap();
+    let question = input("Gracias, eso es todo.");
+    let plan = |profile, voice| {
+        app.plan(profile, question.clone(), false, voice)
+            .unwrap()
+            .tools
+    };
+    assert_eq!(plan(profile.clone(), true), [Tool::EndCall]);
+    assert!(plan(profile.clone(), false).is_empty());
+    profile.capabilities.functions = false;
+    assert!(plan(profile, true).is_empty());
 }
 
 #[test]
@@ -804,6 +829,7 @@ fn steps_stay_within_the_cap_and_merge_repeated_searches() {
         steps: vec![],
         follow_ups: vec![],
         voice_mode: false,
+        end_call: false,
         spoken_ms: None,
     };
     turn.open_step("connecting", Message::new("steps.connected"), None);

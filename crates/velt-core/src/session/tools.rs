@@ -21,3 +21,9 @@ pub(super) fn validate_call<'a>(tools: &[Tool], calls: &'a [Call]) -> Result<(To
 pub(super) struct SearchArgs {
     pub(super) query: String,
 }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct EndCallArgs {
+    pub(super) message: String,
+}

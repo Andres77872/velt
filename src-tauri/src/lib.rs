@@ -82,7 +82,11 @@ pub fn run() {
                 Box::new(NativeVault),
                 desktop_language(),
             )?;
-            let shortcut = config.view().shortcut;
+            let settings = config.view();
+            let shortcuts = desktop::Bindings::new(settings.shortcut, settings.call_shortcut);
+            let opening = desktop::Opening::from_launch_args(&args);
+            let show = !args.iter().skip(1).any(|arg| arg == "--background");
+            let initial_call = show && opening == desktop::Opening::Call;
             let always_on_top = config.always_on_top();
             let language = config.language();
             let library: PathBuf = local_data_dir.join("skills");
@@ -105,24 +109,29 @@ pub fn run() {
             app.manage(assistant);
             app.manage(Arc::clone(&updater));
             app.manage(audio);
-            app.manage(Desktop::new(shortcut.clone(), always_on_top));
+            app.manage(Desktop::new(&shortcuts, always_on_top, initial_call));
             notifications::init(&handle);
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.set_always_on_top(always_on_top);
                 desktop::attach_window_hooks(&handle, &window);
             }
             if desktop::init(&handle).is_ok() {
-                desktop::bind(&handle, shortcut);
+                desktop::bind(&handle, shortcuts);
             }
             let _ = tray::init(&handle, language);
             updater.start_background(handle.clone());
             #[cfg(feature = "spike")]
             desktop::spike::start(&handle);
-            if !args.iter().skip(1).any(|arg| arg == "--background") {
+            if show {
                 desktop::reveal(
                     &handle,
                     activation_token(&args).or_else(|| std::env::var("XDG_ACTIVATION_TOKEN").ok()),
-                    desktop::Opening::from_launch_args(&args),
+                    // A cold call travels in bootstrap after WebView subscriptions are ready.
+                    if initial_call {
+                        desktop::Opening::Panel
+                    } else {
+                        opening
+                    },
                 );
             }
             Ok(())

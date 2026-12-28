@@ -56,12 +56,15 @@ export function createComposer(ctx: AppContext) {
     dictateBtn.title = hint;
     dictateBtn.setAttribute("aria-label", hint);
     dictateBtn.dataset.dictationMode = appState.settings.audio.dictation_mode;
-    required("#voice-call-button").title = t("voice.call_hint", { shortcut: primaryShortcut("Shift+L") });
     renderUpdateChrome();
   }
 
   function renderShortcut() {
-    // The footer shows key hints; the global shortcut appears only when it couldn't be registered.
+    const callKey = appState.shortcut.call.effective;
+    required("#voice-call-button").title = t("voice.call_hint", {
+      shortcut: callKey ? displayShortcut(callKey) : primaryShortcut(`${t("key.shift")}+L`),
+    });
+    // The footer shows the message shortcut only when registration failed.
     const display = required("#shortcut");
     display.textContent = appState.shortcut.effective ? displayShortcut(appState.shortcut.effective) : t("app.open_launcher");
     display.classList.toggle("shortcut-bound", Boolean(appState.shortcut.effective));
@@ -158,7 +161,7 @@ export function createComposer(ctx: AppContext) {
 
   /** The last slot holds Send or Stop and nothing else; starting a call has its own button. */
   function updateSend() {
-    const { session, settings, voice } = appState;
+    const { session, voice } = appState;
     const active = Boolean(session.active_id);
     const hasDraftOrFiles = Boolean(ctx.dom.question.value.trim() || session.attachments.length);
     const busy = appState.pending || appState.importingPaste || isInlinePttActive();
@@ -166,7 +169,7 @@ export function createComposer(ctx: AppContext) {
     const callButton = required<HTMLButtonElement>("#voice-call-button");
     sendButton.hidden = active || !currentProfile();
     sendButton.disabled = busy || !hasDraftOrFiles || lateStopTimer !== 0;
-    callButton.hidden = active || !currentProfile() || settings.fish_audio_key_state === "missing";
+    callButton.hidden = active || !currentProfile();
     callButton.disabled = busy || voice.mode !== "idle";
     renderQuestionRoom();
   }
