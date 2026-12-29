@@ -1,28 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(all(not(debug_assertions), any(target_os = "linux", target_os = "windows")))]
+use std::path::PathBuf;
 use tauri::AppHandle;
 use velt_core::{
     locale::Message,
     update::{InstallKind, UpdateCapability},
 };
 
-#[cfg_attr(any(debug_assertions, not(target_os = "linux")), allow(dead_code))]
-#[derive(Clone)]
-pub(super) enum UpdateTarget {
-    AppImage(PathBuf),
-    QuickInstall {
-        binary: PathBuf,
-        xdg_data_home: PathBuf,
-    },
-}
-
-pub(super) struct DetectedInstall {
-    pub(super) kind: InstallKind,
-    pub(super) capability: UpdateCapability,
-    pub(super) reason: Option<Message>,
-    pub(super) target: Option<UpdateTarget>,
-    pub(super) allow_manual_install_cmd: bool,
-    pub(super) endpoint_override: Option<String>,
-}
+use velt_desktop::updater::DetectedInstall;
+#[cfg(all(not(debug_assertions), target_os = "linux"))]
+use velt_desktop::updater::UpdateTarget;
 
 pub(super) fn detect_install(
     handle: &AppHandle,
@@ -269,7 +256,10 @@ fn detect_windows_install(current_binary: Option<&Path>, portable_mode: bool) ->
     let is_quick_install = if let (Some(exe_path), Some(local_app_data)) =
         (&exe, std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
     {
-        let quick_exe = local_app_data.join("Programs").join("Velt").join("velt.exe");
+        let quick_exe = local_app_data
+            .join("Programs")
+            .join("Velt")
+            .join("velt.exe");
         let matches_canonical = fs::canonicalize(exe_path)
             .ok()
             .zip(fs::canonicalize(&quick_exe).ok())

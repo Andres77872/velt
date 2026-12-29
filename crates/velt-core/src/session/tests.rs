@@ -687,14 +687,157 @@ fn json_body(request: &reqwest::Request) -> Value {
     serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap()
 }
 
+// VEL-6 voice scenarios. The existing OpenRouter stream fixture isolates the
+// application lifecycle here. Actual provider timing is measured in both apps.
+const SPOKEN_BLUE: &str = "Responde solamente con la palabra azul.";
+
+#[test]
+fn interrupted_voice_turn_only_replays_heard_text_and_ignores_late_receipts() {
+    // Fish Duplex Converse, reply.done example. The caller cuts off the
+    // question about a drink. Only the acknowledged prefix can be replayed.
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile) = openrouter_app(root.path(), false, |_| {});
+    let voice = |text| Ask {
+        voice_mode: true,
+        ..ask(&profile, text)
+    };
+    let job = app.prepare(voice("Can I get a burger meal")).unwrap();
+    let heard = "Got it, adding a burger meal.";
+    app.state.lock().unwrap().turns.last_mut().unwrap().answer =
+        format!("{heard} What drink would you like with that?");
+    app.record_voice_delivery(&job.id, heard, true);
+    assert!(job.token.is_cancelled());
+    assert_eq!(app.turn_answer(&job.id).unwrap(), heard);
+    let next = app.prepare(voice(SPOKEN_BLUE)).unwrap();
+    let (_, messages, ..) = Assistant::initial_context(&next.frozen, &next.history, &next.id);
+    assert_eq!(messages[1]["content"], heard);
+    app.record_voice_delivery(&job.id, "", true);
+    assert!(!next.token.is_cancelled());
+    assert_eq!(app.turn_answer(&job.id).unwrap(), heard);
+}
+
+#[tokio::test]
+async fn provisional_voice_request_is_invisible_until_claimed_exactly_once() {
+    mock_http::install(&[(OPENROUTER_URL, STREAMED_ANSWER)]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile) = openrouter_app(root.path(), false, |_| {});
+    app.save_draft("Unsent".into());
+    let mut events = app.subscribe_lifecycle();
+    let pending = app.preflight_voice(&profile, SPOKEN_BLUE).unwrap();
+    eventually(|| (mock_http::pending() == 0).then_some(())).await;
+    let sent_by = types::now_ms();
+    assert!(app.snapshot().turns.is_empty());
+    assert!(app.snapshot().active_id.is_none());
+    assert!(app.state.lock().unwrap().history.is_empty());
+    assert!(events.try_recv().is_err());
+
+    // Reproduce a reply ready before the visible turn (the 0.0 s receipt).
+    eventually(|| (types::now_ms() > sent_by).then_some(())).await;
+    let confirmed = Ask {
+        voice_mode: true,
+        ..ask(&profile, SPOKEN_BLUE)
+    };
+    app.ask_with_preflight(confirmed, Some(pending))
+        .await
+        .unwrap();
+    eventually(|| app.snapshot().active_id.is_none().then_some(())).await;
+    let snapshot = app.snapshot();
+    assert_eq!(snapshot.draft, "Unsent");
+    assert_eq!(snapshot.turns.len(), 1);
+    assert_eq!(snapshot.turns[0].state, "complete");
+    assert!(snapshot.turns[0].steps[1].started_ms <= sent_by);
+    assert_eq!(
+        snapshot.turns[0].steps[0].ended_ms,
+        Some(snapshot.turns[0].steps[1].started_ms)
+    );
+    assert_eq!(app.state.lock().unwrap().history.len(), 1);
+    assert_eq!(mock_http::take_requests().len(), 1);
+}
+
+#[tokio::test]
+async fn revised_voice_input_or_new_chat_discards_the_unread_response() {
+    for reset in [false, true] {
+        mock_http::install(&[
+            (OPENROUTER_URL, STREAMED_ANSWER),
+            (OPENROUTER_URL, STREAMED_ANSWER),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let (app, profile) = openrouter_app(root.path(), false, |_| {});
+        let pending = app.preflight_voice(&profile, SPOKEN_BLUE).unwrap();
+        eventually(|| (mock_http::pending() == 1).then_some(())).await;
+        let text = if reset {
+            app.new_chat();
+            SPOKEN_BLUE
+        } else {
+            "Mejor di solamente rojo."
+        };
+        let final_turn = Ask {
+            voice_mode: true,
+            ..ask(&profile, text)
+        };
+        app.ask_with_preflight(final_turn, Some(pending))
+            .await
+            .unwrap();
+        eventually(|| app.snapshot().active_id.is_none().then_some(())).await;
+        let snapshot = app.snapshot();
+        assert_eq!(snapshot.turns.len(), 1);
+        assert_eq!(snapshot.turns[0].state, "complete");
+        assert_eq!(snapshot.turns[0].question, text);
+        let requests = mock_http::take_requests();
+        assert_eq!(requests.len(), 2);
+        assert!(json_body(&requests[1]).to_string().contains(text));
+    }
+}
+
+#[tokio::test]
+async fn hosted_search_cannot_start_before_voice_confirmation() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile) = provider_app(root.path(), "anthropic", "messages", false, |_| {});
+    let mut settings = app.config.profile(&profile).unwrap();
+    settings.tools.web_search = true;
+    settings.tools.search_provider = None;
+    settings.capabilities.hosted_search = true;
+    app.config
+        .save_profile(settings, None, false, false)
+        .unwrap();
+    assert!(app.preflight_voice(&profile, SPOKEN_BLUE).is_none());
+    let confirmed = app
+        .prepare(Ask {
+            voice_mode: true,
+            ..ask(&profile, SPOKEN_BLUE)
+        })
+        .unwrap();
+    assert!(confirmed.frozen.tools.contains(&Tool::HostedSearch));
+}
+
+const SEARCH_TOOL_CALL: &str = concat!(
+    r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search_web","arguments":"{\"query\":\"Rust   release notes\"}"}}]}}]}"#,
+    "\n\n",
+    r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+    "\n\ndata: [DONE]\n\n",
+);
+
+#[tokio::test]
+async fn cancelling_an_early_turn_never_dispatches_its_search_tool() {
+    // Isolate the commit boundary with the search fixture used below. Fish's
+    // turn_resumed drops the pending request even if its headers have arrived.
+    mock_http::install(&[(OPENROUTER_URL, SEARCH_TOOL_CALL)]);
+    let root = tempfile::tempdir().unwrap();
+    let (app, profile) = openrouter_app(root.path(), true, |_| {});
+    let mut events = app.subscribe_lifecycle();
+    let pending = app
+        .preflight_voice(&profile, "Find the latest Rust release.")
+        .unwrap();
+    eventually(|| (mock_http::pending() == 0).then_some(())).await;
+    drop(pending);
+    tokio::task::yield_now().await;
+    assert!(events.try_recv().is_err());
+    assert!(app.snapshot().turns.is_empty());
+    assert_eq!(mock_http::take_requests().len(), 1);
+}
+
 #[tokio::test]
 async fn steps_open_and_close_in_order_for_a_searched_turn() {
-    const TOOL_REPLY: &str = concat!(
-        r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"search_web","arguments":"{\"query\":\"Rust   release notes\"}"}}]}}]}"#,
-        "\n\n",
-        r#"data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-        "\n\ndata: [DONE]\n\n",
-    );
     const SEARCH_REPLY: &str = r#"{"organic":[{"title":"Rust release notes","link":"https://example.com/releases","snippet":"Official   release\nfixture."}]}"#;
     const ANSWER_REPLY: &str = concat!(
         r#"data: {"choices":[{"delta":{"content":"Release details "},"finish_reason":null}]}"#,
@@ -703,7 +846,7 @@ async fn steps_open_and_close_in_order_for_a_searched_turn() {
         "\n\ndata: [DONE]\n\n",
     );
     mock_http::install(&[
-        (OPENROUTER_URL, TOOL_REPLY),
+        (OPENROUTER_URL, SEARCH_TOOL_CALL),
         (SERPER_URL, SEARCH_REPLY),
         (OPENROUTER_URL, ANSWER_REPLY),
     ]);

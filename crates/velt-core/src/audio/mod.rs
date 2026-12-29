@@ -7,7 +7,8 @@ mod types;
 pub mod wav;
 
 pub use settings::{
-    AudioSettings, DictationMode, DictationShortcut, FishLatency, FishTtsModel, VoiceInputMode,
+    AudioSettings, CallEngine, DictationMode, DictationShortcut, FishLatency, FishTtsModel,
+    VoiceInputMode,
 };
 pub use types::{
     AudioDeviceInfo, AudioDevices, DictationResult, FishVoiceSummary, VoiceCatalogPage, VoiceEvent,

@@ -1,0 +1,58 @@
+[package]
+name = "velt-gpui"
+version = "0.1.1"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Separate resolution and toolchain so the desktop release and its lockfile stay intact.
+[workspace]
+resolver = "3"
+
+[dependencies]
+velt-core = { path = "../crates/velt-core" }
+velt-desktop = { path = "../crates/velt-desktop" }
+gpui-kit = "1.2.0"
+anyhow = "1"
+async-channel = "2"
+dirs = "7"
+global-hotkey = "0.8"
+raw-window-handle = "0.6"
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde_json = "1"
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = "0.4"
+notify-rust = { version = "4", default-features = false, features = ["z-with-tokio"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts"] }
+futures-util = "0.3"
+x11rb = "0.13"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.25", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-usernotifications = "0.3.1"
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSWindow"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+notify-rust = { version = "4", default-features = false }
+uds_windows = "1.2"
+windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "windows")'.build-dependencies]
+tauri-winres = "0.3"
+
+[profile.dev]
+debug = 0
+
+# Same release settings as the Tauri workspace.
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true

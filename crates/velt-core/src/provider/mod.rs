@@ -117,11 +117,29 @@ async fn infer_body(
     profile: &Profile,
     key: Option<&str>,
     body: &Value,
+    signal: impl FnMut(Signal),
+) -> Result<Reply> {
+    let response = open_inference(client, profile, key, body).await?;
+    read_inference(profile, response, signal).await
+}
+
+/// A provisional voice turn may send its request, but only a confirmed turn
+/// may consume the response, emit deltas or handle tool calls.
+pub(crate) async fn open_inference(
+    client: &Client,
+    profile: &Profile,
+    key: Option<&str>,
+    body: &Value,
+) -> Result<reqwest::Response> {
+    let request = client.post(profile.endpoint()?).json(body);
+    send(provider_headers(request, profile, key)?).await
+}
+
+pub(crate) async fn read_inference(
+    profile: &Profile,
+    response: reqwest::Response,
     mut signal: impl FnMut(Signal),
 ) -> Result<Reply> {
-    let request = client.post(profile.endpoint()?).json(body);
-    let request = provider_headers(request, profile, key)?;
-    let response = send(request).await?;
     if !profile.stream {
         let output = read_json(response, MAX_REPLY_BYTES).await?;
         return finish_json(profile.dialect, &output);

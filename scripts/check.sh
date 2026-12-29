@@ -20,7 +20,7 @@ if [[ "$CORE_ONLY" == true ]]; then
   info "Running velt-core tests..."
   cargo test --locked -p velt-core
 else
-  info "Running workspace Rust tests (velt-core + src-tauri)..."
+  info "Running workspace Rust tests (velt-core + velt-desktop + src-tauri)..."
   cargo test --locked --workspace
 fi
 

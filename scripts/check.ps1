@@ -33,7 +33,7 @@ try {
         cargo test --locked -p velt-core
     }
     else {
-        Write-Host '[velt] Running workspace Rust tests (velt-core + src-tauri)...'
+        Write-Host '[velt] Running workspace Rust tests (velt-core + velt-desktop + src-tauri)...'
         cargo test --locked --workspace
     }
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

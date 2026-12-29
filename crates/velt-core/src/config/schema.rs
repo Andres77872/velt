@@ -2,7 +2,11 @@ use super::{
     DEFAULT_SHORTCUT, SHORTCUT_REVISION,
     profile::{Profile, SearchProvider},
 };
-use crate::{audio::AudioSettings, locale::Language, update::UpdateSettings};
+use crate::{
+    audio::{AudioSettings, CallEngine},
+    locale::Language,
+    update::UpdateSettings,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -52,6 +56,10 @@ pub(super) struct Settings {
     pub(super) updates: UpdateSettings,
     #[serde(default)]
     pub(super) audio: AudioSettings,
+    // Older Velt versions reject unknown nested audio fields, but tolerate
+    // additional top-level settings. Keep the engine here on disk.
+    #[serde(default, skip_serializing_if = "CallEngine::is_cascade")]
+    pub(super) call_engine: CallEngine,
     /// Keep the last shortcut in audio. Velt 0.1.9 rejects new fields and enum
     /// values there, but accepts optional preferences at the top level.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -104,6 +112,7 @@ impl Default for Settings {
             disabled_skills: vec![],
             updates: UpdateSettings::default(),
             audio: AudioSettings::default(),
+            call_engine: CallEngine::default(),
             dictation_button_only: false,
             fish_audio_credential: None,
             follow_ups: false,

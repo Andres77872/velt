@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/velt-core", "src-tauri"]
+members = ["crates/velt-core", "crates/velt-desktop", "src-tauri"]
 default-members = ["crates/velt-core"]
 resolver = "3"
 

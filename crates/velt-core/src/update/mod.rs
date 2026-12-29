@@ -6,11 +6,13 @@ mod tests;
 mod version;
 
 pub use client::{DownloadCancel, DownloadOutcome, UpdateClient};
-pub use install::{install_appimage_bytes, install_quick_archive_bytes, is_dir_writable};
+pub use install::{
+    install_appimage_bytes, install_gpui_bytes, install_quick_archive_bytes, is_dir_writable,
+};
 pub use manifest::{
     asset_download_url, checksums_filename, parse_checksum, parse_latest_manifest,
-    parse_tag_from_release_url, release_tag_url, sha256_hex, truncate_notes,
-    validate_download_url, validate_release_url, verify_sha256,
+    parse_tag_from_release_url, release_tag_url, sha256_hex, truncate_notes, validate_download_url,
+    validate_release_url, verify_sha256,
 };
 pub use version::{SemVer, is_check_due, is_update_available, normalize_version};
 
@@ -129,4 +131,5 @@ pub struct ReleaseManifest {
     pub pub_date: Option<String>,
     pub notes: String,
     pub release_url: String,
+    pub gpui_assets: std::collections::BTreeMap<String, Vec<String>>,
 }

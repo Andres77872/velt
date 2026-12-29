@@ -1,0 +1,31 @@
+[package]
+name = "velt-desktop"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+velt-core = { path = "../velt-core" }
+earshot = "2.0"
+futures-util.workspace = true
+reqwest.workspace = true
+ringbuf = "0.6"
+sonora = "0.3"
+sonora-common-audio = "0.3"
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tokio-util.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.9"
+secret-service = { version = "5", features = ["rt-tokio-crypto-rust"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+cpal = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials"] }

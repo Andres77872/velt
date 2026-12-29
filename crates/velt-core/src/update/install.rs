@@ -6,7 +6,28 @@ pub fn is_dir_writable(dir: &Path) -> bool {
     tempfile::NamedTempFile::new_in(dir).is_ok()
 }
 
+/// Accept only the dedicated Linux x86-64 executable, after checksum verification.
+/// A source build, symlink, WebView install or renamed package is never an update target.
+pub fn install_gpui_bytes(target_path: &Path, bytes: &[u8]) -> Result<()> {
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| Error::message("error.update_unsupported"))?;
+    if !cfg!(all(target_os = "linux", target_arch = "x86_64"))
+        || target_path != home.join(".local/bin/velt-gpui")
+        || std::env::current_exe().ok().as_deref() != Some(target_path)
+        || !bytes.starts_with(b"\x7fELF\x02\x01")
+        || bytes.get(18..20) != Some(&[62, 0])
+    {
+        return Err(Error::message("error.update_unsupported"));
+    }
+    replace_executable(target_path, bytes)
+}
+
 pub fn install_appimage_bytes(target_path: &Path, bytes: &[u8]) -> Result<()> {
+    replace_executable(target_path, bytes)
+}
+
+fn replace_executable(target_path: &Path, bytes: &[u8]) -> Result<()> {
     let meta =
         fs::symlink_metadata(target_path).map_err(|_| Error::message("error.update_install"))?;
     if !meta.file_type().is_file() {

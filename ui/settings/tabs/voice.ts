@@ -201,6 +201,13 @@ export class VoiceTab {
 
           </div></details>
           ${section("calls", "voice.behavior_section")}
+          <label>${escape(t("voice.call_engine"))}
+            <select name="call_engine" aria-describedby="call-engine-note">
+              <option value="cascade"${a.call_engine !== "live3" ? " selected" : ""}>${escape(t("voice.cascade"))}</option>
+              <option value="live3"${a.call_engine === "live3" ? " selected" : ""}>${escape(t("voice.live3"))}</option>
+            </select>
+          </label>
+          <p class="muted" id="call-engine-note">${escape(t("voice.live3_hint"))}</p>
           <fieldset class="mode-cards-group">
             <legend>${escape(t("voice.voice_call_mode"))}</legend>
             <div class="mode-cards compact">
@@ -650,6 +657,7 @@ export class VoiceTab {
       dictation_silence_ms: Number(field("dictation_silence_ms") || "1800"),
       dictation_sounds: data.has("dictation_sounds"),
       auto_send_dictation: data.has("auto_send_dictation"),
+      call_engine: field("call_engine") === "live3" ? "live3" : "cascade",
       voice_input_mode: (field("voice_input_mode") || "hands_free") as VoiceInputMode,
       echo_cancellation: data.has("echo_cancellation"),
       barge_in: data.has("barge_in"),

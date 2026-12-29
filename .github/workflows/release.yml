@@ -5,8 +5,16 @@ on:
     branches: [ master ]
     paths-ignore:
       - 'docs/**'
+  pull_request:
+    branches: [ master ]
+    paths-ignore:
+      - 'docs/**'
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: "Build and verify all releases without creating a tag or publishing"
+        type: boolean
+        default: false
       release_as:
         description: "Optional version override, e.g. v0.2.0"
         required: false
@@ -16,39 +24,42 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.workflow }}-${{ github.sha }}
+  # Serialize version allocation on master. Test builds never hold the release queue.
+  group: release-${{ github.workflow }}-${{ (github.event_name == 'pull_request' || inputs.dry_run) && github.run_id || 'master' }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     runs-on: ubuntu-22.04
-    permissions:
-      contents: write
     outputs:
+      publish: ${{ github.event_name != 'pull_request' && !inputs.dry_run }}
       tag: ${{ steps.tag.outputs.tag }}
       version: ${{ steps.tag.outputs.version }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Enforce master branch
-        if: github.ref != 'refs/heads/master'
+        if: github.event_name == 'workflow_dispatch' && !inputs.dry_run && github.ref != 'refs/heads/master'
         run: |
           echo "releases are only allowed from master; got ${GITHUB_REF}" >&2
           exit 1
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: prepare
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12.0'
           cache: 'npm'
@@ -60,11 +71,6 @@ jobs:
       - name: Run checks and core tests
         run: ./scripts/check.sh --core-only
 
-      - name: Configure git identity
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
       - name: Determine release tag
         id: tag
         env:
@@ -73,7 +79,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          git fetch --force --tags origin
 
           emit_tag() {
             local t="$1"
@@ -115,44 +120,25 @@ jobs:
               fi
             fi
 
-            git tag -a "${tag}" "${GITHUB_SHA}" -m "Release ${tag}"
-            git push origin "refs/tags/${tag}"
             emit_tag "${tag}"
             exit 0
           fi
 
-          base_version="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
-          for attempt in $(seq 1 20); do
-            latest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
-            if [[ -z "${latest}" ]]; then
-              tag="v${base_version}"
-            else
-              tag="$(bump_patch "${latest}")"
-            fi
-
-            git tag -a "${tag}" "${GITHUB_SHA}" -m "Release ${tag}"
-
-            if git push origin "refs/tags/${tag}"; then
-              emit_tag "${tag}"
-              exit 0
-            fi
-
-            git tag -d "${tag}" >/dev/null 2>&1 || true
-            sleep $((attempt * 2))
-            git fetch --force --tags origin
-          done
-
-          echo "Failed to create unique release tag after 20 attempts" >&2
-          exit 1
+          latest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
+          if [[ -z "${latest}" ]]; then
+            emit_tag "v$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+          else
+            emit_tag "$(bump_patch "${latest}")"
+          fi
 
   build-linux:
     needs: prepare
     runs-on: ubuntu-22.04
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
 
       - name: Install Linux desktop dependencies
         run: |
@@ -171,15 +157,17 @@ jobs:
             xdg-utils
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: linux-amd64
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12.0'
           cache: 'npm'
@@ -189,7 +177,7 @@ jobs:
         run: npm ci --silent
 
       - name: Run Linux desktop host tests
-        run: cargo test --locked -p velt
+        run: cargo test --locked -p velt -p velt-desktop
 
       - name: Build Linux bundles (.deb and .AppImage)
         env:
@@ -210,10 +198,10 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
 
-          deb_file="$(find target/release/bundle/deb -maxdepth 1 -type f -name '*.deb' | head -n1)"
-          appimage_file="$(find target/release/bundle/appimage -maxdepth 1 -type f -name '*.AppImage' | head -n1)"
-          [ -n "${deb_file}" ] || { echo "ERROR: .deb bundle not found" >&2; exit 1; }
-          [ -n "${appimage_file}" ] || { echo "ERROR: .AppImage bundle not found" >&2; exit 1; }
+          deb_file="target/release/bundle/deb/Velt_${VERSION}_amd64.deb"
+          appimage_file="target/release/bundle/appimage/Velt_${VERSION}_amd64.AppImage"
+          [[ "$(dpkg-deb --field "$deb_file" Version)" == "$VERSION" ]]
+          [[ "$(target/release/velt --version)" == "velt v$VERSION" ]]
 
           cp "${deb_file}" "release-assets/velt_${VERSION}_linux_amd64.deb"
           cp "${appimage_file}" "release-assets/velt_${VERSION}_linux_amd64.AppImage"
@@ -229,41 +217,45 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-linux-amd64
+          name: release-tauri-linux_amd64
           path: release-assets/*
+          compression-level: 0
           if-no-files-found: error
 
   build-macos:
     needs: prepare
-    runs-on: macos-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin
+            runner: macos-15
             arch: arm64
           - target: x86_64-apple-darwin
+            runner: macos-15-intel
             arch: amd64
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: darwin-${{ matrix.arch }}
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12.0'
           cache: 'npm'
@@ -273,8 +265,7 @@ jobs:
         run: npm ci --silent
 
       - name: Run macOS desktop host tests
-        if: matrix.arch == 'arm64'
-        run: cargo test --locked -p velt
+        run: cargo test --locked -p velt -p velt-desktop
 
       - name: Build macOS bundles (.dmg and .app)
         env:
@@ -318,10 +309,11 @@ jobs:
           ls -lh release-assets/
 
       - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-darwin-${{ matrix.arch }}
+          name: release-tauri-darwin_${{ matrix.arch }}
           path: release-assets/*
+          compression-level: 0
           if-no-files-found: error
 
   build-windows:
@@ -329,20 +321,22 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.prepare.outputs.tag }}
+          persist-credentials: false
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
 
       - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows-amd64
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22.12.0'
           cache: 'npm'
@@ -384,6 +378,10 @@ jobs:
             throw 'ERROR: NSIS .exe bundle not found under target/release/bundle/nsis'
           }
 
+          $executable = Get-Item -LiteralPath 'target/release/velt.exe'
+          if ($executable.VersionInfo.ProductVersion -notmatch [regex]::Escape($env:VERSION)) {
+            throw "Unexpected Tauri product version $($executable.VersionInfo.ProductVersion)"
+          }
           Copy-Item -LiteralPath $nsis.FullName -Destination "release-assets/velt_$($env:VERSION)_windows_amd64_setup.exe"
 
           # Package `.zip` from the standard binary before building the `--features portable` executable.
@@ -421,71 +419,189 @@ jobs:
           Get-ChildItem -Path release-assets | Format-Table Name, Length -AutoSize
 
       - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-windows-amd64
+          name: release-tauri-windows_amd64
           path: release-assets/*
+          compression-level: 0
           if-no-files-found: error
 
+  build-gpui:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux_amd64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-22.04
+          - platform: darwin_arm64
+            target: aarch64-apple-darwin
+            runner: macos-15
+          - platform: darwin_amd64
+            target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - platform: windows_amd64
+            target: x86_64-pc-windows-msvc
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    env:
+      VELT_GPUI_VERSION: ${{ needs.prepare.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Install GPUI Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config libssl-dev libfontconfig1-dev \
+            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-xcb-dev libx11-dev libxcb1-dev libdbus-1-dev
+
+      - name: Locate the Windows SDK shader compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\fxc.exe" -File |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $fxc) { throw "fxc.exe not found in Windows SDK" }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+
+      - name: Install toolchain from native/rust-toolchain.toml
+        working-directory: native
+        shell: bash
+        run: |
+          rustup show active-toolchain
+          rustup target add "$TARGET"
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: native
+          key: gpui-${{ matrix.platform }}
+
+      - name: Test and build the native client
+        working-directory: native
+        shell: bash
+        run: |
+          cargo test --locked --release --target "$TARGET"
+          cargo build --locked --release --target "$TARGET"
+
+      - name: Verify Windows executable metadata
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exe = Get-Item "native/target/$env:TARGET/release/velt-gpui.exe"
+          if ($exe.VersionInfo.ProductVersion -ne $env:VELT_GPUI_VERSION) {
+            throw "Unexpected Velt GPUI product version $($exe.VersionInfo.ProductVersion)"
+          }
+
+      - name: Check executable and package GPUI
+        shell: bash
+        run: |
+          binary="native/target/$TARGET/release/velt-gpui"
+          if [[ "$RUNNER_OS" == Windows ]]; then binary+=".exe"; fi
+          python scripts/release-assets.py gpui --platform "$PLATFORM" \
+            --binary "$binary" --version "$VELT_GPUI_VERSION"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-gpui-${{ matrix.platform }}
+          path: release-assets/*
+          compression-level: 0
+          if-no-files-found: error
+
+  verify:
+    needs: [prepare, build-linux, build-macos, build-windows, build-gpui]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: artifacts
+
+      - name: Validate all eight builds and create the manifest and SHA-256 checksums
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/release-assets.py assemble --version "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" --artifacts artifacts
+          cd release-assets
+          sha256sum -c "velt_${VERSION}_checksums.txt"
+          cat latest.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-release
+          path: release-assets/*
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
-    needs: [ prepare, build-linux, build-macos, build-windows ]
+    needs: [prepare, verify]
+    if: needs.prepare.outputs.publish == 'true' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: Download release artifacts
-        uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-release
           path: release-assets
-          merge-multiple: true
 
-      - name: Generate SHA-256 checksums
+      - name: Tag only the verified revision
         env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd release-assets
-          LC_ALL=C sha256sum velt_* > "velt_${VERSION}_checksums.txt"
-          cat "velt_${VERSION}_checksums.txt"
-
-      - name: Generate release metadata (latest.json)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
           VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          notes="$(gh api "repos/${REPO}/releases/generate-notes" -f tag_name="${TAG}" --jq '.body' 2>/dev/null || true)"
-          NOTES="${notes}" node -e '
-            const payload = {
-              version: process.env.VERSION,
-              tag: process.env.TAG,
-              pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
-              notes: (process.env.NOTES || "").trim(),
-              release_url: `https://github.com/${process.env.REPO}/releases/tag/${process.env.TAG}`,
-            };
-            process.stdout.write(JSON.stringify(payload, null, 2) + "\n");
-          ' > release-assets/latest.json
-          cat release-assets/latest.json
+          (cd release-assets && sha256sum -c "velt_${VERSION}_checksums.txt")
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            [[ "$(git rev-list -n 1 "$TAG")" == "$GITHUB_SHA" ]]
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "$TAG" "$GITHUB_SHA" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
 
       - name: Publish GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare.outputs.tag }}
         shell: bash
         run: |
           set -euo pipefail
-          if ! gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
-            gh release create "${TAG}" \
-              --repo "${REPO}" \
-              --title "${TAG}" \
-              --draft \
-              --generate-notes
+          if ! gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$REPO" --title "$TAG" --draft --verify-tag --generate-notes
           fi
-          gh release upload "${TAG}" release-assets/velt_* --repo "${REPO}" --clobber
-          gh release upload "${TAG}" release-assets/latest.json --repo "${REPO}" --clobber
-          gh release edit "${TAG}" --repo "${REPO}" --draft=false --latest
+          # Only this job has write access. Use the actual release notes for the updater.
+          gh release view "$TAG" --repo "$REPO" --json body > "$RUNNER_TEMP/notes.json"
+          jq --slurpfile release "$RUNNER_TEMP/notes.json" '.notes = ($release[0].body // "")' \
+            release-assets/latest.json > "$RUNNER_TEMP/latest.json"
+          mv "$RUNNER_TEMP/latest.json" release-assets/latest.json
+          gh release upload "$TAG" release-assets/velt_* --repo "$REPO" --clobber
+          gh release upload "$TAG" release-assets/latest.json --repo "$REPO" --clobber
+          gh release edit "$TAG" --repo "$REPO" --draft=false --latest

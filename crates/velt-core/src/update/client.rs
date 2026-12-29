@@ -120,6 +120,7 @@ impl UpdateClient {
             version,
             pub_date: None,
             notes: String::new(),
+            gpui_assets: Default::default(),
             release_url,
         })
     }
@@ -128,13 +129,11 @@ impl UpdateClient {
         if validate_download_url(checksums_url, self.allow_local_http).is_none() {
             return Err(Error::message("error.update_download"));
         }
-        let response = tokio::time::timeout(
-            Duration::from_secs(15),
-            self.http.get(checksums_url).send(),
-        )
-        .await
-        .map_err(|_| Error::message("error.update_download"))?
-        .map_err(|_| Error::message("error.update_download"))?;
+        let response =
+            tokio::time::timeout(Duration::from_secs(15), self.http.get(checksums_url).send())
+                .await
+                .map_err(|_| Error::message("error.update_download"))?
+                .map_err(|_| Error::message("error.update_download"))?;
 
         if !response.status().is_success() {
             return Err(Error::message("error.update_download"));

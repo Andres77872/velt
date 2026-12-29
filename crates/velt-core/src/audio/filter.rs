@@ -138,7 +138,7 @@ pub fn prepare_read_aloud(markdown: &str, language: Language, keep_direction_tag
 pub struct StreamSpeechFilter {
     pending: String,
     in_fence: bool,
-    emitted_any: bool,
+    flushed_any: bool,
     code_note: &'static str,
     keep_direction_tags: bool,
 }
@@ -148,7 +148,7 @@ impl StreamSpeechFilter {
         Self {
             pending: String::new(),
             in_fence: false,
-            emitted_any: false,
+            flushed_any: false,
             code_note: language.text("voice.spoken_code_note"),
             keep_direction_tags,
         }
@@ -170,14 +170,14 @@ impl StreamSpeechFilter {
                 if let Some(pos) = self.pending.find("```") {
                     self.pending.drain(..pos + 3);
                     self.in_fence = false;
-                    self.emitted_any = true;
+                    self.flushed_any = true;
                     chunks.push((format!("{} ", self.code_note), true));
                     continue;
                 }
                 if eof {
                     self.pending.clear();
                     self.in_fence = false;
-                    self.emitted_any = true;
+                    self.flushed_any = true;
                     chunks.push((format!("{} ", self.code_note), true));
                 }
                 break;
@@ -187,7 +187,7 @@ impl StreamSpeechFilter {
                 self.pending.drain(..3);
                 self.in_fence = true;
                 if let Some(clean) = self.clean_chunk(&before) {
-                    self.emitted_any = true;
+                    self.flushed_any = true;
                     chunks.push((clean, true));
                 }
                 continue;
@@ -201,13 +201,12 @@ impl StreamSpeechFilter {
                 {
                     break;
                 }
-                let min_chars = if self.emitted_any { 48 } else { 20 };
                 if let Some((split_at, should_flush)) =
-                    find_flush_boundary(&self.pending, min_chars)
+                    find_flush_boundary(&self.pending, !self.flushed_any)
                 {
                     let piece: String = self.pending.drain(..split_at).collect();
                     if let Some(clean) = self.clean_chunk(&piece) {
-                        self.emitted_any = true;
+                        self.flushed_any |= should_flush;
                         chunks.push((clean, should_flush));
                     }
                     continue;
@@ -216,7 +215,7 @@ impl StreamSpeechFilter {
             } else {
                 let tail = std::mem::take(&mut self.pending);
                 if let Some(clean) = self.clean_chunk(&tail) {
-                    self.emitted_any = true;
+                    self.flushed_any = true;
                     chunks.push((clean, true));
                 }
                 break;
@@ -350,11 +349,22 @@ fn has_partial_reserved_tag(text: &str) -> bool {
     !tail.contains("|>") && tail.len() <= 32
 }
 
+// Let a short opening sentence ("De acuerdo.") start playback. Once speech
+// has started, group longer phrases to keep the voice's cadence.
+const FIRST_SENTENCE_CHARS: usize = 6;
+const NEXT_SENTENCE_CHARS: usize = 48;
+const FIRST_CLAUSE_CHARS: usize = 40;
+
 /// Returns `(byte_offset, should_flush)`.
 /// Sentence/line endings emit `should_flush = true` to minimize TTFA on Fish Live WS TTS.
 /// Long-clause fallbacks (`>= 120` chars without sentence punctuation) prefer natural comma/dash
 /// pauses and emit `should_flush = false` so Fish buffers text without breaking prosody mid-phrase.
-fn find_flush_boundary(text: &str, min_chars: usize) -> Option<(usize, bool)> {
+fn find_flush_boundary(text: &str, first: bool) -> Option<(usize, bool)> {
+    let min_chars = if first {
+        FIRST_SENTENCE_CHARS
+    } else {
+        NEXT_SENTENCE_CHARS
+    };
     if text.chars().count() < min_chars {
         return None;
     }
@@ -375,10 +385,15 @@ fn find_flush_boundary(text: &str, min_chars: usize) -> Option<(usize, bool)> {
         {
             return Some((end + 1, true));
         }
-        if seen >= 40
+        if seen >= FIRST_CLAUSE_CHARS
             && matches!(ch, ',' | '—' | '–')
             && bytes.get(end).is_some_and(|b| b.is_ascii_whitespace())
         {
+            // Give Fish the opening clause as soon as its pause is known.
+            // Keep looking for the first sentence break before forcing audio.
+            if first {
+                return Some((end + 1, false));
+            }
             last_clause_pause = Some(end + 1);
         }
     }
@@ -448,6 +463,31 @@ mod tests {
         assert!(!spoken.contains("https://"));
         assert!(!spoken.contains("println"));
         assert!(spoken.contains("Code block in chat."));
+    }
+
+    #[test]
+    fn call_opens_on_the_first_short_sentence_and_keeps_the_rest() {
+        // Opening and next words observed in the Spanish GPUI call in VEL-6.
+        let mut filter = StreamSpeechFilter::new(Language::Spanish, false);
+        assert!(filter.push_delta("De acuerdo.").is_empty());
+        assert_eq!(
+            filter.push_delta(" El cielo es azul"),
+            [("De acuerdo. ".to_owned(), true)]
+        );
+        assert_eq!(filter.finish(), [("El cielo es azul ".to_owned(), true)]);
+    }
+
+    #[test]
+    fn first_clause_can_be_sent_without_delaying_the_next_sentence_boundary() {
+        // VEL-6 GPUI, first live answer to the question about the four seasons.
+        let mut filter = StreamSpeechFilter::new(Language::Spanish, false);
+        let clause = "La primavera es la temporada de flores y renacimiento, ";
+        assert_eq!(filter.push_delta(clause), [(clause.to_owned(), false)]);
+        assert_eq!(
+            filter.push_delta("donde el clima se calienta. El verano"),
+            [("donde el clima se calienta. ".to_owned(), true)]
+        );
+        assert_eq!(filter.finish(), [("El verano ".to_owned(), true)]);
     }
 
     #[test]

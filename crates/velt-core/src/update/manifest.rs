@@ -82,6 +82,12 @@ pub fn parse_tag_from_release_url(raw: &str) -> Option<SemVer> {
 }
 
 #[derive(Deserialize)]
+struct ClientAssets {
+    #[serde(default)]
+    gpui: std::collections::BTreeMap<String, Vec<String>>,
+}
+
+#[derive(Deserialize)]
 struct RawLatestManifest {
     version: String,
     #[serde(default)]
@@ -90,6 +96,10 @@ struct RawLatestManifest {
     notes: String,
     #[serde(default)]
     release_url: Option<String>,
+    #[serde(default)]
+    gpui_linux_amd64: Option<String>,
+    #[serde(default)]
+    assets: Option<ClientAssets>,
 }
 
 pub fn parse_latest_manifest(bytes: &[u8]) -> Option<ReleaseManifest> {
@@ -113,6 +123,12 @@ pub fn parse_latest_manifest(bytes: &[u8]) -> Option<ReleaseManifest> {
         version,
         pub_date,
         notes: truncate_notes(&raw.notes, MAX_NOTES_BYTES),
+        // Releases before the multi-client matrix only advertised Linux.
+        gpui_assets: match (raw.assets, raw.gpui_linux_amd64) {
+            (Some(assets), _) => assets.gpui,
+            (None, Some(name)) => [("linux_amd64".to_owned(), vec![name])].into(),
+            (None, None) => Default::default(),
+        },
         release_url,
     })
 }
@@ -145,9 +161,7 @@ pub fn parse_checksum(checksums_text: &str, asset_name: &str) -> Option<String> 
             .strip_prefix('*')
             .or_else(|| name.strip_prefix("./"))
             .unwrap_or(name);
-        if cleaned == asset_name
-            && hash.len() == 64
-            && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        if cleaned == asset_name && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
         {
             return Some(hash.to_ascii_lowercase());
         }

@@ -1,6 +1,6 @@
 # Velt
 
-Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick conversations, screenshots and file attachments, reusable Markdown skills, and cited web answers using your own API keys.
+Velt is a keyboard-first desktop assistant with two clients, Tauri and native Rust with GPUI. Both support quick conversations, screenshots and file attachments, reusable Markdown skills, and cited web answers using your own API keys.
 
 ## Features
 
@@ -18,7 +18,7 @@ Velt is a keyboard-first desktop assistant built with Tauri and Rust for quick c
 
 ## Install
 
-### Quick install
+### Quick install (Tauri)
 
 Install or upgrade to the latest GitHub release:
 
@@ -50,7 +50,17 @@ velt --version
 
 ### Download a prebuilt release
 
-Download the latest package for your platform from **GitHub Releases**:
+The [release workflow](.github/workflows/release.yml) builds both clients for the same version. Choose the package for your desktop in [GitHub Releases](https://github.com/Andres77872/velt/releases). The Tauri packages keep their original names. Look for `_gpui` to install the native client alongside Tauri.
+
+| Platform | Tauri packages | GPUI packages |
+| --- | --- | --- |
+| Linux x86-64 | DEB, AppImage, tar.gz | `velt_<version>_linux_amd64_gpui.tar.gz` or the standalone file without `.tar.gz` |
+| macOS 13+ (Apple Silicon or Intel) | DMG, tar.gz | `velt_<version>_darwin_<arch>_gpui.dmg` or `.tar.gz`, with `Velt GPUI.app` |
+| Windows x86-64 | NSIS, ZIP, portable EXE | `velt_<version>_windows_amd64_gpui.zip` or `.exe` |
+
+Use `arm64` for Apple Silicon and `amd64` for Intel. Compare downloads against `velt_<version>_checksums.txt`. The GPUI app on macOS is ad hoc signed without Apple notarization. The Windows GPUI executable is unsigned and stores its configuration in your user profile.
+
+### Tauri installation by platform
 
 #### Linux (`amd64`)
 
@@ -135,6 +145,22 @@ Or target specific bundles:
 ```
 
 Built packages are placed under `target/release/bundle/`.
+
+### Native client (GPUI)
+
+Build from the `native` directory with `cargo build --locked --release`. This selects the toolchain in `native/rust-toolchain.toml`. Linux needs the fontconfig, Wayland, X11 and xkbcommon development packages listed in the release workflow. On Windows use the MSVC toolchain and a Windows SDK with `fxc.exe`. On macOS install Xcode.
+
+On Linux, run `./scripts/gpui.sh` and `./scripts/run.sh --build` in separate terminals to use the native client and Tauri side by side. After building Tauri once, `./scripts/run.sh` reuses the binary. The [GPUI workspace](native/Cargo.toml) has its own Rust toolchain and lockfile. Both clients use [velt-desktop](crates/velt-desktop/src/lib.rs) for audio, the keyring and updates, and `velt-core` for assistant and provider logic.
+
+- **Open** quick entry with `Ctrl+Shift+F12` and calls with `Ctrl+Shift+F11`. On Wayland the desktop portal controls global shortcuts. If unavailable, bind `velt-gpui --show` and `velt-gpui --call` to desktop shortcuts using the absolute path to the binary.
+- **Configure** with `Ctrl+,`. GPUI imports the existing Velt preferences and libraries once, then saves its own under `io.velt.gpui`. A key saved by Tauri is readable by reference. Replacing or removing it in GPUI leaves the original intact. Session-only keys disappear on exit.
+- **Use voice** with the microphone and call buttons or the Listen action on a reply. The default call engine combines Fish Audio recognition and synthesis with your selected chat model. Hands-free interruptions can pause playback while the recognizer confirms the new turn. Live 3 with Clara is experimental and bills the whole connected session, including silence. The input test runs locally. The tray lets you stop the microphone even when the panel is hidden. Use `--stop-mic` or `--quit` from a terminal.
+- **Install for this user** with `./scripts/install-gpui.sh` to use a separate launcher and enable in-place updates on Linux x86-64. Other installs, including macOS and Windows, offer manual downloads of the matching GPUI package. The updater only offers versions that include a GPUI build for the current platform.
+- **Compare** with `python3 scripts/compare-linux.py --wayland --services --frames` on GNOME, or `python3 scripts/compare-linux.py` for Xvfb. The services comparison uses a virtual desktop and private audio devices, verifies the real trays and update checks, and never sends audio for transcription. See the [setup, verification and results](docs/281226_interfaz_nativa_velt/SERVICIOS.md).
+
+### Release verification
+
+Pull requests to `master` and manual runs with `dry_run` check both clients without publishing. A push to `master` or a manual release from that branch tags the verified revision once all eight builds pass. The release includes `latest.json` and SHA-256 checksums. See the [release checklist](docs/281226_interfaz_nativa_velt/PUBLICACION.md) and the [interruption measurements](docs/281226_interfaz_nativa_velt/INTERRUPCIONES.md).
 
 ---
 

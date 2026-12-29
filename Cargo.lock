@@ -5737,21 +5737,13 @@ name = "velt"
 version = "0.1.1"
 dependencies = [
  "ashpd",
- "cpal",
- "earshot",
  "futures-util",
  "gtk",
- "libloading 0.9.1",
  "objc2",
  "objc2-app-kit",
  "objc2-foundation",
- "reqwest 0.12.28",
- "ringbuf",
- "secret-service",
- "security-framework",
  "serde",
  "serde_json",
- "sonora",
  "sys-locale",
  "tauri",
  "tauri-build",
@@ -5762,11 +5754,9 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tokio",
- "tokio-tungstenite",
- "tokio-util",
  "velt-core",
+ "velt-desktop",
  "windows",
- "zeroize",
 ]
 
 [[package]]
@@ -5792,6 +5782,28 @@ dependencies = [
  "tokio-util",
  "url",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "velt-desktop"
+version = "0.1.1"
+dependencies = [
+ "cpal",
+ "earshot",
+ "futures-util",
+ "libloading 0.9.1",
+ "reqwest 0.12.28",
+ "ringbuf",
+ "secret-service",
+ "security-framework",
+ "sonora",
+ "sonora-common-audio",
+ "tokio",
+ "tokio-tungstenite",
+ "tokio-util",
+ "velt-core",
+ "windows",
  "zeroize",
 ]
 

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 use velt_core::{
     audio::{
-        AudioSettings, CAPTURE_SAMPLE_RATE, DictationMode, DictationShortcut, FishLatency,
-        FishTtsModel, VoiceInputMode, audio_http_client, filter, fish, wav,
+        AudioSettings, CAPTURE_SAMPLE_RATE, CallEngine, DictationMode, DictationShortcut,
+        FishLatency, FishTtsModel, VoiceInputMode, audio_http_client, filter, fish, wav,
     },
     config::{Config, Profile, Secret},
     locale::Language,
@@ -14,6 +14,37 @@ use velt_core::{
     session::{Ask, Assistant, TurnLifecycle},
     skills::Skills,
 };
+
+#[test]
+fn live3_is_opt_in_and_keeps_the_reading_voice_and_legacy_audio_schema() {
+    // Both desktop clients open v1 settings. The v1 reader rejects new
+    // nested audio fields, but ignores optional top-level settings.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let open = || Config::open(path.clone(), Box::new(MemoryVault::default())).unwrap();
+    let config = open();
+    let mut audio = config.view().audio;
+    assert_eq!(audio.call_engine, CallEngine::Cascade);
+    audio.call_engine = CallEngine::Live3;
+    audio.voice_id = "voice_123".into();
+    audio.tts_model = FishTtsModel::Drama3;
+    let saved = config.save_audio_settings(audio).unwrap();
+    assert_eq!(
+        serde_json::to_value(&saved.audio).unwrap()["call_engine"],
+        "live3"
+    );
+    let disk: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(disk["audio"].get("call_engine").is_none());
+    let reopened = open();
+    let mut active = reopened.audio_settings();
+    assert_eq!(active.call_engine, CallEngine::Live3);
+    active.call_engine = CallEngine::Cascade;
+    reopened.save_audio_settings(active).unwrap();
+    let restored = open().view().audio;
+    assert_eq!(restored.call_engine, CallEngine::Cascade);
+    assert_eq!(restored.voice_id, "voice_123");
+    assert_eq!(restored.tts_model, FishTtsModel::Drama3);
+}
 
 #[test]
 fn audio_settings_and_fish_key_persist_without_exposing_secrets() {

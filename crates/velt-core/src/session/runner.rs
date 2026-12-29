@@ -1,8 +1,8 @@
 use super::{
-    Assistant,
+    Assistant, VoicePreflight,
     tools::{EndCallArgs, SearchArgs, validate_call},
     types::{
-        ATTEMPT_TIME, Event, Job, MAX_ANSWER, Opening, REPLAY_BYTES, REPLAY_SENT_BYTES,
+        ATTEMPT_TIME, Event, Frozen, Job, MAX_ANSWER, Opening, REPLAY_BYTES, REPLAY_SENT_BYTES,
         REPLAY_TEXT_BYTES, Replay, Snapshot, State, TurnLifecycle, secret_str,
     },
 };
@@ -38,8 +38,92 @@ struct Completed {
     end_call: bool,
 }
 
+struct Attempt<'a> {
+    key: Option<&'a str>,
+    preflight: Option<VoicePreflight>,
+    retry_empty: bool,
+}
+
+impl Replay {
+    fn new(id: &str, opening: Opening, input: Input, after: Vec<Value>) -> Self {
+        let sent_bytes = input.sent_text_bytes();
+        let text_bytes = after
+            .iter()
+            .map(|value| value.to_string().len())
+            .sum::<usize>()
+            + input.added_text_bytes();
+        let bytes = input.bytes() + sent_bytes + text_bytes;
+        Self {
+            id: id.to_owned(),
+            opening,
+            input,
+            after,
+            bytes,
+            sent_bytes,
+            text_bytes,
+        }
+    }
+}
+
 impl Assistant {
-    pub(super) fn launch(self: &Arc<Self>, job: Job) -> Snapshot {
+    /// Replace the model's generated text with the speech receipt before the
+    /// next question. A late receipt must never stop or change a newer turn.
+    pub fn record_voice_delivery(&self, id: &str, heard: &str, interrupted: bool) {
+        let snapshot = {
+            let mut state = self.state.lock().unwrap();
+            if !state
+                .turns
+                .last()
+                .is_some_and(|turn| turn.id == id && turn.voice_mode)
+                || state.active.is_some() && !state.matches(id)
+            {
+                return;
+            }
+            let Some(frozen) = state.last.clone() else {
+                return;
+            };
+            if !frozen.voice_mode || frozen.skip_history_commit {
+                return;
+            }
+            if let Some((_, token)) = state.active.take() {
+                token.cancel();
+            }
+            let heard = prefix(heard.trim(), MAX_ANSWER);
+            if interrupted {
+                let turn = state.turns.last_mut().unwrap();
+                turn.answer = heard.to_owned();
+                turn.state = "stopped";
+                turn.status = Some(Message::new("turn.stopped"));
+                turn.close_steps();
+            }
+            // Keep the original input (including any search evidence) but
+            // never keep reasoning or tool outputs bound to unplayed speech.
+            let input = if state.history.last().is_some_and(|item| item.id == id) {
+                state.history.pop().unwrap().input.clone()
+            } else {
+                frozen.input.clone()
+            };
+            let (opening, ..) = Self::initial_context(&frozen, &state.history, id);
+            let after = if heard.is_empty() {
+                Vec::new()
+            } else {
+                vec![provider::assistant_text(frozen.profile.dialect, heard)]
+            };
+            state
+                .history
+                .push(Arc::new(Replay::new(id, opening, input, after)));
+            state.trim_history();
+            state.sequence += 1;
+            state.snapshot()
+        };
+        (self.notify)(Event::Snapshot { snapshot });
+    }
+
+    pub(super) fn launch(
+        self: &Arc<Self>,
+        job: Job,
+        preflight: Option<VoicePreflight>,
+    ) -> Snapshot {
         let snapshot = self.snapshot();
         let _ = self.lifecycle.send(TurnLifecycle::Started {
             id: job.id.clone(),
@@ -49,7 +133,7 @@ impl Assistant {
         tokio::spawn(async move {
             let work = tokio::time::timeout(ATTEMPT_TIME, async {
                 let key = app.inference_key(&job.frozen.profile).await?;
-                let done = app.work(&job, secret_str(&key)).await?;
+                let done = app.work(&job, secret_str(&key), preflight).await?;
                 Ok::<_, Error>((done, key))
             });
             let result = tokio::select! {
@@ -86,7 +170,10 @@ impl Assistant {
         snapshot
     }
 
-    async fn inference_key(self: &Arc<Self>, profile: &Profile) -> Result<Option<Secret>> {
+    pub(super) async fn inference_key(
+        self: &Arc<Self>,
+        profile: &Profile,
+    ) -> Result<Option<Secret>> {
         let app = self.clone();
         let profile = profile.clone();
         tokio::task::spawn_blocking(move || app.config.inference_key(&profile))
@@ -94,25 +181,38 @@ impl Assistant {
             .map_err(|_| Error::message("error.credential_access"))?
     }
 
-    async fn work(self: &Arc<Self>, job: &Job, key: Option<&str>) -> Result<Completed> {
-        let mut input = job.frozen.input.clone();
-        let history = if job.frozen.isolated {
-            &[][..]
-        } else {
-            self.history_for(job, &input)?
-        };
-        let text_bytes = input.sent_text_bytes()
-            + input.added_text_bytes()
-            + history
-                .iter()
-                .map(|turn| turn.sent_bytes + turn.text_bytes)
-                .sum::<usize>();
-        let profile = &job.frozen.profile;
-        let mut retry_empty = profile.provider == Provider::OpenRouter && profile.stream;
+    /// Both the provisional and the confirmed request must open with exactly
+    /// the same instructions, history window and bound reasoning.
+    pub(super) fn initial_context(
+        frozen: &Frozen,
+        history: &[Arc<Replay>],
+        id: &str,
+    ) -> (Opening, Vec<Value>, usize, bool) {
+        let input = &frozen.input;
+        let history = if frozen.isolated { &[][..] } else { history };
+        let mut bytes = input.bytes();
+        let mut sent_bytes = input.sent_text_bytes();
+        let mut text_bytes = input.added_text_bytes();
+        let mut keep = 0;
+        for turn in history.iter().rev() {
+            if bytes + turn.bytes > REPLAY_BYTES
+                || sent_bytes + turn.sent_bytes > REPLAY_SENT_BYTES
+                || text_bytes + turn.text_bytes > REPLAY_TEXT_BYTES
+            {
+                break;
+            }
+            bytes += turn.bytes;
+            sent_bytes += turn.sent_bytes;
+            text_bytes += turn.text_bytes;
+            keep += 1;
+        }
+        let trimmed = keep < history.len();
+        let history = &history[history.len() - keep..];
+        let profile = &frozen.profile;
         let opening = Opening {
-            instructions: job.frozen.instructions(),
-            tools: job.frozen.tools.clone(),
-            first_turn: history.first().map_or(&job.id, |turn| &turn.id).clone(),
+            instructions: frozen.instructions(),
+            tools: frozen.tools.clone(),
+            first_turn: history.first().map_or(id, |turn| &turn.id).to_owned(),
         };
         let mut messages = vec![];
         for turn in history {
@@ -126,17 +226,31 @@ impl Assistant {
             }
         }
         messages.push(input.message(profile.dialect));
+        (opening, messages, sent_bytes + text_bytes, trimmed)
+    }
+
+    async fn work(
+        self: &Arc<Self>,
+        job: &Job,
+        key: Option<&str>,
+        preflight: Option<VoicePreflight>,
+    ) -> Result<Completed> {
+        let mut input = job.frozen.input.clone();
+        let (opening, mut messages, text_bytes, trimmed) =
+            Self::initial_context(&job.frozen, &job.history, &job.id);
+        if trimmed {
+            self.update(&job.id, |state| state.context_trimmed = true);
+        }
+        let profile = &job.frozen.profile;
+        let mut attempt = Attempt {
+            key,
+            preflight,
+            retry_empty: profile.provider == Provider::OpenRouter && profile.stream,
+        };
         let tools = job.frozen.tools.as_slice();
         let mut after = vec![];
         let mut reply = self
-            .request(
-                job,
-                key,
-                &messages,
-                tools,
-                ToolChoice::Auto,
-                &mut retry_empty,
-            )
+            .request(job, &mut attempt, &messages, tools, ToolChoice::Auto)
             .await
             .map_err(|error| explain_length(error, text_bytes))?;
         let mut prior_text = String::new();
@@ -219,14 +333,7 @@ impl Assistant {
         if let Some((continuation_tools, choice)) = continuation {
             messages.extend_from_slice(&after);
             reply = self
-                .request(
-                    job,
-                    key,
-                    &messages,
-                    continuation_tools,
-                    choice,
-                    &mut retry_empty,
-                )
+                .request(job, &mut attempt, &messages, continuation_tools, choice)
                 .await
                 .map_err(|error| explain_length(error, text_bytes))?;
             if reply.paused || !reply.calls.is_empty() {
@@ -264,49 +371,11 @@ impl Assistant {
         } else {
             after.append(&mut reply.items);
         }
-        let sent_bytes = input.sent_text_bytes();
-        let text_bytes = after
-            .iter()
-            .map(|value| value.to_string().len())
-            .sum::<usize>()
-            + input.added_text_bytes();
-        let bytes = input.bytes() + sent_bytes + text_bytes;
         Ok(Completed {
             reply,
             end_call,
-            replay: Replay {
-                id: job.id.clone(),
-                opening,
-                input,
-                after,
-                bytes,
-                sent_bytes,
-                text_bytes,
-            },
+            replay: Replay::new(&job.id, opening, input, after),
         })
-    }
-
-    fn history_for<'a>(&self, job: &'a Job, input: &Input) -> Result<&'a [Arc<Replay>]> {
-        let mut bytes = input.bytes();
-        let mut sent_bytes = input.sent_text_bytes();
-        let mut text_bytes = input.added_text_bytes();
-        let mut keep = 0;
-        for turn in job.history.iter().rev() {
-            if bytes + turn.bytes > REPLAY_BYTES
-                || sent_bytes + turn.sent_bytes > REPLAY_SENT_BYTES
-                || text_bytes + turn.text_bytes > REPLAY_TEXT_BYTES
-            {
-                break;
-            }
-            bytes += turn.bytes;
-            sent_bytes += turn.sent_bytes;
-            text_bytes += turn.text_bytes;
-            keep += 1;
-        }
-        if keep < job.history.len() {
-            self.update(&job.id, |state| state.context_trimmed = true);
-        }
-        Ok(&job.history[job.history.len() - keep..])
     }
 
     async fn retrieve(
@@ -332,13 +401,13 @@ impl Assistant {
     async fn request(
         &self,
         job: &Job,
-        key: Option<&str>,
+        attempt: &mut Attempt<'_>,
         messages: &[Value],
         tools: &[Tool],
         choice: ToolChoice,
-        retry_empty: &mut bool,
     ) -> Result<Reply> {
         let profile = &job.frozen.profile;
+        let key = attempt.key;
         self.progress(
             &job.id,
             Message::new("turn.waiting"),
@@ -348,47 +417,71 @@ impl Assistant {
         );
         // The first text of an attempt, or the first after a hosted search, opens a step.
         let mut writing = false;
-        let reply = provider::infer_with_options(
-            &self.client,
-            profile,
-            key,
-            messages,
-            tools,
-            choice,
-            job.frozen.voice_mode,
-            job.frozen.expressive_cues,
-            job.frozen.command_system.as_deref(),
-            |signal| match signal {
-                Signal::Text(text) => {
-                    if !writing && !text.is_empty() {
-                        writing = true;
-                        self.step(&job.id, "writing", Message::new("steps.wrote"), None);
+        let signal = |signal| match signal {
+            Signal::Text(text) => {
+                if !writing && !text.is_empty() {
+                    writing = true;
+                    self.step(&job.id, "writing", Message::new("steps.wrote"), None);
+                }
+                self.delta(&job.id, text)
+            }
+            Signal::Searching => {
+                writing = false;
+                let _ = self
+                    .lifecycle
+                    .send(TurnLifecycle::ToolStarted { id: job.id.clone() });
+                self.progress(
+                    &job.id,
+                    Message::new("turn.search_web"),
+                    "search_web",
+                    Message::new("steps.searched"),
+                    None,
+                );
+            }
+        };
+        let response = match attempt.preflight.take() {
+            Some(pending) => pending.response(key).await,
+            None => None,
+        };
+        let reply = match response {
+            Some((requested_ms, response)) => {
+                // The visible turn starts at confirmation. Account for the
+                // request we actually used even if its answer was ready then.
+                self.update(&job.id, |state| {
+                    if let [connecting, waiting] =
+                        state.turns.last_mut().unwrap().steps.as_mut_slice()
+                        && requested_ms < waiting.started_ms
+                    {
+                        connecting.started_ms = connecting.started_ms.min(requested_ms);
+                        connecting.ended_ms = Some(requested_ms);
+                        waiting.started_ms = requested_ms;
                     }
-                    self.delta(&job.id, text)
-                }
-                Signal::Searching => {
-                    writing = false;
-                    let _ = self
-                        .lifecycle
-                        .send(TurnLifecycle::ToolStarted { id: job.id.clone() });
-                    self.progress(
-                        &job.id,
-                        Message::new("turn.search_web"),
-                        "search_web",
-                        Message::new("steps.searched"),
-                        None,
-                    );
-                }
-            },
-        )
-        .await?;
-        if *retry_empty
+                });
+                provider::read_inference(profile, response?, signal).await?
+            }
+            None => {
+                provider::infer_with_options(
+                    &self.client,
+                    profile,
+                    key,
+                    messages,
+                    tools,
+                    choice,
+                    job.frozen.voice_mode,
+                    job.frozen.expressive_cues,
+                    job.frozen.command_system.as_deref(),
+                    signal,
+                )
+                .await?
+            }
+        };
+        if attempt.retry_empty
             && reply.text.trim().is_empty()
             && reply.calls.is_empty()
             && !reply.paused
             && !reply.search_failed
         {
-            *retry_empty = false;
+            attempt.retry_empty = false;
             self.progress(
                 &job.id,
                 Message::new("turn.retry_empty"),

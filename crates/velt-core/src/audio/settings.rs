@@ -57,6 +57,20 @@ impl FishLatency {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum CallEngine {
+    #[default]
+    Cascade,
+    Live3,
+}
+
+impl CallEngine {
+    pub(crate) fn is_cascade(&self) -> bool {
+        *self == Self::Cascade
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum VoiceInputMode {
     #[default]
     HandsFree,
@@ -108,6 +122,8 @@ pub struct AudioSettings {
     pub dictation_silence_ms: u32,
     pub dictation_sounds: bool,
     pub auto_send_dictation: bool,
+    #[serde(skip_serializing_if = "CallEngine::is_cascade")]
+    pub call_engine: CallEngine,
     pub voice_input_mode: VoiceInputMode,
     pub echo_cancellation: bool,
     pub barge_in: bool,
@@ -135,6 +151,7 @@ impl Default for AudioSettings {
             dictation_silence_ms: DEFAULT_DICTATION_SILENCE_MS,
             dictation_sounds: true,
             auto_send_dictation: false,
+            call_engine: CallEngine::default(),
             voice_input_mode: VoiceInputMode::HandsFree,
             echo_cancellation: true,
             barge_in: true,

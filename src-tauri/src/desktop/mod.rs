@@ -501,7 +501,7 @@ fn is_window_focused(window: &WebviewWindow) -> bool {
 /// close and an empty session pre-shrinks to the launcher shape while hidden.
 pub fn hide_webview_window(app: &AppHandle, window: &WebviewWindow) -> tauri::Result<()> {
     app.state::<crate::state::ManagedAudio>()
-        .on_panel_hidden(app);
+        .on_panel_hidden(&crate::voice::host(app));
     let desktop = app.state::<Desktop>();
     desktop.initial_call.store(false, Ordering::Release);
     desktop.focus_epoch.fetch_add(1, Ordering::SeqCst);

@@ -1,4 +1,5 @@
 mod asr_ws;
+pub mod duplex;
 mod rest;
 #[cfg(test)]
 mod tests;
@@ -10,8 +11,8 @@ pub use asr_ws::{
 };
 pub use rest::{list_voices, test_key, transcribe_wav, tts_rest_stream};
 pub use tts_ws::{
-    TtsLiveFrame, connect_tts_live, decode_tts_server_frame, encode_tts_control, encode_tts_start,
-    encode_tts_text,
+    TtsLiveFrame, TtsPreconnect, connect_tts_live, decode_tts_server_frame, encode_tts_control,
+    encode_tts_start, encode_tts_text,
 };
 
 use crate::{
@@ -116,6 +117,17 @@ pub(super) fn ws_request(
     key: &str,
     model: &str,
 ) -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
+    let mut req = authorized_ws(url, key)?;
+    let model_val =
+        HeaderValue::from_str(model).map_err(|_| Error::message("error.network_start"))?;
+    req.headers_mut().insert("model", model_val);
+    Ok(req)
+}
+
+fn authorized_ws(
+    url: &str,
+    key: &str,
+) -> Result<tokio_tungstenite::tungstenite::http::Request<()>> {
     let mut req = url
         .into_client_request()
         .map_err(|_| Error::message("error.network_start"))?;
@@ -123,10 +135,7 @@ pub(super) fn ws_request(
     let mut auth_val =
         HeaderValue::from_str(&auth).map_err(|_| Error::message("error.key_characters"))?;
     auth_val.set_sensitive(true);
-    let model_val =
-        HeaderValue::from_str(model).map_err(|_| Error::message("error.network_start"))?;
     req.headers_mut().insert("authorization", auth_val);
-    req.headers_mut().insert("model", model_val);
     Ok(req)
 }
 

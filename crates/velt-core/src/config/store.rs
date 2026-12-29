@@ -33,6 +33,7 @@ pub struct Config {
 impl Settings {
     fn effective_audio(&self) -> AudioSettings {
         let mut audio = self.audio.clone();
+        audio.call_engine = self.call_engine;
         if self.dictation_button_only {
             audio.dictation_shortcut = DictationShortcut::Disabled;
         }
@@ -344,6 +345,7 @@ impl Config {
             if next.dictation_button_only {
                 audio.dictation_shortcut = next.audio.dictation_shortcut;
             }
+            next.call_engine = std::mem::take(&mut audio.call_engine);
             next.audio = audio;
             Ok(())
         })?;

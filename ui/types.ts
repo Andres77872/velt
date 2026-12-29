@@ -132,6 +132,7 @@ export interface AudioSettings {
   dictation_silence_ms: number;
   dictation_sounds: boolean;
   auto_send_dictation: boolean;
+  call_engine?: "cascade" | "live3";
   voice_input_mode: VoiceInputMode;
   echo_cancellation: boolean;
   barge_in: boolean;
@@ -186,6 +187,7 @@ export interface VoiceSnapshot {
   mode: VoiceMode;
   phase: VoicePhase;
   model: FishTtsModel;
+  call_engine?: AudioSettings["call_engine"];
   input_mode: VoiceInputMode;
   dictation_mode: DictationMode;
   turn_id: string | null;

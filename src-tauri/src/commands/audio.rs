@@ -23,7 +23,7 @@ pub(crate) async fn save_audio_settings(
     let audio = audio.inner().clone();
     worker(move || {
         let view = app.config.save_audio_settings(settings)?;
-        audio.sync_settings(&handle, &view.audio);
+        audio.sync_settings(&crate::voice::host(&handle), &view.audio);
         Ok(view)
     })
     .await
@@ -83,7 +83,7 @@ pub(crate) async fn preview_voice(
 ) -> Result<()> {
     audio
         .inner()
-        .preview_voice(&handle, model, voice_id, speed)
+        .preview_voice(&crate::voice::host(&handle), model, voice_id, speed)
         .await
 }
 
@@ -95,12 +95,19 @@ pub(crate) async fn start_mic_test(
     on_level: Channel<Response>,
 ) -> Result<bool> {
     let audio = audio.inner().clone();
-    worker(move || audio.start_mic_test(&handle, device, on_level)).await
+    worker(move || {
+        audio.start_mic_test(
+            &crate::voice::host(&handle),
+            device,
+            crate::voice::levels(on_level),
+        )
+    })
+    .await
 }
 
 #[tauri::command]
 pub(crate) fn stop_mic_test(handle: AppHandle, audio: State<'_, ManagedAudio>) {
-    audio.inner().stop_mic_test(&handle);
+    audio.inner().stop_mic_test(&crate::voice::host(&handle));
 }
 
 #[tauri::command]
@@ -111,7 +118,14 @@ pub(crate) async fn start_dictation(
     mode: Option<DictationMode>,
 ) -> Result<VoiceSnapshot> {
     let audio = audio.inner().clone();
-    worker(move || audio.start_dictation(&handle, on_level, mode)).await
+    worker(move || {
+        audio.start_dictation(
+            &crate::voice::host(&handle),
+            crate::voice::levels(on_level),
+            mode,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
@@ -124,7 +138,7 @@ pub(crate) async fn stop_dictation(
 ) -> Result<DictationResult> {
     audio
         .inner()
-        .stop_dictation(&handle, cancel, post_roll_ms, silent)
+        .stop_dictation(&crate::voice::host(&handle), cancel, post_roll_ms, silent)
         .await
 }
 
@@ -135,7 +149,14 @@ pub(crate) async fn speak_turn(
     turn_id: String,
     on_level: Channel<Response>,
 ) -> Result<VoiceSnapshot> {
-    audio.inner().speak_turn(&handle, turn_id, on_level).await
+    audio
+        .inner()
+        .speak_turn(
+            &crate::voice::host(&handle),
+            turn_id,
+            crate::voice::levels(on_level),
+        )
+        .await
 }
 
 #[tauri::command]
@@ -143,12 +164,14 @@ pub(crate) fn toggle_speech_pause(
     handle: AppHandle,
     audio: State<'_, ManagedAudio>,
 ) -> VoiceSnapshot {
-    audio.inner().toggle_speech_pause(&handle)
+    audio
+        .inner()
+        .toggle_speech_pause(&crate::voice::host(&handle))
 }
 
 #[tauri::command]
 pub(crate) fn stop_speech(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
-    audio.inner().stop_speech(&handle)
+    audio.inner().stop_speech(&crate::voice::host(&handle))
 }
 
 #[tauri::command]
@@ -160,13 +183,17 @@ pub(crate) async fn start_voice_call(
 ) -> Result<VoiceSnapshot> {
     audio
         .inner()
-        .start_voice_call(&handle, profile_id, on_level)
+        .start_voice_call(
+            &crate::voice::host(&handle),
+            profile_id,
+            crate::voice::levels(on_level),
+        )
         .await
 }
 
 #[tauri::command]
 pub(crate) fn stop_voice_call(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
-    audio.inner().stop_voice_call(&handle)
+    audio.inner().stop_voice_call(&crate::voice::host(&handle))
 }
 
 #[tauri::command]
@@ -175,7 +202,9 @@ pub(crate) fn set_voice_mute(
     audio: State<'_, ManagedAudio>,
     muted: bool,
 ) -> VoiceSnapshot {
-    audio.inner().set_voice_mute(&handle, muted)
+    audio
+        .inner()
+        .set_voice_mute(&crate::voice::host(&handle), muted)
 }
 
 #[tauri::command]
@@ -184,12 +213,14 @@ pub(crate) fn set_call_input_mode(
     audio: State<'_, ManagedAudio>,
     mode: VoiceInputMode,
 ) -> VoiceSnapshot {
-    audio.inner().set_call_input_mode(&handle, mode)
+    audio
+        .inner()
+        .set_call_input_mode(&crate::voice::host(&handle), mode)
 }
 
 #[tauri::command]
 pub(crate) fn voice_ptt_press(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
-    audio.inner().voice_ptt_press(&handle)
+    audio.inner().voice_ptt_press(&crate::voice::host(&handle))
 }
 
 #[tauri::command]
@@ -197,10 +228,12 @@ pub(crate) fn voice_ptt_release(
     handle: AppHandle,
     audio: State<'_, ManagedAudio>,
 ) -> VoiceSnapshot {
-    audio.inner().voice_ptt_release(&handle)
+    audio
+        .inner()
+        .voice_ptt_release(&crate::voice::host(&handle))
 }
 
 #[tauri::command]
 pub(crate) fn interrupt_voice(handle: AppHandle, audio: State<'_, ManagedAudio>) -> VoiceSnapshot {
-    audio.inner().interrupt_voice(&handle)
+    audio.inner().interrupt_voice(&crate::voice::host(&handle))
 }

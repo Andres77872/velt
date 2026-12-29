@@ -1,4 +1,4 @@
-use super::{DictationMode, FishTtsModel, VoiceInputMode};
+use super::{CallEngine, DictationMode, FishTtsModel, VoiceInputMode};
 use crate::locale::Message;
 use serde::{Deserialize, Serialize};
 
@@ -66,6 +66,9 @@ pub struct VoiceSnapshot {
     pub mode: VoiceMode,
     pub phase: VoicePhase,
     pub model: FishTtsModel,
+    /// Engine captured at connection time. Settings may change mid-call.
+    #[serde(skip_serializing_if = "CallEngine::is_cascade")]
+    pub call_engine: CallEngine,
     pub input_mode: VoiceInputMode,
     pub dictation_mode: DictationMode,
     pub turn_id: Option<String>,

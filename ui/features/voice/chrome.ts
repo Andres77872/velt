@@ -192,11 +192,13 @@ export function createVoiceChrome(ctx: AppContext) {
       const phase = ending ? "ending" : voice.phase;
       pill.hidden = false;
       pill.dataset.phase = voice.muted ? "muted" : phase;
-      pill.title = t("voice.call_live", { model: voice.model });
-      if (connecting) pillText.textContent = "0:00";
+      const live3 = voice.call_engine === "live3";
+      const timerLabel = (time: string) => live3 ? `Live 3 · ${time}` : time;
+      pill.title = t("voice.call_live", { model: live3 ? t("voice.live3") : voice.model });
+      if (connecting) pillText.textContent = timerLabel("0:00");
       else if (!callTimer) {
         callStartMs = performance.now();
-        const tick = () => { pillText.textContent = formatElapsed(performance.now() - callStartMs); };
+        const tick = () => { pillText.textContent = timerLabel(formatElapsed(performance.now() - callStartMs)); };
         tick();
         callTimer = window.setInterval(tick, 1000);
       }

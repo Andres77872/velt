@@ -1,6 +1,7 @@
 mod follow_ups;
 mod navigation;
 mod plan;
+mod preflight;
 mod probe;
 mod runner;
 #[cfg(test)]
@@ -8,6 +9,7 @@ mod tests;
 mod tools;
 mod types;
 
+pub use preflight::VoicePreflight;
 pub use types::{Ask, ChatChange, Event, Snapshot, Step, Turn, TurnCommand, TurnLifecycle};
 
 use crate::{
@@ -183,11 +185,20 @@ impl Assistant {
     }
 
     pub async fn ask(self: &Arc<Self>, ask: Ask) -> Result<Snapshot> {
+        self.ask_with_preflight(ask, None).await
+    }
+
+    pub async fn ask_with_preflight(
+        self: &Arc<Self>,
+        ask: Ask,
+        preflight: Option<VoicePreflight>,
+    ) -> Result<Snapshot> {
         let app = self.clone();
         let job = tokio::task::spawn_blocking(move || app.prepare(ask))
             .await
             .map_err(|_| Error::message("error.turn_prepare"))??;
-        Ok(self.launch(job))
+        let preflight = preflight.filter(|pending| pending.matches(self, &job));
+        Ok(self.launch(job, preflight))
     }
 
     pub async fn retry(self: &Arc<Self>, without_search: bool) -> Result<Snapshot> {
@@ -195,7 +206,7 @@ impl Assistant {
         let job = tokio::task::spawn_blocking(move || app.prepare_retry(without_search))
             .await
             .map_err(|_| Error::message("error.retry_prepare"))??;
-        Ok(self.launch(job))
+        Ok(self.launch(job, None))
     }
 
     pub async fn regenerate(self: &Arc<Self>, id: String) -> Result<Snapshot> {
@@ -203,6 +214,6 @@ impl Assistant {
         let job = tokio::task::spawn_blocking(move || app.prepare_regeneration(&id))
             .await
             .map_err(|_| Error::message("error.retry_prepare"))??;
-        Ok(self.launch(job))
+        Ok(self.launch(job, None))
     }
 }

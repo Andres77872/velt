@@ -80,6 +80,6 @@ pub(crate) fn hide_panel(handle: AppHandle, window: tauri::WebviewWindow) -> Res
 
 #[tauri::command]
 pub(crate) fn quit(handle: AppHandle, audio: State<'_, ManagedAudio>) {
-    audio.shutdown(&handle);
+    audio.shutdown(&crate::voice::host(&handle));
     handle.exit(0);
 }

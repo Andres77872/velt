@@ -1,5 +1,6 @@
 # Rust / Cargo / Tauri build artifacts
 /target
+/native/target
 /src-tauri/target
 /src-tauri/gen
 *.rs.bk

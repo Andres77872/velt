@@ -1,11 +1,16 @@
-use crate::{audio::AudioService, desktop::Shortcuts, updater::UpdaterService};
+use crate::{desktop::Shortcuts, updater::UpdaterService};
 use serde::Serialize;
 use std::sync::Arc;
 use velt_core::{
-    Error, Result, audio::VoiceSnapshot, commands::CommandView, config::SettingsView,
+    Error, Result,
+    audio::VoiceSnapshot,
+    commands::CommandView,
+    config::SettingsView,
     session::{Assistant, Snapshot},
-    skills::SkillSummary, update::UpdateSnapshot,
+    skills::SkillSummary,
+    update::UpdateSnapshot,
 };
+use velt_desktop::audio::AudioService;
 
 pub(crate) type Managed = Arc<Assistant>;
 pub(crate) type ManagedUpdater = Arc<UpdaterService>;

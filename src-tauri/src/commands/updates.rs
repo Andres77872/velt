@@ -1,5 +1,6 @@
 use crate::state::{Managed, ManagedUpdater, worker};
 use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 use velt_core::{Result, config::SettingsView, update::UpdateSnapshot};
 
 #[tauri::command]
@@ -12,7 +13,10 @@ pub(crate) async fn check_for_updates(
     handle: AppHandle,
     updater: State<'_, ManagedUpdater>,
 ) -> Result<UpdateSnapshot> {
-    Ok(updater.inner().check(&handle, true).await)
+    Ok(updater
+        .inner()
+        .check(&crate::updater::events(&handle), true)
+        .await)
 }
 
 #[tauri::command]
@@ -33,7 +37,7 @@ pub(crate) async fn skip_update_version(
 ) -> Result<SettingsView> {
     let app = app.inner().clone();
     let settings = worker(move || app.config.set_skipped_version(version)).await?;
-    updater.sync_skipped(&handle);
+    updater.sync_skipped(&crate::updater::events(&handle));
     Ok(settings)
 }
 
@@ -42,7 +46,10 @@ pub(crate) async fn install_update(
     handle: AppHandle,
     updater: State<'_, ManagedUpdater>,
 ) -> Result<UpdateSnapshot> {
-    updater.inner().install(&handle).await
+    updater
+        .inner()
+        .install(&crate::updater::events(&handle))
+        .await
 }
 
 #[tauri::command]
@@ -55,7 +62,12 @@ pub(crate) fn restart_for_update(
     handle: AppHandle,
     updater: State<'_, ManagedUpdater>,
 ) -> Result<()> {
-    updater.restart(&handle)
+    updater.prepare_restart()?;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        handle.request_restart();
+    });
+    Ok(())
 }
 
 #[tauri::command]
@@ -63,5 +75,8 @@ pub(crate) fn open_release_page(
     handle: AppHandle,
     updater: State<'_, ManagedUpdater>,
 ) -> Result<()> {
-    updater.open_release_page(&handle)
+    handle
+        .opener()
+        .open_url(updater.release_url(), None::<&str>)
+        .map_err(|_| velt_core::Error::message("error.update_release_open"))
 }

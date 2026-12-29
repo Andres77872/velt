@@ -98,7 +98,8 @@ pub(crate) fn init(app: &AppHandle, language: Language) -> tauri::Result<()> {
             "show" => desktop::reveal(app, None, desktop::Opening::Panel),
             "call" => desktop::reveal(app, None, desktop::Opening::Call),
             "stop-mic" => {
-                app.state::<ManagedAudio>().shutdown(app);
+                app.state::<ManagedAudio>()
+                    .shutdown(&crate::voice::host(app));
                 sync_tray_menu(app);
             }
             "update-view" => {
@@ -110,7 +111,8 @@ pub(crate) fn init(app: &AppHandle, language: Language) -> tauri::Result<()> {
                 let _ = app.emit_to("main", "request-update-restart", ());
             }
             "quit" => {
-                app.state::<ManagedAudio>().shutdown(app);
+                app.state::<ManagedAudio>()
+                    .shutdown(&crate::voice::host(app));
                 app.exit(0);
             }
             _ => {}

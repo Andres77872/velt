@@ -76,7 +76,7 @@ pub(crate) fn new_chat(
     app: State<'_, Managed>,
     audio: State<'_, ManagedAudio>,
 ) -> Snapshot {
-    audio.on_new_chat(&handle);
+    audio.on_new_chat(&crate::voice::host(&handle));
     app.new_chat()
 }
 
@@ -94,7 +94,7 @@ pub(crate) async fn change_chat(
     draft: String,
 ) -> Result<Snapshot> {
     if !matches!(change, ChatChange::Forget) {
-        audio.on_new_chat(&handle);
+        audio.on_new_chat(&crate::voice::host(&handle));
     }
     let app = app.inner().clone();
     worker(move || app.change_chat(change, draft)).await

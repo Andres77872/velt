@@ -1,5 +1,3 @@
-mod audio;
-mod audio_io;
 mod commands;
 mod desktop;
 mod notifications;
@@ -7,14 +5,11 @@ mod portable;
 mod state;
 mod tray;
 mod updater;
-mod vault;
+mod voice;
 
-use audio::AudioService;
 use desktop::Desktop;
 use std::{path::PathBuf, sync::Arc};
 use tauri::{Emitter, Manager, WindowEvent};
-use updater::UpdaterService;
-use vault::NativeVault;
 use velt_core::{
     commands::{CommandUsageStore, Commands},
     config::Config,
@@ -22,6 +17,7 @@ use velt_core::{
     session::Assistant,
     skills::Skills,
 };
+use velt_desktop::{audio::AudioService, vault::NativeVault};
 
 fn desktop_language() -> Language {
     sys_locale::get_locales()
@@ -104,7 +100,7 @@ pub fn run() {
                     let _ = events.emit_to("main", "assistant-event", event);
                 },
             )?);
-            let updater = UpdaterService::new(&handle, Arc::clone(&assistant), portable_mode);
+            let updater = updater::service(&handle, Arc::clone(&assistant), portable_mode);
             let audio = Arc::new(AudioService::new(Arc::clone(&assistant))?);
             app.manage(assistant);
             app.manage(Arc::clone(&updater));
@@ -119,7 +115,10 @@ pub fn run() {
                 desktop::bind(&handle, shortcuts);
             }
             let _ = tray::init(&handle, language);
-            updater.start_background(handle.clone());
+            updater.start_background(
+                tauri::async_runtime::handle().inner(),
+                updater::events(&handle),
+            );
             #[cfg(feature = "spike")]
             desktop::spike::start(&handle);
             if show {
