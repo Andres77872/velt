@@ -1,7 +1,7 @@
 use super::*;
 use velt_core::{
     config::{Appearance, TextSize},
-    update::UpdateCapability,
+    update::{InstallKind, UpdateCapability},
 };
 
 impl Panel {
@@ -13,15 +13,29 @@ impl Panel {
         }
     }
     pub(super) fn general(&self, cx: &mut Context<Self>) -> Div {
+        let recorder = |field: &'static str, cx: &mut Context<Self>| {
+            let capture = Capture::Global(field);
+            let active = self.capture == Some(capture);
+            self.action(
+                format!("record-{field}"),
+                self.t(if active {
+                    "general.shortcut_cancel"
+                } else {
+                    "general.shortcut_record"
+                }),
+                active,
+            )
+            .on_click(cx.listener(move |this, _, w, cx| this.begin_capture(capture, w, cx)))
+        };
         let s = &self.settings;
         let bound = self.engine.shortcuts.status.lock().unwrap().clone();
         let quick = if bound.0.is_empty() {
-            "velt-gpui --show"
+            &format!("{} --show", crate::identity::command())
         } else {
             &bound.0
         };
         let call = if bound.1.is_empty() {
-            "velt-gpui --call"
+            &format!("{} --call", crate::identity::command())
         } else {
             &bound.1
         };
@@ -158,25 +172,21 @@ impl Panel {
             ))
             .child(self.heading("general.shortcuts"))
             .child(self.field("quick", "general.shortcut"))
-            .child(self.hint(quick.to_string()))
+            .child(
+                line()
+                    .child(recorder("quick", cx))
+                    .child(self.hint(quick.to_string())),
+            )
             .child(self.field("call", "general.call_shortcut"))
-            .child(self.hint(call.to_string()))
+            .child(
+                line()
+                    .child(recorder("call", cx))
+                    .child(self.hint(call.to_string())),
+            )
             .child(
                 line().child(
                     self.action("apply-keys", self.t("general.shortcut_save"), true)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let f = this.form();
-                            let result = this.engine.shortcuts.save(
-                                &this.engine.assistant.config,
-                                f.value("quick", cx),
-                                f.value("call", cx),
-                            );
-                            this.saved(
-                                result.map(|_| this.engine.assistant.config.view()),
-                                "general.shortcut_saved",
-                                cx,
-                            );
-                        })),
+                        .on_click(cx.listener(|this, _, w, cx| this.save_bindings(None, w, cx))),
                 ),
             )
     }
@@ -187,17 +197,31 @@ impl Panel {
                 self.settings = settings;
                 self.notice = None;
             }
-            Err(e) => self.notice = Some(e.0.render(self.settings.language)),
+            Err(e) => self.notice = Some(Notice::error(&e.0, self.settings.language)),
         }
         cx.notify();
     }
 
     pub(super) fn update_preferences(&self, cx: &mut Context<Self>) -> Div {
         let snapshot = self.engine.updates.snapshot();
+        let install = self.t(match snapshot.install_kind {
+            InstallKind::LinuxDeb => "update.install_deb",
+            InstallKind::LinuxAppImage => "update.install_appimage",
+            InstallKind::LinuxQuickInstall => "update.install_quick",
+            InstallKind::LinuxPortable => "update.install_portable",
+            InstallKind::MacOsApp => "update.install_macos",
+            InstallKind::WindowsNsis => "update.install_windows_nsis",
+            InstallKind::WindowsQuickInstall => "update.install_windows_quick",
+            InstallKind::WindowsZip => "update.install_windows_zip",
+            InstallKind::WindowsPortable => "update.install_windows_portable",
+            InstallKind::Development => "update.install_dev",
+            InstallKind::Other => "update.install_other",
+        });
         let mut panel = stack()
             .child(self.heading("update.section"))
             .child(self.hint(format!(
-                "Velt · GPUI v{} · {}",
+                "{} v{} · {} · {install}",
+                crate::identity::title(),
                 snapshot.current_version,
                 match std::env::consts::OS {
                     "macos" => "macOS",
@@ -274,10 +298,9 @@ impl Panel {
                 fallback_update
             }
             UpdateStatus::UpToDate => {
-                return panel.child(self.hint(self.localized(
-                    "No newer GPUI build is available.",
-                    "No hay una versión de GPUI más reciente.",
-                )));
+                return panel.child(
+                    self.hint(self.localized("Velt is up to date.", "Velt está actualizado.")),
+                );
             }
             UpdateStatus::Downloading {
                 update,
@@ -311,16 +334,32 @@ impl Panel {
                 );
             }
             UpdateStatus::ReadyToRestart { update } => {
+                let has_temporary_keys = self.settings.fish_audio_key_state == "session"
+                    || self
+                        .settings
+                        .profiles
+                        .iter()
+                        .any(|p| p.key_state == "session")
+                    || self
+                        .settings
+                        .search_key_states
+                        .values()
+                        .any(|state| *state == "session");
+                let detail = if has_temporary_keys {
+                    "update.restart_keys_detail"
+                } else {
+                    "update.restart_session_detail"
+                };
                 return panel
                     .child(
                         self.t("update.ready_detail")
                             .replace("{version}", &update.version),
                     )
-                    .child(self.hint(self.t("update.restart_session_detail")))
+                    .child(self.hint(self.t(detail)))
                     .child(
                         line().child(self.primary("restart", "update.restart").on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if this.confirm("update.restart_session_detail", cx) {
+                            cx.listener(move |this, _, _, cx| {
+                                if this.confirm(detail, cx) {
                                     let _ = this.engine.launch.try_send(Launch::Restart);
                                 }
                             }),
@@ -332,6 +371,8 @@ impl Panel {
         if let Some(update) = update {
             let label = if update.skipped {
                 "update.skipped"
+            } else if snapshot.capability == UpdateCapability::NotifyOnly {
+                "update.available_notify"
             } else {
                 "update.available_detail"
             };
@@ -341,8 +382,35 @@ impl Panel {
                 self.t("update.skip").replace("{version}", &update.version)
             };
             let next = (!update.skipped).then_some(update.version.clone());
-            let download = velt_desktop::updater::gpui_download_url(&update.version)
-                .filter(|_| snapshot.capability == UpdateCapability::NotifyOnly);
+            let download = if snapshot.capability != UpdateCapability::NotifyOnly {
+                None
+            } else {
+                self.engine.updates.download_url(&update.version)
+            };
+            let guide = match snapshot.install_kind {
+                _ if crate::identity::compat() => None,
+                InstallKind::MacOsApp => Some((
+                    "update.macos_guide_step_install",
+                    "update.macos_guide_step_relaunch",
+                )),
+                InstallKind::WindowsNsis => Some((
+                    "update.windows_guide_step_install_nsis",
+                    "update.windows_guide_step_relaunch",
+                )),
+                InstallKind::WindowsZip => Some((
+                    "update.windows_guide_step_install_zip",
+                    "update.windows_guide_step_relaunch",
+                )),
+                InstallKind::WindowsPortable => Some((
+                    "update.windows_guide_step_install_portable",
+                    "update.windows_guide_step_relaunch",
+                )),
+                InstallKind::WindowsQuickInstall => Some((
+                    "update.windows_guide_step_install_quick",
+                    "update.windows_guide_step_relaunch",
+                )),
+                _ => None,
+            };
             panel = panel
                 .child(self.t(label).replace("{version}", &update.version))
                 .child(
@@ -350,7 +418,7 @@ impl Panel {
                         .when_some(download, |row, url| {
                             row.child(
                                 self.action(
-                                    "download-gpui",
+                                    "download",
                                     self.t("update.download_github")
                                         .replace("{version}", &update.version),
                                     true,
@@ -386,6 +454,21 @@ impl Panel {
                             },
                         ))),
                 )
+                .when_some(guide, |v, (install, relaunch)| {
+                    v.child(self.heading("update.how_to_upgrade"))
+                        .child(self.hint(self.t(install)))
+                        .child(self.hint(self.t(relaunch).replace("{version}", &update.version)))
+                })
+                .when_some(update.manual_command, |v, command| {
+                    v.child(self.hint(command.clone())).child(
+                        line().child(
+                            self.action("copy-install", self.t("update.copy_command"), false)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy(command.clone(), cx)
+                                })),
+                        ),
+                    )
+                })
                 .when(!update.notes.is_empty(), |v| {
                     v.child(self.hint(update.notes))
                 });

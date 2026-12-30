@@ -1,10 +1,11 @@
 [workspace]
-members = ["crates/velt-core", "crates/velt-desktop", "src-tauri"]
-default-members = ["crates/velt-core"]
+members = ["crates/velt-core", "crates/velt-desktop", "native"]
+default-members = ["native"]
 resolver = "3"
 
 [workspace.package]
 version = "0.1.1"
+rust-version = "1.101"
 edition = "2024"
 authors = ["Velt"]
 
@@ -17,6 +18,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 zeroize = "1"
+
+[profile.dev]
+debug = 0
 
 [profile.release]
 codegen-units = 1

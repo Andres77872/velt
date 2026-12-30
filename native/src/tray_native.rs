@@ -1,5 +1,5 @@
 //! AppKit and Win32 require tray/menu objects to live on the main event loop.
-use crate::instance::Launch;
+use crate::{identity, instance::Launch};
 use async_channel::{Receiver, Sender};
 use std::sync::{
     Arc,
@@ -19,7 +19,7 @@ pub async fn run(
     assistant: Arc<Assistant>,
     audio: Arc<AudioService>,
     updates: Arc<UpdaterService>,
-    launch: Sender<Launch>,
+    launch: crate::instance::Launcher,
     changes: Receiver<()>,
     active: Arc<AtomicBool>,
     refresh: Sender<()>,
@@ -33,13 +33,13 @@ pub async fn run(
     let build = || -> anyhow::Result<_> {
         let separator = PredefinedMenuItem::separator();
         let menu = Menu::with_items(&[&open, &mic, &settings, &update, &separator, &quit])?;
-        let image = image::load_from_memory(include_bytes!("../../src-tauri/icons/icon.png"))?
+        let image = image::load_from_memory(include_bytes!("../../assets/icons/icon.png"))?
             .thumbnail(48, 48)
             .into_rgba8();
         let (width, height) = image.dimensions();
         let icon = Icon::from_rgba(image.into_raw(), width, height)?;
         Ok(TrayIconBuilder::new()
-            .with_id("velt-gpui")
+            .with_id(identity::command())
             .with_icon(icon)
             .with_menu(Box::new(menu))
             .with_menu_on_left_click(true)
@@ -70,14 +70,14 @@ pub async fn run(
     loop {
         let lang = assistant.config.language();
         let listening = audio.is_mic_active();
-        open.set_text(format!("{} · GPUI", lang.text("native.open")));
+        open.set_text(identity::menu_label(lang.text("native.open")));
         mic.set_text(lang.text(if listening {
             "native.stop_mic"
         } else {
             "voice.call_start"
         }));
         settings.set_text(lang.text("app.settings"));
-        quit.set_text(format!("{} · GPUI", lang.text("native.quit")));
+        quit.set_text(identity::menu_label(lang.text("native.quit")));
         update.set_text(match updates.tray_state() {
             TrayUpdateState::Available(v) => Message::new("native.update_available")
                 .with("version", v)
@@ -88,9 +88,13 @@ pub async fn run(
             TrayUpdateState::None => lang.text("update.section").to_owned(),
         });
         let title = if listening {
-            format!("Velt · GPUI · {}", lang.text("voice.state_listening"))
+            format!(
+                "{} · {}",
+                identity::title(),
+                lang.text("voice.state_listening")
+            )
         } else {
-            "Velt · GPUI".into()
+            identity::title().into()
         };
         let _ = tray.set_tooltip(Some(title));
         if changes.recv().await.is_err() {

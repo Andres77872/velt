@@ -3,7 +3,7 @@ use gpui_kit::component::text::{MarkdownExtensions, TextView, TextViewStyle};
 use std::sync::Arc;
 use velt_core::session::Turn;
 
-// Provider offsets count Unicode scalar values, as in ui/lib/markdown.ts. Keep the
+// Provider offsets count Unicode scalar values. Keep the
 // source untouched for Copy, and only insert citation labels when streaming ends.
 fn answer(turn: &Turn) -> String {
     let mut text = turn.answer.clone();
@@ -29,7 +29,7 @@ fn answer(turn: &Turn) -> String {
 impl Panel {
     pub(super) fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.notice = Some(self.t("app.copied").to_owned());
+        self.notice = Some(self.t("app.copied").into());
         cx.notify();
     }
 
@@ -45,6 +45,132 @@ impl Panel {
         cx.notify();
     }
 
+    fn progress(&self, turn: &Turn, active: bool, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let end = turn
+            .steps
+            .iter()
+            .map(|s| s.ended_ms.unwrap_or(now))
+            .max()
+            .unwrap_or(now);
+        let elapsed = end.saturating_sub(turn.steps[0].started_ms);
+        let count = turn.steps.len();
+        let summary = self
+            .t(match (active, count) {
+                (false, _) => "steps.worked_for",
+                (true, 1) => "steps.running_one",
+                (true, _) => "steps.running_many",
+            })
+            .replace("{count}", &count.to_string())
+            .replace("{seconds}", &format!("{:.1}", elapsed as f64 / 1000.));
+        let open = self.open_steps.contains(&turn.id);
+        let id = turn.id.clone();
+        let label = |s: &velt_core::session::Step| {
+            if active && s.ended_ms.is_none() {
+                match s.key.as_str() {
+                    "waiting" | "retry_empty" if now.saturating_sub(s.started_ms) >= 10_000 => {
+                        return self.t("turn.long_wait").into();
+                    }
+                    "writing" => return self.t("steps.writing").into(),
+                    "waiting" => return self.t("turn.waiting").into(),
+                    _ => {}
+                }
+            }
+            s.label.render(self.settings.language)
+        };
+        let status = if active {
+            turn.steps.last().map(label).unwrap_or_default()
+        } else {
+            turn.steps
+                .iter()
+                .filter(|s| {
+                    matches!(
+                        s.key.as_str(),
+                        "search_web" | "search_external" | "read_sources"
+                    )
+                })
+                .map(label)
+                .collect::<Vec<_>>()
+                .join(" · ")
+        };
+        column()
+            .gap(px(4.))
+            .text_color(p.muted)
+            .text_size(px(13.))
+            .child(
+                p.button(
+                    "step-summary",
+                    self.t(if open { "steps.hide" } else { "steps.show" }),
+                )
+                .justify_start()
+                .max_w_full()
+                .h(px(25.))
+                .px(px(4.))
+                .child(summary)
+                .when(!status.is_empty(), |row| {
+                    row.child(div().min_w_0().truncate().child(status))
+                })
+                .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.open_steps.remove(&id) {
+                        this.open_steps.insert(id.clone());
+                    }
+                    cx.notify();
+                })),
+            )
+            .when(open, |list| {
+                list.children(turn.steps.iter().map(|s| {
+                    let mut text = label(s);
+                    if let Some(detail) = &s.detail {
+                        text.push_str(" · ");
+                        text.push_str(detail);
+                    }
+                    row()
+                        .gap(px(7.))
+                        .pl(px(8.))
+                        .child(icon(
+                            if s.ended_ms.is_some() {
+                                "check"
+                            } else {
+                                "circle-dot"
+                            },
+                            14.,
+                        ))
+                        .child(div().min_w_0().flex_1().child(text))
+                }))
+            })
+    }
+
+    pub(super) fn follow_control(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = self.palette;
+        let active = self.session.active_id.is_some();
+        let pause = active && !self.follow_paused && self.near_end();
+        let label = self.t(if !active {
+            "app.latest"
+        } else if pause {
+            "chat.pause_follow"
+        } else {
+            "chat.follow_latest"
+        });
+        p.button("follow", label)
+            .px(px(9.))
+            .h(px(27.))
+            .bg(p.raised)
+            .text_size(px(12.))
+            .child(icon(if pause { "pause" } else { "arrow-down" }, 14.))
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.follow_paused = pause;
+                if !pause {
+                    this.scroll.scroll_to_bottom();
+                }
+                cx.notify();
+            }))
+    }
     pub(super) fn feed(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
         column()
@@ -60,12 +186,47 @@ impl Panel {
             .overflow_y_scroll()
             .gap(px(24.))
             .aria_label(self.t("app.conversation"))
+            .when(self.session.context_trimmed, |v| {
+                v.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(p.warn)
+                        .child(self.t("app.context_trimmed")),
+                )
+            })
             .children(self.session.turns.iter().enumerate().map(|(i, turn)| {
                 let last = i + 1 == self.session.turns.len();
                 let active = self.session.active_id.as_ref() == Some(&turn.id);
                 let failed = turn.state == "failed";
                 let id = turn.id.clone();
                 let copy_code = self.t("app.copy_code");
+                let long = turn.question.lines().count() > 6 || turn.question.chars().count() > 360;
+                let expanded = self.long_questions.contains(&turn.id);
+                let mut tags = vec![];
+                if turn.alternative {
+                    tags.push(self.t("chat.alternative").to_owned());
+                }
+                if turn.voice_mode {
+                    tags.push(match turn.spoken_ms {
+                        Some(ms) => self.t("voice.spoken").replace(
+                            "{duration}",
+                            &format!("{}:{:02}", ms / 60_000, ms / 1000 % 60),
+                        ),
+                        None => self.t("voice.spoken_plain").to_owned(),
+                    });
+                }
+                if let Some(cmd) = &turn.command {
+                    tags.push(format!("#{}", cmd.slug));
+                    if cmd.isolated {
+                        tags.push(self.t("cmd.chip_one_shot").into());
+                    }
+                    if let Some(name) = &cmd.profile_name {
+                        tags.push(name.clone());
+                    }
+                }
+                if let Some(skill) = &turn.skill {
+                    tags.push(format!("/{skill}"));
+                }
                 let mut content = column()
                     .id(id.clone())
                     .w_full()
@@ -79,6 +240,14 @@ impl Panel {
                             .w_full()
                             .items_end()
                             .gap(px(6.))
+                            .when(!tags.is_empty(), |q| {
+                                q.child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .text_color(p.muted)
+                                        .child(tags.join(" · ")),
+                                )
+                            })
                             .when(!turn.attachments.is_empty(), |q| {
                                 q.child(
                                     row()
@@ -98,10 +267,34 @@ impl Panel {
                                         .py(px(10.))
                                         .rounded(px(16.))
                                         .rounded_br(px(6.))
+                                        .when(long && !expanded, |v| v.line_clamp(6))
                                         .child(turn.question.clone()),
+                                )
+                            })
+                            .when(long, |q| {
+                                let label = self.t(if expanded {
+                                    "chat.collapse_question"
+                                } else {
+                                    "chat.show_question"
+                                });
+                                let id = turn.id.clone();
+                                q.child(
+                                    p.button("toggle-question", label)
+                                        .h(px(24.))
+                                        .text_color(p.accent)
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !this.long_questions.remove(&id) {
+                                                this.long_questions.insert(id.clone());
+                                            }
+                                            cx.notify();
+                                        })),
                                 )
                             }),
                     );
+                if !turn.steps.is_empty() && !failed && turn.state != "stopped" {
+                    content = content.child(self.progress(turn, active, cx));
+                }
                 if !turn.answer.is_empty() {
                     let text = TextView::markdown("answer", answer(turn))
                         .selectable(true)
@@ -148,7 +341,7 @@ impl Panel {
                             .text_color(if failed { p.bad } else { p.muted })
                             .child(status.render(self.settings.language)),
                     );
-                } else if active && turn.answer.is_empty() {
+                } else if active && turn.answer.is_empty() && turn.steps.is_empty() {
                     content = content.child(
                         div()
                             .text_size(px(13.))
@@ -183,7 +376,20 @@ impl Panel {
                     ));
                 }
                 if !active {
-                    let mut actions = row().gap(px(4.));
+                    let mut actions = row().flex_wrap().gap(px(4.));
+                    if !turn.question.is_empty() {
+                        let id = turn.id.clone();
+                        actions = actions.child(
+                            p.button("edit-question", self.t("chat.edit"))
+                                .px(px(6.))
+                                .h(px(28.))
+                                .child(icon("pencil", 14.))
+                                .child(self.t("chat.edit_short"))
+                                .on_click(
+                                    cx.listener(move |this, _, w, cx| this.review_edit(&id, w, cx)),
+                                ),
+                        );
+                    }
                     if !turn.answer.is_empty() {
                         let reply = turn.answer.clone();
                         actions = actions.child(
@@ -214,7 +420,24 @@ impl Panel {
                                     })),
                             );
                     }
-                    if last && (failed || turn.state == "stopped" || turn.state == "complete") {
+                    if !turn.answer.is_empty() {
+                        let id = turn.id.clone();
+                        actions = actions.child(
+                            p.button("export-exchange", self.t("chat.export"))
+                                .px(px(6.))
+                                .h(px(28.))
+                                .child(icon("download", 14.))
+                                .child(self.t("chat.export_short"))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.review_export(&id, w, cx)
+                                })),
+                        );
+                    }
+                    if last
+                        && (failed
+                            || turn.state == "stopped"
+                            || (turn.state == "complete" && !turn.voice_mode))
+                    {
                         let complete = turn.state == "complete";
                         let label = self.t(if complete {
                             "chat.regenerate"
@@ -228,12 +451,56 @@ impl Panel {
                                 .child(icon("rotate-ccw", 14.))
                                 .child(label)
                                 .on_click(cx.listener(move |this, _, window, cx| {
-                                    let request = if complete {
-                                        Request::Regenerate(id.clone())
+                                    if complete {
+                                        this.review_regeneration(&id, window, cx);
                                     } else {
-                                        Request::Retry
-                                    };
-                                    this.request(request, window, cx);
+                                        this.request(Request::Retry(false), window, cx);
+                                    }
+                                })),
+                        );
+                    }
+                    if last && failed {
+                        let profile_id = turn.profile_id.clone();
+                        if turn.search_service.is_some() {
+                            actions = actions.child(
+                                p.button("retry-offline", self.t("app.answer_without_search"))
+                                    .px(px(6.))
+                                    .h(px(28.))
+                                    .child(self.t("app.answer_without_search"))
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.request(Request::Retry(true), w, cx)
+                                    })),
+                            );
+                        }
+                        let recovery = turn.status.as_ref().map(|m| m.key).unwrap_or_default();
+                        let (label, tab) = if recovery == "error.key_required"
+                            && self
+                                .settings
+                                .profiles
+                                .iter()
+                                .any(|p| p.profile.id == profile_id && p.key_state == "missing")
+                        {
+                            ("app.add_key", Tab::Connections)
+                        } else if recovery.contains("search") || recovery.contains("tool") {
+                            ("app.open_tools", Tab::Tools)
+                        } else if recovery.contains("skill") {
+                            ("app.open_skills", Tab::Skills)
+                        } else if recovery.contains("command") {
+                            ("app.open_commands", Tab::Commands)
+                        } else {
+                            ("app.edit_connection", Tab::Connections)
+                        };
+                        actions = actions.child(
+                            p.button("recover", self.t(label))
+                                .px(px(6.))
+                                .h(px(28.))
+                                .child(self.t(label))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    if tab == Tab::Connections {
+                                        this.recover_connection(&profile_id, w, cx);
+                                    } else {
+                                        this.settings_tab(tab, w, cx);
+                                    }
                                 })),
                         );
                     }

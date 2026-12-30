@@ -20,6 +20,7 @@ impl Form {
         for (id, value) in [
             ("name", profile.name.as_str()),
             ("model", &profile.model),
+            ("model-filter", ""),
             ("base", &profile.base_url),
             ("workspace", &profile.workspace_id),
             ("header", &profile.key_header),
@@ -29,10 +30,12 @@ impl Form {
         }
         self.editing = profile;
         self.clear = false;
+        self.key_source = None;
         self.session_only = false;
         self.advanced = false;
         self.confirm = None;
         self.models.clear();
+        self.checkpoint(cx);
         self.scroll.set_offset(Point::default());
     }
 
@@ -48,11 +51,30 @@ impl Form {
 }
 
 impl Panel {
+    pub(in crate::panel) fn recover_connection(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_tab(Tab::Connections, w, cx);
+        if let Some(p) = self.settings.profiles.iter().find(|p| p.profile.id == id) {
+            let field = if p.key_state == "missing" && p.profile.auth != Auth::None {
+                "key"
+            } else {
+                "model"
+            };
+            let profile = p.profile.clone();
+            if let Some(form) = self.form.as_mut() {
+                form.load_profile(profile, w, cx);
+                form.fields[field].update(cx, |field, cx| field.focus(w, cx));
+                cx.notify();
+            }
+        }
+    }
+
     fn choose_profile(&mut self, profile: Profile, w: &mut Window, cx: &mut Context<Self>) {
-        self.edit().load_profile(profile, w, cx);
-        self.form().fields["model"].update(cx, |s, cx| s.focus(w, cx));
-        self.notice = None;
-        cx.notify();
+        self.navigate(Destination::Profile(Box::new(profile)), w, cx);
     }
 
     fn provider(&mut self, provider: Provider, name: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -70,18 +92,24 @@ impl Panel {
         self.choose_profile(profile, w, cx);
     }
 
-    pub(super) fn save_profile(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_profile(
+        &mut self,
+        after: Option<Destination>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending || self.session.active_id.is_some() || self.voice.mode == VoiceMode::Call {
             return;
         }
         let form = self.form();
         let mut draft = form.draft(cx);
         if let Err(err) = draft.normalize() {
-            self.notice = Some(err.0.render(self.settings.language));
+            self.notice = Some(Notice::error(&err.0, self.settings.language));
             cx.notify();
             return;
         }
         let key = form.secret(cx);
+        let source = form.key_source.clone();
         let (temporary, clear) = (form.session_only, form.clear);
         if let Some(old) = self
             .settings
@@ -106,7 +134,11 @@ impl Panel {
         let app = self.engine.assistant.clone();
         let task = self.engine.runtime.spawn_blocking(move || {
             let id = draft.id.clone();
-            let saved = app.config.save_profile(draft, key, temporary, clear)?;
+            let saved = if let Some(source) = source {
+                app.config.add_model_with_session_key(draft, &source)?
+            } else {
+                app.config.save_profile(draft, key, temporary, clear)?
+            };
             Ok(if id.is_empty() {
                 saved
                     .profiles
@@ -121,12 +153,20 @@ impl Panel {
         });
         self.complete(task, w, cx, move |this, id, w, cx| {
             if switch {
-                this.change_chat(ChatChange::Switch { profile_id: id }, w, cx);
+                this.change_chat(
+                    ChatChange::Switch {
+                        profile_id: id.clone(),
+                    },
+                    w,
+                    cx,
+                );
             }
-            if this.notice.is_none() {
-                this.dismiss(w, cx);
-                this.placeholder(w, cx);
+            if switch && this.settings.selected_profile != id {
+                return;
             }
+            this.edit().checkpoint(cx);
+            this.finish_navigation(after.unwrap_or(Destination::Panel), w, cx);
+            this.placeholder(w, cx);
         });
     }
 
@@ -159,7 +199,11 @@ impl Panel {
             return;
         }
         let f = self.form();
-        let (profile, key, clear) = (f.draft(cx), f.secret(cx), f.clear);
+        let (mut profile, key, clear) = (f.draft(cx), f.secret(cx), f.clear);
+        if let Some(source) = f.key_source.as_ref() {
+            // The core will revalidate the destination before resolving the key.
+            profile.id.clone_from(source);
+        }
         let app = self.engine.assistant.clone();
         if models {
             let task = self
@@ -290,51 +334,53 @@ impl Panel {
                     ),
             );
         if !f.models.is_empty() {
-            let q = f.value("model", cx).to_lowercase();
-            body = body.child(
-                column()
-                    .id("model-list")
-                    .max_h(px(174.))
-                    .overflow_y_scroll()
-                    .flex_shrink_0()
-                    .gap(px(3.))
-                    .child(self.hint(format!(
-                        "{} · {}",
-                        f.models.len(),
-                        self.t("connection.model")
-                    )))
-                    .children(
-                        f.models
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, m)| {
-                                m.id.to_lowercase().contains(&q)
-                                    || m.name.to_lowercase().contains(&q)
-                            })
-                            .take(80)
-                            .map(|(i, m)| {
-                                let id = m.id.clone();
-                                let support = m.supports;
-                                self.action(("catalog", i), m.id.clone(), profile.model == m.id)
-                                    .justify_start()
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        let f = this.edit();
-                                        f.set("model", &id, w, cx);
-                                        if let Some(value) = support.vision {
-                                            f.editing.capabilities.vision = value;
-                                        }
-                                        if let Some(value) = support.functions {
-                                            f.editing.capabilities.functions = value;
-                                        }
-                                        if let Some(value) = support.hosted_search {
-                                            f.editing.capabilities.hosted_search = value;
-                                        }
-                                        f.models.clear();
-                                        cx.notify();
-                                    }))
-                            }),
-                    ),
-            );
+            let q = f.value("model-filter", cx).to_lowercase();
+            body = body
+                .child(self.field("model-filter", "catalog.filter"))
+                .child(
+                    column()
+                        .id("model-list")
+                        .max_h(px(174.))
+                        .overflow_y_scroll()
+                        .flex_shrink_0()
+                        .gap(px(3.))
+                        .child(self.hint(format!(
+                            "{} · {}",
+                            f.models.len(),
+                            self.t("connection.model")
+                        )))
+                        .children(
+                            f.models
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, m)| {
+                                    m.id.to_lowercase().contains(&q)
+                                        || m.name.to_lowercase().contains(&q)
+                                })
+                                .take(100)
+                                .map(|(i, m)| {
+                                    let id = m.id.clone();
+                                    let support = m.supports;
+                                    self.action(("catalog", i), m.id.clone(), profile.model == m.id)
+                                        .justify_start()
+                                        .on_click(cx.listener(move |this, _, w, cx| {
+                                            let f = this.edit();
+                                            f.set("model", &id, w, cx);
+                                            if let Some(value) = support.vision {
+                                                f.editing.capabilities.vision = value;
+                                            }
+                                            if let Some(value) = support.functions {
+                                                f.editing.capabilities.functions = value;
+                                            }
+                                            if let Some(value) = support.hosted_search {
+                                                f.editing.capabilities.hosted_search = value;
+                                            }
+                                            f.models.clear();
+                                            cx.notify();
+                                        }))
+                                }),
+                        ),
+                );
         }
         if profile.provider == Provider::Compatible {
             body = body
@@ -377,7 +423,56 @@ impl Panel {
         if profile.provider == Provider::Anthropic {
             body = body.child(self.field("workspace", "connection.workspace"));
         }
-        if profile.auth != Auth::None {
+        if profile.id.is_empty() && profile.provider != Provider::Compatible {
+            let workspace = f.value("workspace", cx);
+            let candidates: Vec<_> = self
+                .settings
+                .profiles
+                .iter()
+                .filter(|p| {
+                    p.profile.provider == profile.provider
+                        && p.profile.workspace_id == workspace
+                        && p.key_state != "missing"
+                })
+                .collect();
+            if !candidates.is_empty() || f.key_source.is_some() {
+                body = body.child(self.heading("connection.key_source")).child(
+                    line()
+                        .child(
+                            self.action(
+                                "other-key",
+                                self.t("connection.key_other"),
+                                f.key_source.is_none(),
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.edit().key_source = None;
+                                this.edit().models.clear();
+                                cx.notify();
+                            })),
+                        )
+                        .children(candidates.into_iter().enumerate().map(|(i, p)| {
+                            let id = p.profile.id.clone();
+                            self.action(
+                                ("key-source", i),
+                                format!("{} · {}", p.profile.name, p.profile.model),
+                                f.key_source.as_ref() == Some(&id),
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, w, cx| {
+                                    let f = this.edit();
+                                    f.set("key", "", w, cx);
+                                    f.key_source = Some(id.clone());
+                                    f.models.clear();
+                                    cx.notify();
+                                },
+                            ))
+                        })),
+                );
+            }
+        }
+        if f.key_source.is_some() {
+            body = body.child(self.hint(self.t("connection.key_session_copy")));
+        } else if profile.auth != Auth::None {
             body = body
                 .child(self.field("key", "connection.key"))
                 .child(self.hint(self.status_key(state)))
@@ -457,18 +552,41 @@ impl Panel {
             .child(body)
     }
 
-    pub(super) fn save_tools(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || self.form().editing.id.is_empty() {
+    pub(super) fn save_tools(
+        &mut self,
+        after: Option<Destination>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending {
             return;
         }
+        let f = self.form();
+        let key = f.secret(cx);
+        let temporary = f.session_only;
+        let provider = f.search;
         let app = self.engine.assistant.clone();
-        let profile = self.form().editing.clone();
-        let task = self
-            .engine
-            .runtime
-            .spawn_blocking(move || app.config.save_profile(profile, None, false, false));
-        self.complete(task, w, cx, |this, _, _, _| {
-            this.notice = Some(this.t("tools.saved").into())
+        let profile = f.editing.clone();
+        if profile.id.is_empty() && key.is_none() {
+            return;
+        }
+        let task = self.engine.runtime.spawn_blocking(move || {
+            if let Some(secret) = key {
+                app.config
+                    .save_search_key(provider, Some(secret), temporary)?;
+            }
+            if !profile.id.is_empty() {
+                app.config.save_profile(profile, None, false, false)?;
+            }
+            Ok(())
+        });
+        self.complete(task, w, cx, move |this, _, w, cx| {
+            this.edit().set("key", "", w, cx);
+            this.edit().checkpoint(cx);
+            this.notice = Some(this.t("tools.saved").into());
+            if let Some(to) = after {
+                this.finish_navigation(to, w, cx);
+            }
         });
     }
 
@@ -482,7 +600,8 @@ impl Panel {
             self.notice = Some(
                 Message::new("tools.key_needed")
                     .with("provider", provider.name())
-                    .render(self.settings.language),
+                    .render(self.settings.language)
+                    .into(),
             );
             cx.notify();
             return;
@@ -502,7 +621,8 @@ impl Panel {
                     "tools.key_saved"
                 })
                 .with("provider", provider.name())
-                .render(this.settings.language),
+                .render(this.settings.language)
+                .into(),
             );
         });
     }

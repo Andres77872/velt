@@ -46,7 +46,9 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
                         return Err(failed());
                     }
                     staging = err.file;
-                    std::thread::sleep(std::time::Duration::from_millis(25 * u64::from(attempt + 1)));
+                    std::thread::sleep(std::time::Duration::from_millis(
+                        25 * u64::from(attempt + 1),
+                    ));
                 }
             }
         }

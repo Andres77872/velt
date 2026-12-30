@@ -9,7 +9,7 @@ pub mod vault;
 use std::sync::Arc;
 use velt_core::audio::VoiceEvent;
 
-/// A 12-byte meter frame, shared by the Tauri IPC adapter and GPUI renderer.
+/// A 12-byte meter frame, shared by the audio service and GPUI renderer.
 /// Returning false tells the microphone test that its listener has gone away.
 pub type LevelSink = Arc<dyn Fn([u8; 12]) -> bool + Send + Sync>;
 

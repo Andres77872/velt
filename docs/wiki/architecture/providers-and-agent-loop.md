@@ -100,7 +100,7 @@ A spoken turn can offer `end_call` when the connection supports functions and an
 
 ## 4. Attachments & Image Pipeline
 
-Implemented in [`crates/velt-core/src/attachments.rs`](../../../crates/velt-core/src/attachments.rs) and [`src-tauri/src/commands/attachments.rs`](../../../src-tauri/src/commands/attachments.rs):
+Implemented in [`crates/velt-core/src/attachments.rs`](../../../crates/velt-core/src/attachments.rs) and [`native/src/panel/attachments.rs`](../../../native/src/panel/attachments.rs):
 
 - **Limits:** `MAX_ATTACHMENTS = 4`, `MAX_IMPORT_BYTES = 16 MiB` per file, `MAX_TURN_BYTES = 6 MiB` combined per turn, `MAX_TEXT_BYTES = 96 KiB` per text file or paste, `MAX_PIXELS = 12,000,000` (12 MP), `MAX_EDGE = 4096 px`.
 - **Pasted text vs. text files:** `compose()` (`session/plan.rs`) joins pasted text to the question, or to the argument of a `#` command, so a command works on it. When nothing was typed, the chat shows its first 280 characters as the question. A text *file* goes after the question under its name (`Input::context_text()`). Both are sent whole, and again with every later question that carries that turn.
@@ -117,7 +117,7 @@ Implemented in [`crates/velt-core/src/attachments.rs`](../../../crates/velt-core
 
 ## 5. Markdown Skills (`SKILL.md`)
 
-Implemented in [`crates/velt-core/src/skills.rs`](../../../crates/velt-core/src/skills.rs) and [`src-tauri/src/commands/skills.rs`](../../../src-tauri/src/commands/skills.rs):
+Implemented in [`crates/velt-core/src/skills.rs`](../../../crates/velt-core/src/skills.rs) and [`native/src/panel/settings/library.rs`](../../../native/src/panel/settings/library.rs):
 
 - **Storage layout:** User skills live under `<app_local_data_dir>/skills/<name>/SKILL.md` with optional reference files under `<name>/references/<file>.md`. *(There are no bundled/built-in skills today; all skills are user-managed with bare directory names.)*
 - **Naming & validation:**

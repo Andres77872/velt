@@ -1,12 +1,12 @@
 # Security, Secrets & Threat Model
 
-Velt's core security invariant is a strict trust boundary: **the WebView is untrusted**, and **Rust owns every credential, network client, filesystem path, audio device, and update operation**.
+The GPUI panel renders user and provider content. Core and desktop services own route validation, credential lookup, network clients, file operations and updates.
 
 ---
 
 ## 1. Credential Storage & Route Binding
 
-Implemented in [`crates/velt-core/src/config/credentials.rs`](../../../crates/velt-core/src/config/credentials.rs), [`profile.rs`](../../../crates/velt-core/src/config/profile.rs), and [`src-tauri/src/vault.rs`](../../../src-tauri/src/vault.rs).
+Implemented in [`crates/velt-core/src/config/credentials.rs`](../../../crates/velt-core/src/config/credentials.rs), [`profile.rs`](../../../crates/velt-core/src/config/profile.rs), and [`crates/velt-desktop/src/vault.rs`](../../../crates/velt-desktop/src/vault.rs).
 
 ### OS Native Vault (`SERVICE = "io.velt.desktop"`)
 
@@ -18,7 +18,7 @@ Implemented in [`crates/velt-core/src/config/credentials.rs`](../../../crates/ve
 
 ### Secret-Handling Invariants
 
-1. **Zero secrets in `settings.json` or WebView IPC:** `settings.json` stores only opaque vault references; `SettingsView` returns only key-state enums (`"saved" | "session" | "missing"`).
+1. The settings file stores opaque vault references. The settings view exposes only saved, session or missing key state. Password inputs begin empty and the unsaved-form checkpoint excludes their values.
 2. **Session-only keys (`session_keys`):** Users can opt to hold any inference, search, or Fish Audio key in RAM only (`Zeroizing<String>`). Session keys vanish on quit and trigger confirmation prompts before update restarts.
 3. **Route-bound credential references:** Inference profile vault references are formatted as `<uuid>_<sha256(id, base_url, provider, auth, key_header, workspace_id)>`. Editing a profile's host, auth scheme, header name, or workspace ID invalidates the prior binding and prevents stored keys from being replayed to a different host. Both `list_models` and `test_connection_draft` enforce `profile.id == draft.id && profile.binding() == draft.binding()` before reusing a stored key and remain strictly read-only.
 4. **Strict slot isolation:** Separate credential namespaces for each inference profile, each search provider (`brave`, `serper`, `exa`, `tavily`), and Fish Audio (`"fish-audio"`). Inference keys are never sent to search endpoints, Fish Audio, or GitHub update checks.
@@ -26,21 +26,13 @@ Implemented in [`crates/velt-core/src/config/credentials.rs`](../../../crates/ve
 
 ---
 
-## 2. WebView, CSP & Sanitization Boundary
+## 2. Rendering and desktop actions
 
-- **Tauri Capabilities (`src-tauri/capabilities/main.json`):** Grants only minimal window/event/webview zoom/theming permissions. **Zero** `updater:*`, `process:*`, `fs:*`, or `http:*` plugin capabilities are exposed to JS.
-- **Content Security Policy (`src-tauri/tauri.conf.json`):**
-  ```text
-  default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'
-  ```
-  - Static check in `scripts/check.{sh,ps1}` fails CI if any inline `style="..."` HTML attribute appears in `ui/**/*.ts`.
-  - Lightbox `blob:` URLs are revoked unconditionally on modal `close`.
-- **Markdown & Release Notes Sanitization (`ui/lib/markdown.ts`):**
-  - All LLM answers and GitHub release notes pass through `DOMPurify.sanitize(..., { ALLOWED_TAGS: ALLOWED_MD_TAGS, ALLOWED_ATTR: [] })` (zero HTML attributes, zero `<a>` tags). List numbers and table alignment are set afterwards through the DOM from the parsed Markdown, as a number and as one of two fixed classes.
-  - Non-citation Markdown links are reduced to plain text for `http(s)` URLs and dropped for all other schemes (`javascript:`, `data:`, `file:`).
-  - External URL opening goes exclusively through Rust-validated `open_citation` (`http(s)` scheme check) and `open_release_page` (strict GitHub `https://github.com/Andres77872/velt/releases/...` prefix check).
+The [conversation renderer](../../../native/src/panel/feed.rs) disables raw HTML and image downloads in provider output. Citation buttons resolve an ID through the assistant before calling the OS opener. Release notes are plain text and versioned download URLs come from the release contract.
 
----
+The confirmation view shows the destination before a retry that regenerates a completed response. Export writes one visible question and answer. Velt shows the Markdown as text and lets the user select the destination. Hidden-answer notifications contain a generic localized message.
+
+The activation socket accepts bounded local controls for the matching profile. The window's activation token is distinct from the user's API keys. The benchmark uses an isolated desktop, a fresh profile and a private audio server.
 
 ## 3. Untrusted Inputs: Attachments, Search, Tools & Skills
 
@@ -69,14 +61,14 @@ Implemented in [`crates/velt-core/src/config/credentials.rs`](../../../crates/ve
 
 | Threat | Current Status | Details |
 | --- | :---: | --- |
-| **WebView XSS → Updater IPC Hijack** | **Mitigated** | Zero `updater:*` / `process:*` capabilities; all endpoints, SemVer checks, downloads, and restarts are Rust-owned. |
-| **Release Notes XSS & Phishing URLs** | **Mitigated** | `16 KiB` UTF-8 char-boundary cap + `DOMPurify` (`ALLOWED_ATTR: []`) + Rust-validated `open_release_page`. |
+| **Untrusted Markdown** | **Mitigated** | The GPUI renderer disables raw HTML and model-directed images. Only explicit application actions can initiate an update. |
+| **Release metadata** | **Mitigated** | Display notes as plain text, truncate them to 16 KiB and validate destinations before opening the release page. |
 | **Prod Endpoint Override (`VELT_UPDATE_ENDPOINT`)** | **Mitigated** | Compiled out of release builds via `#[cfg(debug_assertions)]`. |
 | **Credential Leak / Telemetry on Update Check** | **Mitigated** | Isolated `UpdateClient` (`User-Agent: Velt/{version}`) with zero vault access or device IDs. |
 | **Symlink / Partial-Write / Tar Traversal** | **Mitigated** | `symlink_metadata()` check, `tar -tzf` leading-`/` and `..` check, same-dir `NamedTempFile` + `sync_all()` + atomic `persist()`. |
 | **Half-Published Release Races** | **Mitigated** | CI creates `--draft` release, uploads all `velt_*` assets, uploads `latest.json` last, then flips `--draft=false`. |
 | **Cryptographic Binary Signing (Minisign / Ed25519)** | **OPEN** | Self-update relies on HTTPS + GitHub host allowlist + SHA-256 in `velt_${VER}_checksums.txt` hosted on the same GitHub Release. A compromised GitHub token/release could tamper with both binary and checksums. |
 | **OS Code Signing (Apple Developer ID & Authenticode)** | **OPEN** | Releases are unsigned; macOS & Windows remain `NotifyOnly` with guided manual upgrade instructions (Gatekeeper / SmartScreen warnings apply). |
-| **CI Supply-Chain Hardening** | **PARTIAL** | Uses least-privilege top-level `contents: read`, `--locked`, `npm ci`, no `pull_request_target`; still triggers releases on every push to `master`, uses floating `@v4` action tags, and has no protected `release` environment. |
+| **CI supply chain** | **Partial** | Pinned actions and AppImage tool digests. Only the publish job requests write access. System packages still depend on the runner repositories. |
 
 See [Open Backlog & Deferred Blueprints](../roadmap/backlog-and-deferred.md#1-code-signing-minisign-and-macos-notarization-playbook) for the complete Minisign key-management, Bridge-Version rotation, and Apple notarization procedures.

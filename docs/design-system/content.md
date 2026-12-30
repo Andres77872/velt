@@ -31,5 +31,5 @@ Use `Saved` / `Guardada` for completed writes. Only confirm a connection after a
 
 ## 3. Keycaps & Modifiers
 
-- Always format modifier chords through `displayShortcut()` (`ui/lib/dom.ts`) so macOS shows platform keys and Spanish renders `Mayús` for `Shift` (`key.shift`).
+- Use the [native keyboard guide](../../native/src/panel/keys.rs) for platform labels and `key.shift` for the Spanish `Mayús` label.
 - Symbols (`↵`, `⇧`, `↑`, `↓`, `@`, `/`) are language-neutral; pair each keycap hint with its localized `key.*` string.

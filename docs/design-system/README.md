@@ -1,54 +1,28 @@
-# Velt Design System · Variant C (Polished)
+# Velt design system
 
-Living visual and interaction specification for Velt's floating panel (`ui/styles/tokens.css`, `ui/styles/*.css`, `ui/assets/fonts/`).
+Velt opens as a compact keyboard launcher and expands into a floating conversation. The same GPUI and GPUI Kit interface runs on Linux, Windows and macOS.
 
-**One sentence:** a calm graphite window that opens as a compact launcher, takes context on purpose (`@`, `/`, clipboard offer), shows agent work while it runs and folds it into a receipt, keeps evidence in the reading flow, and never makes the reader chase streaming text.
+## Native implementation
 
----
-
-## Documents
-
-| File | Covers |
+| Area | Source |
 | --- | --- |
-| [foundations.md](foundations.md) | Color tokens (dark, light, increased contrast) & WCAG 2 contrast proofs, Geist / Geist Mono typography & CSP bundling, window geometry, container queries, spacing/radii/concentricity, elevation/glass rules, and motion/streaming-fade invariants. |
-| [components.md](components.md) | Shipped component anatomy, states, tokens, and interaction Do/Don't rules mapped to real `ui/` modules. |
-| [content.md](content.md) | Voice & tone, copy rules, keycap labels, and EN/ES localization guidelines. |
-| [accessibility.md](accessibility.md) | WCAG 2.2 AA target, ARIA/semantics contract, live announcements, focus rules (SC 2.4.11 & 1.4.13), and preference media queries. |
+| Colors, font sizes, zoom, button states and focus outlines | [style.rs](../../native/src/style.rs) |
+| Bundled Geist and Geist Mono fonts | [Fonts](../../native/fonts/) and [OFL license](../../native/fonts/OFL.txt) |
+| Window layout, visibility, keyboard events and system appearance | [panel.rs](../../native/src/panel.rs) |
+| Composer, menus, commands, file handling, voice and reading | [Panel components](../../native/src/panel/) |
+| English and Spanish text, help and shortcut labels | [Catalogs](../../locales/) and [native guide](../../native/src/panel/keys.rs) |
+| User flows and verification | [Interface architecture](../wiki/architecture/frontend-and-ux.md) and [migration record](../281226_interfaz_nativa_velt/MIGRACION_GPUI.md) |
 
-Canonical runtime token and font files live in the codebase itself:
-- **CSS tokens:** [`ui/styles/tokens.css`](../../ui/styles/tokens.css)
-- **Fonts & license:** [`ui/assets/fonts/`](../../ui/assets/fonts/) (`geist-latin-wght-normal.woff2`, `geist-mono-latin-wght-normal.woff2`, `OFL.txt`)
-- **Engineering architecture & full keyboard contract:** [Frontend & UX Architecture](../wiki/architecture/frontend-and-ux.md)
-- **Open design-system & a11y bugs / QA checklist:** [Open Backlog & Deferred Blueprints](../wiki/roadmap/backlog-and-deferred.md#5-minor-open-uiux-design-system-and-accessibility-items)
+## Interaction principles
 
----
+1. The global shortcut focuses the draft. Expand in place when the question needs more space.
+2. Let the user choose attachments, skills, clipboard contents and web search. Explain command overrides before sending.
+3. Show the current operation during a request. Keep timing and source information available after it completes.
+4. Let readers pause following a stream and return to the latest text. Preserve the draft when the panel is hidden.
+5. Keep graphite and light surfaces opaque, use blue to identify actions and selection, and make keyboard focus visible. Pair status color with a label or icon.
+6. Keep connection keys out of saved drafts and visible feedback. Show the destination before a resend or a change of connection.
+7. Test the quick launcher, long answers, dialogs, settings, dictation and calls in both languages and at each text size.
 
-## The Seven Principles
+## Design references
 
-1. **Quick entry first.** The global shortcut (`Ctrl+Shift+Space`) opens a compact launcher when empty; sending grows the same window into the conversation and keeps follow-ups in place.
-2. **Context on purpose.** `@` adds context, `/` runs skills and commands, the clipboard is offered via non-intrusive metadata probes (never read before user action), and web search is a visible toggle in the composer.
-3. **Show the work, then fold it.** Agent steps stream open while running and collapse into a one-line timing receipt on completion.
-4. **Evidence in the reading flow.** Numbered citations open a preview card on hover/focus, a sources pill sits beside answer actions, and opt-in follow-ups sit below the latest answer.
-5. **Reading stays put.** A new question pins near the top (`12 px`), its answer grows into reserved space below, the feed follows only at the live edge (`< 64 px`), and only newly streamed prose words fade in.
-6. **Calm chrome.** Fewer borders and icons; structure comes from spacing and surface steps; glass (`--glass` + blur) is reserved strictly for floating layers over a solid `--surface` fade; nested corners are concentric.
-7. **Accessible by construction.** Every text and control token pair passes WCAG 2 AA in dark and light; every pattern works by keyboard and honors `prefers-reduced-motion`, `prefers-reduced-transparency`, `prefers-contrast: more`, and `forced-colors: active`.
-
----
-
-## Explicit Non-Goals
-
-- **No conversation history sidebar** (Velt is a temporary-session assistant; see deferred SQLite blueprint in [Backlog](../wiki/roadmap/backlog-and-deferred.md#2-sqlite-saved-conversation-history-deferred-blueprint)).
-- **No avatars, personas, emoji chrome, or blue-to-purple gradients.**
-- **No translucent whole window** (the Tauri window stays opaque; glass applies only to in-window floating layers).
-- **No raw chain-of-thought dumps** (steps show concise actions and timings).
-
----
-
-## Inherited Invariants
-
-All UI changes must preserve Velt's core invariants ([Frontend & UX Architecture](../wiki/architecture/frontend-and-ux.md), [Security & Secrets](../wiki/guides/security-and-secrets.md)):
-- Route-bound credentials and strict sanitization (`DOMPurify`, `ALLOWED_ATTR: []`).
-- Strict CSP (`style-src 'self'`, zero inline `style="..."` attributes in `ui/**/*.ts`, enforced by `scripts/check.{sh,ps1}`).
-- Stable completed-turn DOM nodes while newer turns stream, and draft preservation across errors/hide/settings.
-- Full EN/ES catalog parity (`locales/{en,es}.json`, enforced by `crates/velt-core/src/locale.rs`).
-- Honoring `prefers-contrast: more`, `prefers-reduced-motion: reduce`, `prefers-reduced-transparency: reduce`, and `forced-colors: active`.
+[Foundations](foundations.md), [components](components.md), [content](content.md) and [accessibility](accessibility.md) retain the design goals and the original web examples. Use the Rust code above as the source for current behavior. Verify platform-specific accessibility and visual behavior on each operating system.

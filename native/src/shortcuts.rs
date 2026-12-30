@@ -59,7 +59,7 @@ impl Shortcuts {
     pub fn new(
         settings: &SettingsView,
         runtime: &tokio::runtime::Handle,
-        launch: Sender<Launch>,
+        launch: crate::instance::Launcher,
         wake: Sender<()>,
     ) -> Self {
         let bindings = Bindings::from(settings);
@@ -92,7 +92,10 @@ impl Shortcuts {
         shortcuts
     }
 
-    fn desktop_manager(keys: &Registered, launch: Sender<Launch>) -> Option<GlobalHotKeyManager> {
+    fn desktop_manager(
+        keys: &Registered,
+        launch: crate::instance::Launcher,
+    ) -> Option<GlobalHotKeyManager> {
         let hotkeys = keys.clone();
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed
@@ -171,7 +174,7 @@ impl Shortcuts {
 #[cfg(target_os = "linux")]
 async fn portal_loop(
     mut rx: watch::Receiver<Bindings>,
-    tx: Sender<Launch>,
+    tx: crate::instance::Launcher,
     status: Arc<Mutex<(String, String)>>,
     wake: Sender<()>,
 ) {
@@ -180,7 +183,7 @@ async fn portal_loop(
         global_shortcuts::{GlobalShortcuts, NewShortcut},
     };
     use futures_util::StreamExt;
-    if let Ok(id) = crate::storage::APP_ID.try_into() {
+    if let Ok(id) = crate::identity::app_id().try_into() {
         let _ = ashpd::register_host_app(id).await;
     }
     loop {
@@ -238,12 +241,17 @@ async fn portal_loop(
                 if path.as_deref() != Some(event.session_handle().as_str()) {
                     continue;
                 }
+                let token = event
+                    .options()
+                    .get("activation_token")
+                    .and_then(|v| v.downcast_ref::<ashpd::wire::Str>().ok())
+                    .map(|s| s.as_str().to_owned());
                 match event.shortcut_id() {
                     "quick" => {
-                        let _ = tx.try_send(Launch::Quick);
+                        tx.activate(Launch::Quick, token);
                     }
                     "call" if call_enabled => {
-                        let _ = tx.try_send(Launch::Call);
+                        tx.activate(Launch::Call, token);
                     }
                     _ => {}
                 }

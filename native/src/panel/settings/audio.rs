@@ -35,7 +35,7 @@ impl Panel {
                 match result {
                     Ok(Ok(devices)) => this.edit().devices = devices,
                     Ok(Err(e)) if this.form().audio_page == AudioPage::Devices => {
-                        this.notice = Some(e.0.render(this.settings.language))
+                        this.notice = Some(Notice::error(&e.0, this.settings.language))
                     }
                     _ => {}
                 }
@@ -45,7 +45,12 @@ impl Panel {
         .detach();
     }
 
-    pub(super) fn save_audio(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_audio(
+        &mut self,
+        after: Option<Destination>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.pending {
             return;
         }
@@ -59,7 +64,7 @@ impl Panel {
         let lang = form.value("language", cx);
         audio.stt_language = (!lang.is_empty()).then_some(lang);
         if let Err(err) = audio.normalize() {
-            self.notice = Some(err.0.render(self.settings.language));
+            self.notice = Some(Notice::error(&err.0, self.settings.language));
             cx.notify();
             return;
         }
@@ -72,13 +77,17 @@ impl Panel {
             }
             app.config.save_audio_settings(audio)
         });
-        self.complete(task, w, cx, |this, settings, w, cx| {
+        self.complete(task, w, cx, move |this, settings, w, cx| {
             this.engine
                 .audio
                 .sync_settings(&this.engine.host, &settings.audio);
             this.edit().audio = settings.audio;
             this.edit().set("key", "", w, cx);
+            this.edit().checkpoint(cx);
             this.notice = Some(this.t("voice.saved").into());
+            if let Some(to) = after {
+                this.finish_navigation(to, w, cx);
+            }
         });
     }
 
@@ -230,10 +239,6 @@ impl Panel {
             "Language code such as en or es. Leave blank for automatic detection.",
             "Código de idioma, por ejemplo es o en. Déjalo vacío para la detección automática.",
         );
-        let right_ctrl = self.localized(
-            "Right Ctrl is unavailable. Choose another shortcut.",
-            "Ctrl derecho no está disponible. Elige otro atajo.",
-        );
         match page {
             AudioPage::Key => {
                 view.child(self.hint(self.t("voice.audio_policy")))
@@ -298,6 +303,7 @@ impl Panel {
                     &[
                         (Shortcut::Disabled, "voice.shortcut_off"),
                         (Shortcut::F8, "voice.shortcut_f8"),
+                        (Shortcut::RightCtrl, "voice.shortcut_right_ctrl"),
                         (Shortcut::PrimaryShiftV, "voice.shortcut_primary_shift_v"),
                         (
                             Shortcut::PrimaryShiftSpace,
@@ -309,8 +315,27 @@ impl Panel {
                     cx,
                     |this, v, _, _| this.edit().audio.dictation_shortcut = v,
                 ))
-                .when(a.dictation_shortcut == Shortcut::RightCtrl, |v| {
-                    v.child(self.hint(right_ctrl))
+                .when(a.dictation_shortcut != Shortcut::Disabled, |v| {
+                    let capture = Capture::Dictation(a.dictation_shortcut);
+                    let active = self.capture == Some(capture);
+                    v.child(
+                        line().child(
+                            self.action(
+                                "test-shortcut",
+                                self.t(if active {
+                                    "general.shortcut_cancel"
+                                } else {
+                                    "voice.shortcut_try"
+                                }),
+                                active,
+                            )
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| {
+                                    this.begin_capture(capture, w, cx)
+                                }),
+                            ),
+                        ),
+                    )
                 })
                 .child(self.field("language", "voice.language"))
                 .child(self.hint(lang_hint))

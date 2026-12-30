@@ -1,5 +1,5 @@
 //! Process-owned services outlive panel surfaces. Only the main thread owns GPUI entities.
-use crate::{instance::Launch, shortcuts::Shortcuts, storage::Storage, tray};
+use crate::{shortcuts::Shortcuts, storage::Storage, tray};
 use async_channel::Sender;
 use std::sync::{
     Arc, Mutex,
@@ -10,12 +10,11 @@ use velt_core::{
     audio::{DictationResult, VoiceEvent},
     locale::Message,
     session::{Assistant, Event},
-    update::{InstallKind, UpdateCapability},
 };
 use velt_desktop::{
     LevelSink, VoiceHost,
     audio::AudioService,
-    updater::{Client, DetectedInstall, UpdateEvents, UpdaterService},
+    updater::{Client, UpdateEvents, UpdaterService},
 };
 
 /// Meter updates are latest-value only. End-of-dictation events must survive a
@@ -30,6 +29,7 @@ pub struct VoiceUi {
 }
 
 pub struct Engine {
+    pub editors: std::cell::RefCell<crate::panel::Editors>,
     pub assistant: Arc<Assistant>,
     pub audio: Arc<AudioService>,
     pub host: VoiceHost,
@@ -37,7 +37,7 @@ pub struct Engine {
     pub voice: Arc<Mutex<VoiceUi>>,
     pub updates: Arc<UpdaterService>,
     pub update_events: UpdateEvents,
-    pub launch: Sender<Launch>,
+    pub launch: crate::instance::Launcher,
     pub shortcuts: Shortcuts,
     pub tray_active: Arc<AtomicBool>,
     tray_refresh: Sender<()>,
@@ -50,11 +50,12 @@ pub struct Engine {
 
 impl Engine {
     pub fn open(
+        portable: Option<&std::path::Path>,
         refresh: Sender<()>,
-        launch: Sender<Launch>,
+        launch: crate::instance::Launcher,
         _cx: &mut gpui_kit::App,
     ) -> anyhow::Result<Self> {
-        let storage = Storage::open()?;
+        let storage = Storage::open(portable)?;
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
@@ -94,28 +95,15 @@ impl Engine {
         )?);
         let owner = Arc::downgrade(&assistant);
         let shown = visible.clone();
+        let reveal = launch.clone();
         runtime.spawn(async move {
-            #[cfg(target_os = "linux")]
-            let mut notice: Option<notify_rust::NotificationHandle> = None;
+            let mut notice = crate::notifications::Notice::default();
             while notices.recv().await.is_ok() {
-                #[cfg(target_os = "linux")]
-                if let Some(previous) = notice.take() {
-                    previous.close_async().await;
-                }
+                notice.dismiss().await;
                 let Some(app) = owner.upgrade() else { break };
                 if !shown.load(Ordering::Acquire) && app.config.notify_when_hidden() {
                     let message = app.config.language().text("native.notify_done");
-                    #[cfg(target_os = "linux")]
-                    {
-                        notice = notify_rust::Notification::new()
-                            .summary("Velt · GPUI")
-                            .body(message)
-                            .show_async()
-                            .await
-                            .ok();
-                    }
-                    #[cfg(not(target_os = "linux"))]
-                    let _ = tokio::task::spawn_blocking(move || hidden_notification(message)).await;
+                    notice.show(message, reveal.clone()).await;
                 }
             }
         });
@@ -171,9 +159,13 @@ impl Engine {
             !wake.is_closed()
         });
         let updates = UpdaterService::new(
-            env!("VELT_GPUI_VERSION").into(),
-            Client::Gpui,
-            installation(),
+            crate::identity::VERSION.into(),
+            if crate::identity::compat() {
+                Client::Gpui
+            } else {
+                Client::Standard
+            },
+            crate::installation::detect(portable.is_some()),
             assistant.clone(),
         );
         let tray = tray_refresh.clone();
@@ -204,6 +196,7 @@ impl Engine {
             refresh.clone(),
         );
         Ok(Self {
+            editors: Default::default(),
             assistant,
             audio,
             host,
@@ -242,104 +235,5 @@ impl Engine {
         self.stop_audio();
         self.assistant.stop();
         self.updates.cancel_download();
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn installation() -> DetectedInstall {
-    use std::env;
-    use velt_core::update::is_dir_writable;
-    use velt_desktop::updater::UpdateTarget;
-    // Cargo output must never be replaced by the updater. Only our own dedicated
-    // installation, without symlinks or package manager ownership, may upgrade.
-    let target = dirs::home_dir()
-        .map(|home| home.join(".local/bin/velt-gpui"))
-        .filter(|path| {
-            cfg!(all(target_arch = "x86_64", not(debug_assertions)))
-                && env::current_exe().ok().as_ref() == Some(path)
-                && path.symlink_metadata().is_ok_and(|m| m.is_file())
-                && path.parent().is_some_and(is_dir_writable)
-        })
-        .map(UpdateTarget::GpuiBinary);
-    let (kind, capability, reason) = if target.is_some() {
-        (
-            InstallKind::LinuxQuickInstall,
-            UpdateCapability::SelfUpdate,
-            None,
-        )
-    } else if cfg!(debug_assertions) {
-        (
-            InstallKind::Development,
-            UpdateCapability::DevDisabled,
-            Some(Message::new("update.reason_dev")),
-        )
-    } else {
-        (
-            InstallKind::LinuxPortable,
-            UpdateCapability::NotifyOnly,
-            Some(Message::new("update.reason_portable")),
-        )
-    };
-    DetectedInstall {
-        kind,
-        capability,
-        reason,
-        target,
-        allow_manual_install_cmd: false,
-        endpoint_override: None,
-    }
-}
-
-#[cfg(not(target_os = "linux"))]
-fn installation() -> DetectedInstall {
-    // macOS app bundles and Windows ZIP installations are replaced by
-    // the user, never by the Linux executable updater.
-    let (kind, capability, reason) = if cfg!(debug_assertions) {
-        (
-            InstallKind::Development,
-            UpdateCapability::DevDisabled,
-            "update.reason_dev",
-        )
-    } else if cfg!(target_os = "macos") {
-        (
-            InstallKind::MacOsApp,
-            UpdateCapability::NotifyOnly,
-            "update.reason_portable",
-        )
-    } else {
-        (
-            InstallKind::WindowsPortable,
-            UpdateCapability::NotifyOnly,
-            "update.reason_portable",
-        )
-    };
-    DetectedInstall {
-        kind,
-        capability,
-        reason: Some(Message::new(reason)),
-        target: None,
-        allow_manual_install_cmd: false,
-        endpoint_override: None,
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn hidden_notification(message: &str) {
-    let _ = notify_rust::Notification::new()
-        .summary("Velt · GPUI")
-        .body(message)
-        .show();
-}
-
-#[cfg(target_os = "macos")]
-fn hidden_notification(message: &str) {
-    // UNUserNotificationCenter needs a running, signed .app bundle.
-    if mac_usernotifications::check_bundle().is_ok()
-        && matches!(mac_usernotifications::blocking::request_auth(), Ok(true))
-    {
-        let _ = mac_usernotifications::Notification::new()
-            .title("Velt · GPUI")
-            .message(message)
-            .send_blocking();
     }
 }

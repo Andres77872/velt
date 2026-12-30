@@ -23,32 +23,11 @@ require_cmd() {
   command -v "$1" >/dev/null 2>&1 || die "Required command '$1' not found in PATH."
 }
 
-ensure_node_modules() {
-  require_cmd node
-  require_cmd npm
-  if [ ! -d "$ROOT_DIR/node_modules" ]; then
-    info "Installing npm dependencies (npm ci)..."
-    npm ci
+workspace_version() {
+  if [ -n "${VELT_VERSION:-}" ]; then
+    printf '%s\n' "$VELT_VERSION"
+    return
   fi
-}
-
-check_linux_desktop_deps() {
-  [ "$(uname -s)" = "Linux" ] || return 0
-  require_cmd pkg-config
-
-  local missing=()
-  pkg-config --exists webkit2gtk-4.1 || missing+=("libwebkit2gtk-4.1-dev")
-  pkg-config --exists gtk+-3.0 || missing+=("libgtk-3-dev")
-  pkg-config --exists dbus-1 || missing+=("libdbus-1-dev")
-  pkg-config --exists librsvg-2.0 || missing+=("librsvg2-dev")
-  if ! pkg-config --exists ayatana-appindicator3-0.1 && ! pkg-config --exists appindicator3-0.1; then
-    missing+=("libayatana-appindicator3-dev")
-  fi
-
-  if [ "${#missing[@]}" -gt 0 ]; then
-    warn "Missing Linux desktop development packages: ${missing[*]}"
-    warn "Install them on Ubuntu/Debian with:"
-    printf '  sudo apt install %s\n' "${missing[*]}" >&2
-    exit 1
-  fi
+  require_cmd python3
+  python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])'
 }

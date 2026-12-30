@@ -48,28 +48,9 @@ jobs:
           echo "releases are only allowed from master; got ${GITHUB_REF}" >&2
           exit 1
 
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          toolchain: stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: prepare
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12.0'
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Install frontend dependencies
-        run: npm ci --silent
-
-      - name: Run checks and core tests
-        run: ./scripts/check.sh --core-only
+          python-version: '3.13'
 
       - name: Determine release tag
         id: tag
@@ -126,307 +107,12 @@ jobs:
 
           latest="$(git tag --list 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n1 || true)"
           if [[ -z "${latest}" ]]; then
-            emit_tag "v$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+            emit_tag "v$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')"
           else
             emit_tag "$(bump_patch "${latest}")"
           fi
 
-  build-linux:
-    needs: prepare
-    runs-on: ubuntu-22.04
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Linux desktop dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential \
-            curl \
-            file \
-            libwebkit2gtk-4.1-dev \
-            libgtk-3-dev \
-            libdbus-1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libssl-dev \
-            patchelf \
-            xdg-utils
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: linux-amd64
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12.0'
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Install frontend dependencies
-        run: npm ci --silent
-
-      - name: Run Linux desktop host tests
-        run: cargo test --locked -p velt -p velt-desktop
-
-      - name: Build Linux bundles (.deb and .AppImage)
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          NO_STRIP: "true"
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: |
-          npm run tauri -- build \
-            --ci \
-            --bundles deb,appimage \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Collect Linux release files (.deb, .AppImage, .tar.gz)
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-
-          deb_file="target/release/bundle/deb/Velt_${VERSION}_amd64.deb"
-          appimage_file="target/release/bundle/appimage/Velt_${VERSION}_amd64.AppImage"
-          [[ "$(dpkg-deb --field "$deb_file" Version)" == "$VERSION" ]]
-          [[ "$(target/release/velt --version)" == "velt v$VERSION" ]]
-
-          cp "${deb_file}" "release-assets/velt_${VERSION}_linux_amd64.deb"
-          cp "${appimage_file}" "release-assets/velt_${VERSION}_linux_amd64.AppImage"
-          chmod 0755 "release-assets/velt_${VERSION}_linux_amd64.AppImage"
-
-          ./scripts/package-tar.sh \
-            --os linux \
-            --arch amd64 \
-            --version "${VERSION}" \
-            --binary target/release/velt \
-            --out-dir release-assets
-
-          ls -lh release-assets/
-
-      - name: Upload Linux release artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-tauri-linux_amd64
-          path: release-assets/*
-          compression-level: 0
-          if-no-files-found: error
-
-  build-macos:
-    needs: prepare
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: aarch64-apple-darwin
-            runner: macos-15
-            arch: arm64
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
-            arch: amd64
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-          targets: ${{ matrix.target }}
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: darwin-${{ matrix.arch }}
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12.0'
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Install frontend dependencies
-        run: npm ci --silent
-
-      - name: Run macOS desktop host tests
-        run: cargo test --locked -p velt -p velt-desktop
-
-      - name: Build macOS bundles (.dmg and .app)
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          TARGET: ${{ matrix.target }}
-        run: |
-          npm run tauri -- build \
-            --ci \
-            --target "${TARGET}" \
-            --bundles dmg,app \
-            --config "{\"version\":\"${VERSION}\"}"
-
-      - name: Collect macOS release files (.dmg and .tar.gz)
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-          TARGET: ${{ matrix.target }}
-          ARCH: ${{ matrix.arch }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p release-assets
-
-          dmg_file="$(find "target/${TARGET}/release/bundle/dmg" -maxdepth 1 -type f -name '*.dmg' | head -n1)"
-          app_dir="target/${TARGET}/release/bundle/macos/Velt.app"
-          [ -n "${dmg_file}" ] || { echo "ERROR: .dmg bundle not found" >&2; exit 1; }
-          [ -d "${app_dir}" ] || { echo "ERROR: Velt.app bundle not found" >&2; exit 1; }
-          plutil -extract NSMicrophoneUsageDescription raw "${app_dir}/Contents/Info.plist" >/dev/null || {
-            echo "ERROR: NSMicrophoneUsageDescription missing from Velt.app Info.plist" >&2
-            exit 1
-          }
-
-          cp "${dmg_file}" "release-assets/velt_${VERSION}_darwin_${ARCH}.dmg"
-
-          ./scripts/package-tar.sh \
-            --os darwin \
-            --arch "${ARCH}" \
-            --version "${VERSION}" \
-            --app "${app_dir}" \
-            --out-dir release-assets
-
-          ls -lh release-assets/
-
-      - name: Upload macOS release artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-tauri-darwin_${{ matrix.arch }}
-          path: release-assets/*
-          compression-level: 0
-          if-no-files-found: error
-
-  build-windows:
-    needs: prepare
-    runs-on: windows-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Rust
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: stable
-
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          key: windows-amd64
-
-      - name: Set up Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '22.12.0'
-          cache: 'npm'
-          cache-dependency-path: package-lock.json
-
-      - name: Install frontend dependencies
-        run: npm ci --silent
-
-      - name: Run Windows workspace tests
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          cargo test --locked --workspace
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p velt --features portable
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Build Windows bundle (NSIS)
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cfg = Join-Path $env:RUNNER_TEMP 'tauri-version.json'
-          @{ version = $env:VERSION } | ConvertTo-Json -Compress | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
-          node node_modules/@tauri-apps/cli/tauri.js build --ci --bundles nsis --config $cfg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Collect standard Windows release files (_setup.exe and .zip)
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
-
-          $nsis = Get-ChildItem -Path 'target/release/bundle/nsis' -Filter '*.exe' -File | Select-Object -First 1
-          if (-not $nsis) {
-            throw 'ERROR: NSIS .exe bundle not found under target/release/bundle/nsis'
-          }
-
-          $executable = Get-Item -LiteralPath 'target/release/velt.exe'
-          if ($executable.VersionInfo.ProductVersion -notmatch [regex]::Escape($env:VERSION)) {
-            throw "Unexpected Tauri product version $($executable.VersionInfo.ProductVersion)"
-          }
-          Copy-Item -LiteralPath $nsis.FullName -Destination "release-assets/velt_$($env:VERSION)_windows_amd64_setup.exe"
-
-          # Package `.zip` from the standard binary before building the `--features portable` executable.
-          & ./scripts/package-zip.ps1 `
-            -Arch amd64 `
-            -Version $env:VERSION `
-            -Binary 'target/release/velt.exe' `
-            -OutDir 'release-assets'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-
-      - name: Build and collect Windows portable executable (_portable.exe)
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $cfg = Join-Path $env:RUNNER_TEMP 'tauri-version.json'
-          @{ version = $env:VERSION } | ConvertTo-Json -Compress | Set-Content -LiteralPath $cfg -Encoding utf8NoBOM
-          node node_modules/@tauri-apps/cli/tauri.js build --ci --no-bundle --features portable --config $cfg
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $portableSrc = 'target/release/velt.exe'
-          if (-not (Test-Path -LiteralPath $portableSrc -PathType Leaf)) {
-            throw 'ERROR: Portable velt.exe not found under target/release'
-          }
-
-          $portableDst = "release-assets/velt_$($env:VERSION)_windows_amd64_portable.exe"
-          Copy-Item -LiteralPath $portableSrc -Destination $portableDst -Force
-
-          $verInfo = (Get-Item -LiteralPath $portableDst).VersionInfo
-          if ($verInfo.ProductVersion -notmatch [regex]::Escape($env:VERSION)) {
-            throw "ERROR: Expected ProductVersion $($env:VERSION) in $portableDst, got '$($verInfo.ProductVersion)'"
-          }
-
-          Get-ChildItem -Path release-assets | Format-Table Name, Length -AutoSize
-
-      - name: Upload Windows release artifacts
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-tauri-windows_amd64
-          path: release-assets/*
-          compression-level: 0
-          if-no-files-found: error
-
-  build-gpui:
+  build:
     needs: prepare
     strategy:
       fail-fast: false
@@ -446,7 +132,7 @@ jobs:
             runner: windows-latest
     runs-on: ${{ matrix.runner }}
     env:
-      VELT_GPUI_VERSION: ${{ needs.prepare.outputs.version }}
+      VELT_VERSION: ${{ needs.prepare.outputs.version }}
       TARGET: ${{ matrix.target }}
       PLATFORM: ${{ matrix.platform }}
       MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -458,16 +144,17 @@ jobs:
         with:
           python-version: '3.13'
 
-      - name: Install GPUI Linux dependencies
+      - name: Install Linux build and package dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential cmake pkg-config libssl-dev libfontconfig1-dev \
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libx11-xcb-dev libx11-dev libxcb1-dev libdbus-1-dev
+            libx11-xcb-dev libx11-dev libxcb1-dev libdbus-1-dev \
+            ca-certificates curl file desktop-file-utils dpkg-dev squashfs-tools
 
-      - name: Locate the Windows SDK shader compiler
+      - name: Locate the Windows SDK shader compiler and NSIS
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -475,52 +162,115 @@ jobs:
             Sort-Object FullName -Descending | Select-Object -First 1
           if (-not $fxc) { throw "fxc.exe not found in Windows SDK" }
           "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (-not (Test-Path "$nsis\makensis.exe")) {
+            choco install nsis -y --no-progress
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          $nsis >> $env:GITHUB_PATH
 
-      - name: Install toolchain from native/rust-toolchain.toml
-        working-directory: native
+      - name: Install the pinned Rust toolchain
         shell: bash
         run: |
           rustup show active-toolchain
           rustup target add "$TARGET"
+          rustc -vV | grep -Fx "host: $TARGET"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: native
-          key: gpui-${{ matrix.platform }}
+          key: native-${{ matrix.platform }}
 
-      - name: Test and build the native client
-        working-directory: native
+      - name: Check workspace formatting and lint both modes
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo test --locked --release --target "$TARGET"
-          cargo build --locked --release --target "$TARGET"
+          set -euo pipefail
+          rustup component add rustfmt clippy
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets --all-features --target "$TARGET" -- -D warnings
 
-      - name: Verify Windows executable metadata
+      - name: Check native dependency graph and run workspace tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/verify-native.py --target "$TARGET"
+          cargo test --locked --workspace --target "$TARGET"
+
+      - name: Build the dedicated Windows portable executable
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p velt --features portable --target "$TARGET"
+          cargo build --release --locked -p velt --features portable --target "$TARGET"
+          cp "target/$TARGET/release/velt.exe" "$RUNNER_TEMP/velt-portable.exe"
+
+      - name: Build and package the standard executable and compatibility downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p velt --target "$TARGET"
+          binary="target/$TARGET/release/velt"
+          args=()
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            binary="$binary.exe"
+            args+=(--portable "$RUNNER_TEMP/velt-portable.exe")
+          fi
+          python scripts/release-assets.py package --platform "$PLATFORM" \
+            --binary "$binary" --version "$VELT_VERSION" "${args[@]}"
+
+      - name: Verify installed Linux package contents and CLI
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(mktemp -d)"
+          dpkg-deb -x release-assets/*.deb "$stage"
+          cmp "$stage/usr/bin/velt" "target/$TARGET/release/velt"
+          [[ "$("$stage/usr/bin/velt" --version)" == "velt v$VELT_VERSION" ]]
+          desktop-file-validate "$stage"/usr/share/applications/*.desktop
+          tar -xzf "release-assets/velt_${VELT_VERSION}_linux_amd64.tar.gz" -C "$stage"
+          cmp "$stage/velt_${VELT_VERSION}_linux_amd64/velt" "$stage/usr/bin/velt"
+          compat="velt_${VELT_VERSION}_linux_amd64_gpui"
+          cmp "release-assets/$compat" "$stage/usr/bin/velt"
+          tar -xzf "release-assets/$compat.tar.gz" -C "$stage"
+          cmp "$stage/$compat/velt-gpui" "$stage/usr/bin/velt"
+          [[ "$("$stage/$compat/velt-gpui" --version)" == "velt-gpui $VELT_VERSION" ]]
+          "$stage/usr/bin/velt" --portable --quit
+          test -d "$stage/usr/bin/velt-data"
+
+      - name: Mount and verify both signed app bundles
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mount="$(mktemp -d)"
+          for image in release-assets/*.dmg; do
+            hdiutil attach "$image" -readonly -nobrowse -mountpoint "$mount"
+            app=("$mount"/*.app)
+            codesign --verify --strict "${app[0]}"
+            test -L "$mount/Applications"
+            exe="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "${app[0]}/Contents/Info.plist")"
+            "${app[0]}/Contents/MacOS/$exe" --version
+            hdiutil detach "$mount"
+            mkdir -p "$mount"
+          done
+
+      - name: Check Windows installer, ZIP and portable storage on the hosted runner
         if: runner.os == 'Windows'
         shell: pwsh
-        run: |
-          $exe = Get-Item "native/target/$env:TARGET/release/velt-gpui.exe"
-          if ($exe.VersionInfo.ProductVersion -ne $env:VELT_GPUI_VERSION) {
-            throw "Unexpected Velt GPUI product version $($exe.VersionInfo.ProductVersion)"
-          }
-
-      - name: Check executable and package GPUI
-        shell: bash
-        run: |
-          binary="native/target/$TARGET/release/velt-gpui"
-          if [[ "$RUNNER_OS" == Windows ]]; then binary+=".exe"; fi
-          python scripts/release-assets.py gpui --platform "$PLATFORM" \
-            --binary "$binary" --version "$VELT_GPUI_VERSION"
+        run: ./scripts/verify-windows.ps1
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-gpui-${{ matrix.platform }}
+          name: release-${{ matrix.platform }}
           path: release-assets/*
           compression-level: 0
           if-no-files-found: error
+          retention-days: 7
 
   verify:
-    needs: [prepare, build-linux, build-macos, build-windows, build-gpui]
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -534,7 +284,7 @@ jobs:
           pattern: release-*
           path: artifacts
 
-      - name: Validate all eight builds and create the manifest and SHA-256 checksums
+      - name: Validate all four native builds and create the manifest and SHA-256 checksums
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         shell: bash

@@ -30,7 +30,7 @@ impl Config {
     }
 
     /// An explicit, session-only copy for a second model. References in the OS keychain
-    /// are bound to one profile and must never be copied or exposed to the webview.
+    /// are bound to one profile and must never be copied or exposed to the interface.
     pub fn add_model_with_session_key(
         &self,
         profile: Profile,

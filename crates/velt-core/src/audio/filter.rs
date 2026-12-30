@@ -446,7 +446,10 @@ mod tests {
 
     #[test]
     fn strips_velt_citations_cleanly_before_punctuation() {
-        assert_eq!(strip_citations("Rust 1.95 shipped [S1]."), "Rust 1.95 shipped.");
+        assert_eq!(
+            strip_citations("Rust 1.95 shipped [S1]."),
+            "Rust 1.95 shipped."
+        );
         assert_eq!(
             strip_citations("See [S1] and [S12], confirmed."),
             "See and, confirmed."
@@ -494,7 +497,8 @@ mod tests {
     fn stream_filter_flushes_on_sentence_breaks_and_skips_fences() {
         let mut f = StreamSpeechFilter::new(Language::Spanish, false);
         assert!(f.push_delta("Hola ").is_empty());
-        let first = f.push_delta("¿cómo estás hoy? Aquí tienes:\n```rs\nlet x = 1;\n```\nListo [S1].");
+        let first =
+            f.push_delta("¿cómo estás hoy? Aquí tienes:\n```rs\nlet x = 1;\n```\nListo [S1].");
         let combined: String = first
             .into_iter()
             .chain(f.finish())
@@ -518,7 +522,11 @@ mod tests {
 
         let mut f = StreamSpeechFilter::new(Language::English, false);
         let mut out = String::new();
-        for delta in ["Hello there, <|spea", "ker:1|>how are you today? ", "All good."] {
+        for delta in [
+            "Hello there, <|spea",
+            "ker:1|>how are you today? ",
+            "All good.",
+        ] {
             for (piece, _) in f.push_delta(delta) {
                 out.push_str(&piece);
             }
@@ -560,7 +568,11 @@ mod tests {
 
         // Inline underscores inside identifiers survive while emphasis markers strip cleanly
         assert_eq!(
-            prepare_read_aloud("Use **fast** _mode_ on `read_aloud`.", Language::English, false),
+            prepare_read_aloud(
+                "Use **fast** _mode_ on `read_aloud`.",
+                Language::English,
+                false
+            ),
             "Use fast mode on read_aloud."
         );
     }

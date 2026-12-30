@@ -1,5 +1,6 @@
-//! One-time import. After the first launch the two processes own disjoint
-//! settings, command libraries, usage counters, skills and keyring entries.
+//! Standard and portable profiles use their original storage locations. Only
+//! a first launch under the compatibility name imports a separate copy.
+use crate::identity::{self, COMPAT_ID as APP_ID, STANDARD_ID as ORIGINAL};
 use anyhow::{Context, Result, ensure};
 #[cfg(unix)]
 use std::os::unix::fs::DirBuilderExt;
@@ -21,8 +22,18 @@ use velt_desktop::vault::NativeVault;
 #[cfg(test)]
 mod tests;
 
-pub const APP_ID: &str = "io.velt.gpui";
-const ORIGINAL: &str = "io.velt.desktop";
+fn desktop_language() -> Language {
+    sys_locale::get_locales()
+        .find_map(
+            |locale| match locale.split('-').next()?.to_ascii_lowercase().as_str() {
+                "es" => Some(Language::Spanish),
+                "en" => Some(Language::English),
+                _ => None,
+            },
+        )
+        .unwrap_or_default()
+}
+
 pub const DEFAULT_QUICK: &str = "Ctrl+Shift+F12";
 pub const DEFAULT_CALL: &str = "Ctrl+Shift+F11";
 
@@ -43,7 +54,7 @@ impl Vault for GpuiVault {
 }
 
 // Keychain and Credential Manager use an account name per binding. Prefix
-// new GPUI bindings, and never delete an imported Tauri credential.
+// new GPUI bindings, and never delete an imported credential.
 #[cfg(not(target_os = "linux"))]
 impl Vault for GpuiVault {
     fn get(&self, id: &str) -> velt_core::Result<Secret> {
@@ -67,10 +78,30 @@ pub struct Storage {
 }
 
 impl Storage {
-    pub fn open() -> Result<Self> {
+    pub fn open(portable: Option<&Path>) -> Result<Self> {
+        if let Some(dir) = portable {
+            return Self::open_standard(dir, dir);
+        }
         let home = dirs::config_dir().context("Missing configuration directory")?;
         let data = dirs::data_local_dir().context("Missing data directory")?;
-        Self::open_in(&home, &data)
+        if identity::compat() {
+            Self::open_in(&home, &data)
+        } else {
+            Self::open_standard(&home.join(ORIGINAL), &data.join(ORIGINAL))
+        }
+    }
+
+    fn open_standard(base: &Path, local: &Path) -> Result<Self> {
+        Ok(Self {
+            config: Config::open_with_language(
+                base.join("settings.json"),
+                Box::new(NativeVault),
+                desktop_language(),
+            )?,
+            skills: Skills::new(local.join("skills")),
+            commands: Commands::open(base.join("commands.json"))?,
+            usage: CommandUsageStore::open(local.join("command_usage.json")),
+        })
     }
 
     fn open_in(home: &Path, data: &Path) -> Result<Self> {
@@ -86,11 +117,7 @@ impl Storage {
         let commands = base.join("commands.json");
         let usage = local.join("command_usage.json");
         let library = local.join("skills");
-        let language = std::env::var("LANG")
-            .ok()
-            .filter(|v| v.starts_with("es"))
-            .map(|_| Language::Spanish)
-            .unwrap_or_default();
+        let language = desktop_language();
         if !file.try_exists()? {
             let original = home.join(ORIGINAL);
             let previous = data.join(ORIGINAL);

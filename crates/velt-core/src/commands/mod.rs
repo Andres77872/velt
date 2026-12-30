@@ -60,7 +60,7 @@ pub enum CommandOrigin {
     Custom,
 }
 
-/// Merged DTO sent to the WebView (for `#` autocomplete and Settings -> Commands).
+/// Merged command for autocomplete and the settings editor.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CommandView {
     pub id: String,

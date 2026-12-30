@@ -22,7 +22,7 @@ pub(super) const REPLAY_TEXT_BYTES: usize = 192 * 1024;
 pub(super) const MAX_TURNS: usize = 64;
 /// Characters, like the `maxlength` of the question field, which counts UTF-16 units: whatever fits
 /// there fits here. Pasted text travels as an attachment and has its own limit.
-pub(super) const MAX_QUESTION: usize = 16_000;
+pub const MAX_QUESTION: usize = 16_000;
 pub(super) const MAX_ANSWER: usize = 256 * 1024;
 pub(super) const ATTEMPT_TIME: Duration = Duration::from_secs(75);
 pub(super) const FOLLOW_UP_TIME: Duration = Duration::from_secs(15);
@@ -212,7 +212,7 @@ pub struct PreviousChatView {
     pub turn_count: usize,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ChatChange {
     Switch { profile_id: String },

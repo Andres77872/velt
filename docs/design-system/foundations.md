@@ -1,6 +1,8 @@
 # Foundations: Color, Typography, Layout & Motion
 
-Canonical CSS custom properties live in [`ui/styles/tokens.css`](../../ui/styles/tokens.css). Components read tokens and never branch on theme directly.
+The native palette, type scale and controls are defined in [style.rs](../../native/src/style.rs). Velt follows the system appearance unless the user selects a fixed theme.
+
+> These CSS examples and contrast calculations document the original design targets. The [native implementation](../wiki/architecture/frontend-and-ux.md) uses GPUI layout and events. Verify contrast and scaling on the rendered controls when changing a token.
 
 ---
 

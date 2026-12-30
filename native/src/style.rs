@@ -5,8 +5,25 @@ use gpui_kit::{
 };
 use velt_core::config::Appearance;
 
-/// Surface, controls and type correspond to ui/styles/tokens.css. The glass fill is
-/// composited over the opaque window here, without a separate backdrop filter pass.
+// All Velt surfaces are created on GPUI's main thread. Keep zoom for this
+// session independently from the user's persistent text-size preference.
+thread_local! {
+    static ZOOM: std::cell::Cell<i8> = const { std::cell::Cell::new(10) };
+}
+
+pub fn adjust_zoom(delta: i8) {
+    ZOOM.set(if delta == 0 {
+        10
+    } else {
+        (ZOOM.get() + delta).clamp(7, 16)
+    });
+}
+
+pub fn scaled(pixels: f32) -> Pixels {
+    gpui_kit::px(pixels * f32::from(ZOOM.get()) / 10.)
+}
+
+/// Glass is composited over the opaque window without a backdrop filter pass.
 #[derive(Clone, Copy)]
 pub struct Palette {
     pub surface: Hsla,
@@ -70,7 +87,7 @@ impl Palette {
         Theme::update(cx, |theme| {
             theme.font_family = "Geist".into();
             theme.mono_font_family = "Geist Mono".into();
-            theme.font_size = px(14.);
+            theme.font_size = scaled(14.);
             theme.foreground = palette.text;
             theme.background = palette.surface;
             theme.muted_foreground = palette.muted;
@@ -90,12 +107,12 @@ impl Palette {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .h(px(34.))
-            .min_w(px(34.))
-            .gap(px(6.))
-            .rounded(px(12.))
+            .h(scaled(34.))
+            .min_w(scaled(34.))
+            .gap(scaled(6.))
+            .rounded(scaled(12.))
             .text_color(self.muted)
-            .text_size(px(13.))
+            .text_size(scaled(13.))
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .tab_stop(true)
@@ -118,6 +135,6 @@ pub fn column() -> Div {
 pub fn icon(name: &'static str, size: f32) -> Icon {
     Icon::default()
         .path(format!("icons/{name}.svg"))
-        .size(px(size))
+        .size(scaled(size))
         .flex_shrink_0()
 }

@@ -7,7 +7,7 @@ pub(super) struct Choice {
     detail: String,
 }
 
-fn command_label(command: &CommandView, language: Language) -> String {
+pub(super) fn command_label(command: &CommandView, language: Language) -> String {
     if command.origin == CommandOrigin::Builtin && !command.modified {
         let key = match command.id.as_str() {
             "toes" => "app.action.toes",
@@ -45,6 +45,7 @@ impl Panel {
 
     pub(super) fn dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.capture = None;
         if self.form.take().is_some() {
             self.engine.audio.stop_mic_test(&self.engine.host);
             if self.voice.mode == VoiceMode::ReadAloud && self.voice.turn_id.is_none() {
@@ -68,31 +69,71 @@ impl Panel {
             .unwrap_or("")
             .to_lowercase();
         match self.menu {
-            Some(Menu::Commands) => self
-                .commands
-                .iter()
-                .filter(|cmd| {
-                    cmd.enabled
-                        && (cmd.slug.contains(&query)
-                            || cmd.aliases.iter().any(|a| a.starts_with(&query))
-                            || cmd.description.to_lowercase().contains(&query))
-                })
+            Some(Menu::Commands) => ranking::matches(&self.commands, &query)
+                .into_iter()
                 .map(|cmd| Choice {
                     key: cmd.slug.clone(),
                     label: format!("#{}", cmd.slug),
                     detail: command_label(cmd, self.settings.language),
                 })
                 .collect(),
-            Some(Menu::Skills) => self
-                .skills
-                .iter()
-                .filter(|s| s.enabled && s.name.to_lowercase().contains(&query))
-                .map(|s| Choice {
-                    key: s.name.clone(),
-                    label: s.name.clone(),
-                    detail: s.description.clone(),
-                })
-                .collect(),
+            Some(Menu::Skills | Menu::Attach) => {
+                let context = self.menu == Some(Menu::Attach);
+                let mut choices = vec![];
+                if context {
+                    for (key, label) in [
+                        (":file", "context.file"),
+                        (":image", "context.clipboard_image"),
+                        (":text", "context.clipboard_text"),
+                    ] {
+                        if self.t(label).to_lowercase().contains(&query) {
+                            choices.push(Choice {
+                                key: key.into(),
+                                label: self.t(label).into(),
+                                detail: String::new(),
+                            });
+                        }
+                    }
+                }
+                choices.extend(
+                    self.skills
+                        .iter()
+                        .filter(|s| {
+                            s.enabled
+                                && (s.name.to_lowercase().contains(&query)
+                                    || s.description.to_lowercase().contains(&query))
+                        })
+                        .map(|s| Choice {
+                            key: s.name.clone(),
+                            label: if context {
+                                s.name.clone()
+                            } else {
+                                format!("/{}", s.name)
+                            },
+                            detail: s.description.clone(),
+                        }),
+                );
+                if !context {
+                    for (name, label) in [("new", "command.new"), ("voice", "command.voice")] {
+                        if name == "voice"
+                            && (self.profile().is_none()
+                                || self.settings.fish_audio_key_state == "missing"
+                                || self.voice.mode != VoiceMode::Idle
+                                || self.session.active_id.is_some())
+                        {
+                            continue;
+                        }
+                        if name.starts_with(&query) {
+                            choices.push(Choice {
+                                key: format!(":{name}"),
+                                label: format!("/{name}"),
+                                detail: self.t(label).into(),
+                            });
+                        }
+                    }
+                }
+                choices
+            }
             Some(Menu::Models) => self
                 .settings
                 .profiles
@@ -107,32 +148,62 @@ impl Panel {
         }
     }
 
-    pub(super) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn choose(
+        &mut self,
+        index: usize,
+        execute: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(choice) = self.options(cx).into_iter().nth(index) else {
             return;
         };
         match self.menu {
-            Some(Menu::Commands) => self.command(&choice.key, window, cx),
-            Some(Menu::Skills) => {
+            Some(Menu::Commands) => {
+                let zero_arg = self
+                    .commands
+                    .iter()
+                    .any(|c| c.slug == choice.key && !c.requires_input);
+                self.command(&choice.key, window, cx);
+                if zero_arg && execute && self.can_send(cx) {
+                    self.request(Request::Ask, window, cx);
+                }
+            }
+            Some(Menu::Skills) if !execute => {
+                self.set_text(choice.label, window, cx);
+                self.changed(window, cx);
+            }
+            Some(Menu::Attach | Menu::Skills) if choice.key.starts_with(':') => {
+                if self.text(cx).starts_with(['/', '@']) {
+                    self.set_text(String::new(), window, cx);
+                }
+                self.dismiss(window, cx);
+                match choice.key.as_str() {
+                    ":file" => self.pick_files(window, cx),
+                    ":image" => self.attach_clipboard(true, window, cx),
+                    ":text" => self.attach_clipboard(false, window, cx),
+                    ":new" => self.review_new(window, cx),
+                    ":voice" => self.start_call(window, cx),
+                    _ => {}
+                }
+            }
+            Some(Menu::Skills | Menu::Attach) => {
                 self.references.clear();
+                self.engine.editors.borrow_mut().recent_skill = Some(choice.key.clone());
                 self.skill = Some(choice.key);
                 if self.text(cx).starts_with(['/', '@']) {
                     self.set_text(String::new(), window, cx);
                 }
                 self.dismiss(window, cx);
             }
-            Some(Menu::Models) if choice.key != self.settings.selected_profile => self.change_chat(
-                ChatChange::Switch {
-                    profile_id: choice.key,
-                },
-                window,
-                cx,
-            ),
+            Some(Menu::Models) if choice.key != self.settings.selected_profile => {
+                self.review_switch(choice.key, window, cx)
+            }
             _ => self.dismiss(window, cx),
         }
     }
 
-    fn command(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn command(&mut self, slug: &str, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.text(cx);
         let rest = if text.starts_with('#') {
             text.split_once(char::is_whitespace)
@@ -204,7 +275,7 @@ impl Panel {
                     .h(px(32.))
                     .child(icon("plus", 14.).text_color(p.accent))
                     .child(self.t("cmd.more_actions"))
-                    .on_click(cx.listener(|this, _, w, cx| this.open_menu(Menu::Commands, w, cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.open_actions(w, cx))),
             )
     }
 
@@ -213,6 +284,8 @@ impl Panel {
         let models = self.menu == Some(Menu::Models);
         let title = self.t(if models {
             "tab.connections"
+        } else if self.menu == Some(Menu::Attach) {
+            "context.title"
         } else if self.menu == Some(Menu::Skills) {
             "tab.skills"
         } else {
@@ -221,8 +294,8 @@ impl Panel {
         let options = self.options(cx);
         let empty = if self.menu == Some(Menu::Skills) && self.skills.is_empty() {
             self.localized(
-                "No enabled skills. Add one in Velt (Tauri).",
-                "No hay habilidades activas. Añade una en Velt (Tauri).",
+                "No enabled skills. Enable one in Settings.",
+                "No hay habilidades activas. Activa una en Configuración.",
             )
         } else {
             self.t("help.empty")
@@ -248,6 +321,7 @@ impl Panel {
             .child(
                 column()
                     .id("options")
+                    .track_focus(&self.feed_focus)
                     .overflow_y_scroll()
                     .track_scroll(&self.menu_scroll)
                     .flex_1()
@@ -273,7 +347,9 @@ impl Panel {
                                     .child(choice.label),
                             )
                             .child(div().flex_1().truncate().child(choice.detail))
-                            .on_click(cx.listener(move |this, _, w, cx| this.choose(i, w, cx)))
+                            .on_click(
+                                cx.listener(move |this, _, w, cx| this.choose(i, true, w, cx)),
+                            )
                     })),
             )
             .when(models, |d| {
@@ -310,7 +386,7 @@ impl Panel {
                 .save_profile(profile, None, true, false)
             {
                 Ok(settings) => self.settings = settings,
-                Err(err) => self.notice = Some(err.0.render(self.settings.language)),
+                Err(err) => self.notice = Some(Notice::error(&err.0, self.settings.language)),
             }
             cx.notify();
         }
@@ -329,7 +405,7 @@ impl Panel {
                 self.commands = self.engine.assistant.list_commands();
                 self.placeholder(window, cx);
             }
-            Err(err) => self.notice = Some(err.0.render(self.settings.language)),
+            Err(err) => self.notice = Some(Notice::error(&err.0, self.settings.language)),
         }
         cx.notify();
     }

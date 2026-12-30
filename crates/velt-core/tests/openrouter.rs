@@ -71,9 +71,8 @@ async fn live_openrouter_key_and_provider_evaluation() {
     let root = tempfile::tempdir().unwrap();
     let settings_path = root.path().join("settings.json");
     let config = Config::open(settings_path.clone(), Box::new(TestVault::default())).unwrap();
-    let app = Arc::new(
-        Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap(),
-    );
+    let app =
+        Arc::new(Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap());
 
     // 1. Model catalog with live key
     let draft_base = openrouter_profile("openai/gpt-4o-mini", true, true);
@@ -130,7 +129,11 @@ async fn live_openrouter_key_and_provider_evaluation() {
         .save_profile(valid_draft, Some(Secret::new(key.clone())), false, false)
         .unwrap();
     let profile_id = view.selected_profile.clone();
-    assert!(!std::fs::read_to_string(&settings_path).unwrap().contains(&key));
+    assert!(
+        !std::fs::read_to_string(&settings_path)
+            .unwrap()
+            .contains(&key)
+    );
     app.test_connection(profile_id.clone())
         .await
         .expect("saved OpenRouter connection test failed");
@@ -405,9 +408,8 @@ async fn live_voice_call_fish_and_openrouter_e2e() {
         Box::new(TestVault::default()),
     )
     .unwrap();
-    let app = Arc::new(
-        Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap(),
-    );
+    let app =
+        Arc::new(Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap());
     let view = app
         .config
         .save_profile(

@@ -1,11 +1,11 @@
-# Rust / Cargo / Tauri build artifacts
+# Rust / Cargo build artifacts
 /target
 /native/target
-/src-tauri/target
-/src-tauri/gen
 *.rs.bk
 
-# Frontend / Node / Vite / TypeScript
+# Local caches from older checkouts
+__pycache__/
+*.pyc
 /node_modules
 /dist
 *.tsbuildinfo

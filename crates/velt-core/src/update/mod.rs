@@ -65,6 +65,7 @@ pub enum InstallKind {
     MacOsApp,
     WindowsNsis,
     WindowsQuickInstall,
+    WindowsZip,
     WindowsPortable,
     Development,
     Other,
@@ -131,5 +132,6 @@ pub struct ReleaseManifest {
     pub pub_date: Option<String>,
     pub notes: String,
     pub release_url: String,
+    pub velt_assets: std::collections::BTreeMap<String, Vec<String>>,
     pub gpui_assets: std::collections::BTreeMap<String, Vec<String>>,
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare the two Linux clients in a private Xvfb or GNOME Wayland session.
+"""Measure Velt in a private Xvfb or GNOME Wayland session, optionally against an older executable.
 
 X11 measures painted content and input. Wayland measures keyboard focus and
 optionally composited frames. No model is invoked. Run from any directory.
@@ -31,10 +31,7 @@ except ImportError:
     VANISHED = ()
 
 ROOT = Path(__file__).resolve().parents[1]
-BINS = {
-    "tauri": ROOT / "target/compare-tauri/release/velt",
-    "gpui": ROOT / "native/target/release/velt-gpui",
-}
+BINS = {"velt": ROOT / "target/release/velt"}
 # The Velt dark-mode Send control changes from --raised to --primary on input.
 # Read the right side of the form, away from the wordmark and the suggestions.
 DISABLED = bytes.fromhex("2d2825")
@@ -42,15 +39,7 @@ ENABLED = bytes.fromhex("ff9f56")
 
 
 def build():
-    subprocess.run(["npm", "run", "build"], cwd=ROOT, check=True)
-    # Use the prototype's toolchain for both. Keep Tauri's usual target untouched.
-    for args in [
-        ["--manifest-path", "../Cargo.toml", "--target-dir", "../target/compare-tauri",
-         "-p", "velt", "--features", "custom-protocol"],
-        [],
-    ]:
-        subprocess.run(["cargo", "build", "--release", "--locked", *args],
-                       cwd=ROOT / "native", check=True)
+    subprocess.run(["cargo", "build", "--release", "--locked", "-p", "velt"], cwd=ROOT, check=True)
 
 
 def isolate(work, wayland=False, services=False):
@@ -64,8 +53,9 @@ def isolate(work, wayland=False, services=False):
         path.mkdir(mode=0o700)
         env[key] = str(path)
     env["TMPDIR"] = str(work)
-    if services:
-        env.update(HOME=str(work), GSETTINGS_BACKEND="keyfile")
+    env.update(HOME=str(work), GSETTINGS_BACKEND="keyfile")
+    for key in ("GNOME_KEYRING_CONTROL", "SSH_AUTH_SOCK", "DBUS_STARTER_ADDRESS", "DBUS_STARTER_BUS_TYPE"):
+        env.pop(key, None)
     if wayland:
         env.update(GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland")
     else:
@@ -122,8 +112,8 @@ def visible(dpy, pid):
 
 def painted(window, enabled):
     height = window.get_geometry().height
-    # Both themes under test use opaque 24-bit X11 windows (BGRX in memory).
-    # Tauri may wrap the quick actions onto a second row. Ignore the focus
+    # The dark theme uses opaque 24-bit X11 windows (BGRX in memory).
+    # Narrow layouts may wrap the quick actions onto a second row. Ignore the focus
     # outline by requiring a solid patch across several consecutive rows.
     left = 330 if height < 200 else 620
     width = 700 - left
@@ -147,7 +137,7 @@ def key(dpy, name):
 
 def placeholder(window, quick):
     # A single "x" and its caret finish before x=65. The Spanish prompt crosses
-    # this strip in both clients. Count bright glyph pixels on the dark form.
+    # this strip in both views. Count bright glyph pixels on the dark form.
     text = window.get_image(65, 22 if quick else 264, 67, 28, X.ZPixmap, 0xffffffff)
     return sum(v > 115 for v in text.data[1::4]) >= 20
 
@@ -169,7 +159,7 @@ def observe_frame(dpy, app, start, quick):
     key(dpy, "x")
     wait_for(lambda: not placeholder(window, quick), app, "first letter")
     echo = time.perf_counter_ns()
-    # Confirm actual input after timing it. The button has a CSS transition in Tauri.
+    # Confirm actual input after timing it. Some builds animate the button.
     wait_for(lambda: painted(window, True), app, "Send enabled after typing")
     key(dpy, "BackSpace")
     wait_for(lambda: placeholder(window, quick) and painted(window, False), app, "clear draft")
@@ -287,7 +277,7 @@ def sample(dpy, binary, repeats, wayland, work, probe=None, services=False):
         extra = {}
         if services:
             from desktop_services import microphone
-            client = "gpui" if binary == BINS["gpui"] else "tauri"
+            client = next(name for name, path in BINS.items() if path == binary)
             extra = microphone(dpy, app, client, resources, stop)
         warm = []
         for index in range(repeats + 1):
@@ -358,7 +348,7 @@ def run(work, rounds, repeats, frames, services):
             dpy, probe = stack.enter_context(wayland_session(frames))
             if services:
                 prepare(dpy, BINS, stop)
-                print("Both trays and both automatic update checks verified.", flush=True)
+                print("Tray and automatic update check verified.", flush=True)
         else:
             dpy, probe = stack.enter_context(x11_session()), None
         for i in range(rounds):
@@ -394,6 +384,7 @@ def summarize(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--baseline", type=Path, help="Also measure a previously built Velt executable")
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--reopens", type=int, default=6)
     parser.add_argument("--skip-build", action="store_true")
@@ -402,7 +393,7 @@ def main():
     parser.add_argument("--frames", action="store_true",
                         help="With --wayland, also measure composed frames via private PipeWire")
     parser.add_argument("--services", action="store_true",
-                        help="With --wayland, test the real trays, public update checks and isolated microphone")
+                        help="With --wayland, test the real tray, public update check and isolated microphone")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if min(args.rounds, args.reopens) < 1:
@@ -415,11 +406,14 @@ def main():
     if args.frames or args.services:
         programs.extend(["pipewire", "wireplumber"])
     if args.services:
-        programs.extend(["pipewire-pulse", "pactl", "paplay", "espeak-ng", "gsettings",
-                         "gnome-keyring-daemon"])
+        programs.extend(["pipewire-pulse", "pactl", "paplay", "espeak-ng", "gsettings"])
     for program in ["dbus-run-session", *programs]:
         if shutil.which(program) is None:
             parser.error(f"Missing {program}")
+    if args.baseline:
+        if not args.baseline.is_file() or not os.access(args.baseline, os.X_OK):
+            parser.error("--baseline must point to an executable file")
+        BINS["baseline"] = args.baseline.resolve()
     if not args.skip_build:
         build()
     # Identify the exact clients. Any rebuild during the run invalidates the series.
@@ -430,6 +424,10 @@ def main():
     with tempfile.TemporaryDirectory(prefix="velt-compare-") as temp:
         work = Path(temp)
         env = isolate(work, args.wayland, args.services)
+        if args.baseline:
+            env["VELT_COMPARISON_BINARY"] = str(BINS["baseline"])
+        else:
+            env.pop("VELT_COMPARISON_BINARY", None)
         prefix = [] if args.wayland else ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24 -nolisten tcp"]
         # Run the worker only inside the private display. Never issue keystrokes
         # or send --show to the session where the user is working.
@@ -461,6 +459,8 @@ if __name__ == "__main__":
         workdir = Path(directory)
         if os.environ.get("XDG_RUNTIME_DIR") != str(workdir / "XDG_RUNTIME_DIR"):
             raise RuntimeError("Worker requires a private runtime directory")
+        if baseline := os.environ.get("VELT_COMPARISON_BINARY"):
+            BINS["baseline"] = Path(baseline)
         run(workdir, int(count), int(reopens), bool(int(frames)), bool(int(services)))
     else:
         main()

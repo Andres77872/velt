@@ -120,6 +120,7 @@ impl UpdateClient {
             version,
             pub_date: None,
             notes: String::new(),
+            velt_assets: Default::default(),
             gpui_assets: Default::default(),
             release_url,
         })

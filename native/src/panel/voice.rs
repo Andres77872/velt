@@ -6,7 +6,7 @@ use velt_core::{
     config::Auth,
 };
 
-// Match the interaction thresholds in ui/features/voice/dictation.ts.
+// Preserve the tap, hold and post-roll thresholds of the desktop client.
 const MIN_HOLD: Duration = Duration::from_millis(220);
 const HYBRID_HOLD: Duration = Duration::from_millis(300);
 const POST_ROLL: u32 = 280;
@@ -16,6 +16,7 @@ pub(super) struct Interaction {
     started: Option<Instant>,
     held: Option<Instant>,
     key: Option<String>,
+    call_key: Option<String>,
     pointer: bool,
     connecting: bool,
     starting: bool,
@@ -57,7 +58,7 @@ impl Panel {
             )
         };
         if let Some(message) = notice {
-            self.notice = Some(message.render(self.settings.language));
+            self.notice = Some(Notice::error(&message, self.settings.language));
         }
         if matches!(prior, VoiceMode::Call | VoiceMode::Dictation) && self.voice.mode != prior {
             self.speech.key = None;
@@ -179,7 +180,7 @@ impl Panel {
             let _ = this.update_in(cx, |this, w, cx| {
                 this.speech.connecting = false;
                 if let Err(e) = result {
-                    this.notice = Some(e.0.render(this.settings.language));
+                    this.notice = Some(Notice::error(&e.0, this.settings.language));
                 }
                 this.sync_voice(w, cx);
             });
@@ -210,7 +211,7 @@ impl Panel {
                 .unwrap_or_else(|_| Err(Error::message("error.worker")));
             let _ = this.update_in(cx, |this, w, cx| {
                 if let Err(e) = result {
-                    this.notice = Some(e.0.render(this.settings.language));
+                    this.notice = Some(Notice::error(&e.0, this.settings.language));
                 }
                 this.sync_voice(w, cx);
             });
@@ -258,7 +259,7 @@ impl Panel {
                 if let Err(err) = result {
                     this.speech.key = None;
                     this.focus(w, cx);
-                    this.notice = Some(err.0.render(this.settings.language));
+                    this.notice = Some(Notice::error(&err.0, this.settings.language));
                 } else if let Some(cancel) = deferred {
                     this.finish_dictation(cancel, true, w, cx);
                 }
@@ -315,6 +316,7 @@ impl Panel {
     pub(super) fn release_voice(&mut self, blur: bool, w: &mut Window, cx: &mut Context<Self>) {
         self.speech.pointer = false;
         self.speech.key = None;
+        self.speech.call_key = None;
         if self.voice.mode == VoiceMode::Call && self.voice.input_mode == VoiceInputMode::PushToTalk
         {
             self.engine.audio.voice_ptt_release(&self.engine.host);
@@ -332,8 +334,42 @@ impl Panel {
     }
 
     pub(super) fn voice_key_up(&mut self, k: &Keystroke, w: &mut Window, cx: &mut Context<Self>) {
+        if self.speech.call_key.as_deref() == Some(k.key.as_str()) {
+            self.speech.call_key = None;
+        }
         if self.speech.key.as_deref() == Some(k.key.as_str()) {
             self.release_voice(false, w, cx);
+        }
+    }
+
+    pub(super) fn control_changed(&mut self, m: Modifiers, w: &mut Window, cx: &mut Context<Self>) {
+        if !m.control {
+            if self.speech.key.as_deref() == Some("right-ctrl") {
+                self.release_voice(false, w, cx);
+            }
+            return;
+        }
+        if !w.is_window_active()
+            || m.alt
+            || m.shift
+            || m.platform
+            || self.help.is_some()
+            || self.review.is_some()
+            || self.preview.is_some()
+        {
+            return;
+        }
+        let test = self.capture == Some(Capture::Dictation(DictationShortcut::RightCtrl));
+        let configured = self.menu.is_none()
+            && self.settings.audio.dictation_shortcut == DictationShortcut::RightCtrl;
+        if (test || configured) && self.speech.key.is_none() && crate::right_ctrl::pressed(w) {
+            if test {
+                self.shortcut_detected();
+            } else {
+                self.speech.key = Some("right-ctrl".into());
+                self.begin_dictation(w, cx);
+            }
+            cx.notify();
         }
     }
 
@@ -344,22 +380,51 @@ impl Panel {
         cx: &mut Context<Self>,
     ) -> bool {
         let key = k.key.as_str();
-        let ctrl = k.modifiers.control;
+        let ctrl = k.modifiers.control || (cfg!(target_os = "macos") && k.modifiers.platform);
         let alt = k.modifiers.alt;
         let shift = k.modifiers.shift;
+        if self.speech.key.as_deref() == Some("right-ctrl") && key != "escape" {
+            self.release_voice(true, w, cx);
+        }
+        if ctrl
+            && shift
+            && !alt
+            && (key == "l" || (key == "m" && self.voice.mode == VoiceMode::Call))
+        {
+            if self.speech.call_key.is_none() {
+                self.speech.call_key = Some(key.into());
+                if key == "m" {
+                    self.engine
+                        .audio
+                        .set_voice_mute(&self.engine.host, !self.voice.muted);
+                } else if self.voice.mode == VoiceMode::Call {
+                    self.engine.audio.stop_voice_call(&self.engine.host);
+                } else if self.voice.mode == VoiceMode::Idle && self.session.active_id.is_none() {
+                    self.start_call(w, cx);
+                }
+            }
+            return true;
+        }
         if self.voice.mode == VoiceMode::Call {
             if ctrl && key == "j" {
                 self.toggle_transcript(w, cx);
                 return true;
             }
-            if key == "space" && self.voice.input_mode == VoiceInputMode::PushToTalk {
+            if key == "space"
+                && !k.modifiers.modified()
+                && self.voice.input_mode == VoiceInputMode::PushToTalk
+            {
                 if self.speech.key.is_none() {
                     self.speech.key = Some(key.into());
                     self.engine.audio.voice_ptt_press(&self.engine.host);
                 }
                 return true;
             }
-            if key == "escape" || (ctrl && key == ".") {
+            if ctrl && key == "." {
+                self.engine.audio.interrupt_voice(&self.engine.host);
+                return true;
+            }
+            if key == "escape" {
                 self.engine.audio.stop_voice_call(&self.engine.host);
                 return true;
             }
@@ -368,7 +433,7 @@ impl Panel {
             self.finish_dictation(true, false, w, cx);
             return true;
         }
-        if key == "escape" && self.voice.mode == VoiceMode::ReadAloud {
+        if (key == "escape" || (ctrl && key == ".")) && self.voice.mode == VoiceMode::ReadAloud {
             self.engine.audio.stop_speech(&self.engine.host);
             return true;
         }
@@ -378,15 +443,7 @@ impl Panel {
             }
             return true;
         }
-        let matches = match self.settings.audio.dictation_shortcut {
-            DictationShortcut::PrimaryShiftV => ctrl && shift && !alt && key == "v",
-            DictationShortcut::PrimaryShiftSpace => ctrl && shift && !alt && key == "space",
-            DictationShortcut::CtrlSpace => ctrl && !shift && !alt && key == "space",
-            DictationShortcut::AltSpace => alt && !ctrl && !shift && key == "space",
-            DictationShortcut::F8 => !k.modifiers.modified() && key == "f8",
-            _ => false,
-        };
-        if matches && !k.modifiers.platform {
+        if keys::shortcut_matches(self.settings.audio.dictation_shortcut, k) {
             if self.speech.key.is_none() {
                 self.speech.key = Some(key.into());
                 self.begin_dictation(w, cx);
@@ -409,7 +466,7 @@ impl Panel {
                 self.engine.audio.sync_settings(&self.engine.host, &s.audio);
                 self.settings = s;
             }
-            Err(e) => self.notice = Some(e.0.render(self.settings.language)),
+            Err(e) => self.notice = Some(Notice::error(&e.0, self.settings.language)),
         }
         cx.notify();
     }
@@ -546,8 +603,10 @@ impl Panel {
     /// Switching views only resizes the surface. Audio and transcription tasks
     /// keep their existing session and the draft remains in the editor.
     pub(super) fn size_call(&mut self, w: &mut Window) {
-        let compact =
-            self.voice.mode == VoiceMode::Call && !self.speech.transcript && self.menu.is_none();
+        let compact = self.voice.mode == VoiceMode::Call
+            && !self.speech.transcript
+            && self.menu.is_none()
+            && self.session.attachments.is_empty();
         if !compact {
             if let Some(previous) = self.speech.expanded.take() {
                 w.resize(previous);
@@ -607,7 +666,14 @@ impl Panel {
             .as_ref()
             .map(|s| s.render(self.settings.language))
             .unwrap_or_else(|| state.to_owned());
-        let mut view = column().w_full().flex_1().min_h_0().items_center();
+        let mut view = column()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .items_center()
+            .when(!self.session.attachments.is_empty(), |v| {
+                v.child(self.attachments(cx))
+            });
         if self.speech.transcript {
             if self.session.turns.is_empty() {
                 view = view.child(
@@ -666,6 +732,11 @@ impl Panel {
         let actions = row()
             .flex_wrap()
             .justify_center()
+            .child(
+                p.button("call-attach", self.t("app.attach"))
+                    .child(icon("paperclip", 16.))
+                    .on_click(cx.listener(|this, _, w, cx| this.pick_files(w, cx))),
+            )
             .gap(px(10.))
             .child(
                 p.button("mute", mute)

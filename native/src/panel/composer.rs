@@ -2,7 +2,7 @@ use super::*;
 use gpui_kit::component::input::Textarea;
 use velt_core::{
     audio::DictationMode,
-    commands::{CommandWebSearch, ParsedInput, parse_invocation},
+    commands::{CommandWebSearch, ContextMode, ParsedInput, parse_invocation},
     config::Auth,
 };
 
@@ -69,26 +69,20 @@ impl Panel {
                 bar.child(
                     p.button("previous", self.t("chat.previous"))
                         .child(icon("rotate-ccw", 16.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.change_chat(ChatChange::Restore { keep_current: true }, window, cx)
-                        })),
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.review_previous(window, cx)),
+                        ),
                 )
             })
             .child(
                 p.button("new", self.t("app.new_chat"))
                     .child(icon("plus", 16.))
-                    .when(
-                        !has_content || self.busy || self.session.active_id.is_some(),
-                        |b| b.opacity(0.45).cursor_default(),
-                    )
-                    .when(
-                        has_content && !self.busy && self.session.active_id.is_none(),
-                        |b| {
-                            b.on_click(cx.listener(|this, _, window, cx| {
-                                this.change_chat(ChatChange::New, window, cx)
-                            }))
-                        },
-                    ),
+                    .when(!has_content || self.busy, |b| {
+                        b.opacity(0.45).cursor_default()
+                    })
+                    .when(has_content && !self.busy, |b| {
+                        b.on_click(cx.listener(|this, _, window, cx| this.review_new(window, cx)))
+                    }),
             )
             .when(
                 self.engine.updates.tray_state() != velt_desktop::updater::TrayUpdateState::None,
@@ -152,13 +146,97 @@ impl Panel {
                         }
                         this.settings = settings;
                     }
-                    Err(e) => this.notice = Some(e.0.render(this.settings.language)),
+                    Err(e) => this.notice = Some(Notice::error(&e.0, this.settings.language)),
                 }
                 cx.notify();
             }))
     }
 
-    fn attachments(&self, cx: &mut Context<Self>) -> Div {
+    fn offer_image(&self) -> bool {
+        self.clipboard.image
+            && self.session.active_id.is_none()
+            && self.voice.mode != VoiceMode::Call
+            && !self
+                .session
+                .attachments
+                .iter()
+                .any(|file| file.kind == "image")
+    }
+
+    fn clipboard_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let title = self.t(if self.clipboard.image {
+            "app.clipboard_offer"
+        } else {
+            "app.paste_image"
+        });
+        self.palette
+            .button("paste-offer", title)
+            .when(self.clipboard.image, |b| {
+                b.bg(self.palette.selected).text_color(self.palette.accent)
+            })
+            .when(!self.clipboard.image, |b| {
+                b.border_1().border_color(self.palette.control)
+            })
+            .child(icon("clipboard-paste", 15.))
+            .when(!self.quick && self.clipboard.image, |b| {
+                b.px(px(8.)).h(px(28.)).child(title)
+            })
+            .on_click(cx.listener(|this, _, w, cx| this.attach_clipboard(true, w, cx)))
+    }
+
+    fn command_chip(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let input = self.input.read(cx).value();
+        if self.quick
+            || !input.starts_with('#')
+            || self.session.active_id.is_some()
+            || self.voice.mode == VoiceMode::Call
+            || self.menu.is_some()
+        {
+            return None;
+        }
+        let ParsedInput::Command { command, .. } = parse_invocation(&input, &self.commands) else {
+            return None;
+        };
+        let mut labels = vec![format!("#{}", command.slug)];
+        if command.context_mode == ContextMode::Isolated {
+            labels.push(self.t("cmd.chip_one_shot").into());
+        }
+        if command.web_search == CommandWebSearch::Off {
+            labels.push(self.t("cmd.chip_no_search").into());
+        }
+        if let Some(profile) = self.settings.profiles.iter().find(|p| {
+            Some(&p.profile.id) == command.profile_id.as_ref()
+                && p.profile.id != self.settings.selected_profile
+        }) {
+            labels.push(profile.profile.name.clone());
+        }
+        Some(
+            self.palette
+                .button("clear-command", self.t("app.command_remove"))
+                .bg(self.palette.selected)
+                .text_color(self.palette.accent)
+                .h(px(28.))
+                .px(px(8.))
+                .max_w_full()
+                .child(icon("terminal", 14.))
+                .child(div().truncate().child(labels.join(" · ")))
+                .child(icon("x", 12.))
+                .on_click(cx.listener(|this, _, w, cx| {
+                    // Drop only the command prefix. Keep trailing whitespace in the draft.
+                    let text = this.text(cx);
+                    let rest = text
+                        .split_once(char::is_whitespace)
+                        .map_or("", |(_, arg)| arg);
+                    this.set_text(rest.to_owned(), w, cx);
+                })),
+        )
+    }
+
+    pub(super) fn attachments(&self, cx: &mut Context<Self>) -> Div {
+        self.chips(None, cx)
+    }
+
+    fn chips(&self, command: Option<Stateful<Div>>, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         row()
             .w_full()
@@ -166,6 +244,8 @@ impl Panel {
             .gap(px(5.))
             .px(px(10.))
             .pt(px(9.))
+            .children(command)
+            .when(self.offer_image(), |v| v.child(self.clipboard_button(cx)))
             .when_some(self.skill.as_ref(), |list, skill| {
                 list.child(
                     p.button("remove-skill", self.t("app.skill_remove"))
@@ -291,7 +371,11 @@ impl Panel {
                     .border_1()
                     .border_color(p.control)
                     .child(icon("paperclip", 16.))
-                    .on_click(cx.listener(|this, _, w, cx| this.pick_files(w, cx))),
+                    .on_click(cx.listener(|this, _, w, cx| this.open_menu(Menu::Attach, w, cx))),
+            )
+            .when(
+                self.quick && self.offer_image() || self.clipboard.unknown && !narrow && !active,
+                |v| v.child(self.clipboard_button(cx)),
             )
             .child(
                 p.button("skills", self.t("tab.skills"))
@@ -415,6 +499,7 @@ impl Panel {
     }
 
     fn composer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let command = self.command_chip(cx);
         let p = self.palette;
         let focused = self.input.focus_handle(cx).is_focused(window);
         let input = cx.weak_entity();
@@ -464,8 +549,11 @@ impl Panel {
                 },
             ])
             .when(
-                !self.session.attachments.is_empty() || self.skill.is_some(),
-                |d| d.child(self.attachments(cx)),
+                !self.session.attachments.is_empty()
+                    || self.skill.is_some()
+                    || command.is_some()
+                    || (!self.quick && self.offer_image()),
+                |d| d.child(self.chips(command, cx)),
             )
             .child(
                 div()
@@ -615,9 +703,31 @@ impl Panel {
             .bg(p.raised)
             .text_color(p.text)
             .child(
-                div()
-                    .flex_1()
-                    .child(self.notice.clone().unwrap_or_default()),
+                div().flex_1().child(
+                    self.notice
+                        .as_ref()
+                        .map(|n| n.text.clone())
+                        .unwrap_or_default(),
+                ),
+            )
+            .when_some(
+                self.notice
+                    .as_ref()
+                    .and_then(|n| n.action.as_ref())
+                    .filter(|_| self.menu.is_none() && self.voice.mode != VoiceMode::Call),
+                |bar, action| {
+                    let title = self.t(match action {
+                        Recovery::Vision(_) => "app.enable_vision",
+                        Recovery::Voice => "voice.settings_open",
+                    });
+                    bar.child(
+                        p.button("notice-action", title)
+                            .px(px(7.))
+                            .text_color(p.accent)
+                            .child(title)
+                            .on_click(cx.listener(|this, _, w, cx| this.recover_notice(w, cx))),
+                    )
+                },
             )
             .child(
                 p.button("dismiss", self.t("key.close"))
@@ -639,6 +749,9 @@ impl Render for Panel {
         let mut root = column()
             .id("velt")
             .track_focus(&self.voice_focus)
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, w, cx| {
+                this.control_changed(e.modifiers, w, cx);
+            }))
             .capture_key_up(
                 cx.listener(|this, e: &KeyUpEvent, w, cx| this.voice_key_up(&e.keystroke, w, cx)),
             )
@@ -661,10 +774,22 @@ impl Render for Panel {
             .border_1()
             .border_color(p.border)
             .on_drop(cx.listener(|this, paths: &ExternalPaths, w, cx| {
-                if this.menu != Some(Menu::Settings) && this.preview.is_none() {
+                if this.menu != Some(Menu::Settings)
+                    && this.preview.is_none()
+                    && this.review.is_none()
+                    && this.help.is_none()
+                {
                     this.attach_paths(paths.paths().to_vec(), w, cx);
                 }
             }));
+        if let Some(help) = &self.help {
+            return root.child(self.help_view(help, cx));
+        }
+        if let Some(review) = &self.review {
+            return root
+                .track_focus(&self.feed_focus)
+                .child(self.review_view(review, cx));
+        }
         if let Some((name, image)) = &self.preview {
             return root
                 .track_focus(&self.feed_focus)
@@ -706,6 +831,9 @@ impl Render for Panel {
             root = root.child(self.menu_view(cx));
         } else if !ready {
             root = root.child(self.feed(cx));
+            if self.session.active_id.is_some() || !self.near_end() {
+                root = root.child(self.follow_control(cx));
+            }
         } else if !self.quick && setup {
             root = root.child(self.setup(window.viewport_size().height < px(480.), cx));
         } else if !self.quick {

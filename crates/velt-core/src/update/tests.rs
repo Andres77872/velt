@@ -35,9 +35,7 @@ fn url_allowlist_blocks_untrusted_hosts_and_http() {
     assert!(
         validate_release_url("http://github.com/Andres77872/velt/releases/tag/v0.1.2").is_none()
     );
-    assert!(
-        validate_release_url("https://github.com/attacker/velt/releases/tag/v0.1.2").is_none()
-    );
+    assert!(validate_release_url("https://github.com/attacker/velt/releases/tag/v0.1.2").is_none());
     assert!(
         validate_download_url(
             "https://github.com/Andres77872/velt/releases/download/v0.1.2/velt_0.1.2_linux_amd64.tar.gz",

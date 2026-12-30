@@ -1,12 +1,6 @@
 # Voice Call Optimization & Voice+Text Integration Plan
 
-> [!IMPORTANT]
-> **Status: Active unimplemented blueprint (Phases 0–4 NOT YET IMPLEMENTED).**
-> Every latency bottleneck and Voice+Text integration finding (`F-01`–`F-29`) below was verified against the codebase and remains open in `HEAD`, with one partial platform exception: Windows WASAPI (`src-tauri/src/audio_io/windows.rs`) already uses `Condvar`-based `WakeSignal` wakeups and shares `RenderTapGate`.
-
-This consolidated plan guides Velt's Live Voice Call Bot from its shipped baseline (~1,200–1,860 ms voice-to-voice TTFA on fast LLMs; 2,400–6,200+ ms on reasoning LLMs) down to **~550–850 ms (Phases 1–2)** and **~200–400 ms (Phases 3–4)** while unifying Voice Calls with text input, Skills, attachments, retries, citations, and barge-in memory.
-
----
+> **Historical design study.** The findings and targets below refer to the earlier desktop host. For the current implementation see [Voice and audio](../architecture/voice-and-audio.md), [interruption measurements](../../281226_interfaz_nativa_velt/INTERRUPCIONES.md) and [the GPUI migration](../../281226_interfaz_nativa_velt/MIGRACION_GPUI.md).
 
 ## 1. Verified Baseline Findings (`F-01`–`F-29`)
 

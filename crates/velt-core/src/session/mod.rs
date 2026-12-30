@@ -10,7 +10,9 @@ mod tools;
 mod types;
 
 pub use preflight::VoicePreflight;
-pub use types::{Ask, ChatChange, Event, Snapshot, Step, Turn, TurnCommand, TurnLifecycle};
+pub use types::{
+    Ask, ChatChange, Event, MAX_QUESTION, Snapshot, Step, Turn, TurnCommand, TurnLifecycle,
+};
 
 use crate::{
     Error, Result,
@@ -23,7 +25,7 @@ use crate::{
 };
 use reqwest::Client;
 use std::sync::{Arc, Mutex};
-use types::{MAX_QUESTION, State, unique_attachment_name};
+use types::{State, unique_attachment_name};
 
 pub struct Assistant {
     pub config: Config,

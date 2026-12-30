@@ -37,10 +37,10 @@ done
 
 if [ "$BUILD_FIRST" -eq 1 ]; then
   if [ "$PREFER_DEBUG" -eq 1 ]; then
-    "$ROOT_DIR/scripts/dev.sh"
-    exit 0
+    cargo build --locked -p velt
+  else
+    "$ROOT_DIR/scripts/build.sh" --no-bundle --skip-tests
   fi
-  "$ROOT_DIR/scripts/build.sh" --no-bundle --skip-tests
 fi
 
 BIN=""

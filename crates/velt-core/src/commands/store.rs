@@ -19,7 +19,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct SaveCommandInput {
     #[serde(default)]
     pub id: Option<String>,
@@ -335,8 +335,8 @@ impl Commands {
     /// Non-destructive merge import from an exported `commands.json` file.
     pub fn import_from(&self, source: &Path) -> Result<ImportCommandsSummary> {
         let bytes = read_bounded(source, MAX_COMMANDS_BYTES)?;
-        let mut incoming: CommandsFile = serde_json::from_slice(&bytes)
-            .map_err(|_| Error::message("error.commands_invalid"))?;
+        let mut incoming: CommandsFile =
+            serde_json::from_slice(&bytes).map_err(|_| Error::message("error.commands_invalid"))?;
         if incoming.version != 1 {
             return Err(Error::message("error.commands_version"));
         }

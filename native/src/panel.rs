@@ -1,10 +1,18 @@
 mod attachments;
 mod composer;
 mod feed;
+mod keys;
+use crate::style::scaled as px;
+use keys::Capture;
 mod menus;
+mod notice;
+use notice::{Notice, Recovery};
+mod ranking;
+mod review;
+pub(crate) use review::Editors;
 mod settings;
 mod voice;
-use settings::{Form, Tab};
+use settings::{Destination, Form, Tab};
 use velt_core::audio::{VoiceMode, VoicePhase, VoiceSnapshot};
 
 use crate::{WindowControl, engine::Engine, instance::Launch, style::*};
@@ -16,7 +24,7 @@ use gpui_kit::{
 use std::{rc::Rc, time::Duration};
 use velt_core::{
     commands::CommandView,
-    config::{ProfileView, SettingsView},
+    config::{Appearance, ProfileView, SettingsView},
     locale::Language,
     session::{Ask, ChatChange, Snapshot},
     skills::SkillSummary,
@@ -78,14 +86,16 @@ pub fn compact_height(settings: &SettingsView) -> f32 {
 #[derive(Clone, Copy, PartialEq)]
 enum Menu {
     Commands,
+    Attach,
     Skills,
     Models,
     Settings,
 }
 
+#[derive(Clone)]
 enum Request {
     Ask,
-    Retry,
+    Retry(bool),
     Regenerate(String),
 }
 
@@ -99,6 +109,11 @@ pub struct Panel {
     voice: VoiceSnapshot,
     speech: voice::Interaction,
     pending: bool,
+    review: Option<review::Review>,
+    help: Option<keys::Guide>,
+    clipboard: crate::clipboard::Formats,
+    clipboard_task: Option<Task<()>>,
+    capture: Option<Capture>,
     preview: Option<(String, std::sync::Arc<Image>)>,
     menu: Option<Menu>,
     selected: usize,
@@ -112,7 +127,10 @@ pub struct Panel {
     panel_size: Size<Pixels>,
     busy: bool,
     reading: bool,
-    notice: Option<String>,
+    open_steps: std::collections::HashSet<String>,
+    long_questions: std::collections::HashSet<String>,
+    follow_paused: bool,
+    notice: Option<Notice>,
     scroll: ScrollHandle,
     menu_scroll: ScrollHandle,
     feed_focus: FocusHandle,
@@ -152,7 +170,17 @@ impl Panel {
             },
         )
         .detach();
+        cx.observe_window_appearance(window, |this, _, cx| {
+            if this.settings.appearance == Appearance::System {
+                this.palette = Palette::apply(Appearance::System, cx);
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.refresh_clipboard_formats(window, cx);
+            }
             if !window.is_window_active() {
                 this.release_voice(true, window, cx);
             }
@@ -214,6 +242,7 @@ impl Panel {
             false
         });
         let voice = engine.audio.snapshot();
+        let follow_paused = settings.hold_answer_start;
         let mut panel = Self {
             engine,
             settings,
@@ -224,6 +253,11 @@ impl Panel {
             voice,
             speech: Default::default(),
             pending: false,
+            review: None,
+            help: None,
+            clipboard: Default::default(),
+            clipboard_task: None,
+            capture: None,
             preview: None,
             menu: None,
             selected: 0,
@@ -240,6 +274,9 @@ impl Panel {
             ),
             busy: false,
             reading: false,
+            open_steps: Default::default(),
+            long_questions: Default::default(),
+            follow_paused,
             notice: None,
             scroll: ScrollHandle::new(),
             menu_scroll: ScrollHandle::new(),
@@ -250,8 +287,9 @@ impl Panel {
         };
         panel.placeholder(window, cx);
         panel.focus(window, cx);
-        panel.scroll.scroll_to_bottom();
+        panel.restore_editor(cx);
         panel.activate(launch, window, cx);
+        panel.refresh_clipboard_formats(window, cx);
         panel
     }
 
@@ -290,6 +328,8 @@ impl Panel {
             && self.voice.mode == VoiceMode::Idle
             && self.text(cx).is_empty()
             && self.skill.is_none()
+            && self.review.is_none()
+            && self.help.is_none()
             && self.preview.is_none()
     }
 
@@ -334,10 +374,12 @@ impl Panel {
         self.selected = 0;
         self.menu = if text.starts_with('#') && !text.contains(char::is_whitespace) {
             Some(Menu::Commands)
-        } else if (text.starts_with('/') || text.starts_with('@'))
-            && !text.contains(char::is_whitespace)
-        {
-            Some(Menu::Skills)
+        } else if text.starts_with(['/', '@']) && !text.contains(char::is_whitespace) {
+            Some(if text.starts_with('/') {
+                Menu::Skills
+            } else {
+                Menu::Attach
+            })
         } else {
             None
         };
@@ -357,12 +399,19 @@ impl Panel {
     }
 
     fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.form.is_some() {
+            self.navigate(Destination::Hide, window, cx);
+            return;
+        }
         if self.menu.is_some() {
             self.dismiss(window, cx);
         }
         self.release_voice(true, window, cx);
         self.engine.hidden();
         self.reading = false;
+        self.review = None;
+        self.help = None;
+        self.capture = None;
         self.preview = None;
         self.notice = None;
         if self
@@ -388,12 +437,19 @@ impl Panel {
             }
             cx.notify();
         } else {
+            self.remember_editor(cx);
             // A Wayland surface must be recreated. The session lives in Engine.
             window.remove_window();
         }
     }
 
-    pub fn reveal(&mut self, mode: Launch, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn reveal(
+        &mut self,
+        mode: Launch,
+        _token: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !self.hidden && mode == Launch::Quick && window.is_window_active() {
             self.hide(window, cx);
         } else {
@@ -416,6 +472,10 @@ impl Panel {
             }
             self.engine.shown();
             window.activate_window();
+            #[cfg(target_os = "linux")]
+            if let Some(token) = _token {
+                crate::wayland::activate(window, token.to_owned());
+            }
             if self.menu != Some(Menu::Settings) {
                 self.focus(window, cx);
             }
@@ -423,29 +483,39 @@ impl Panel {
         }
     }
 
+    fn near_end(&self) -> bool {
+        self.scroll.max_offset().y + self.scroll.offset().y <= px(64.)
+    }
+
     fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_voice(window, cx);
         let next = self.engine.assistant.snapshot();
-        let following = self.scroll.max_offset().y + self.scroll.offset().y <= px(64.);
-        let new_turn = next.turns.len() > self.session.turns.len();
+        let following = self.near_end() && !self.follow_paused;
+        let new_turn = next
+            .turns
+            .last()
+            .is_some_and(|last| self.session.turns.last().is_none_or(|t| last.id != t.id));
+        if new_turn {
+            self.follow_paused = self.settings.hold_answer_start;
+            self.open_steps
+                .retain(|id| next.turns.iter().any(|t| t.id == *id));
+            self.long_questions
+                .retain(|id| next.turns.iter().any(|t| t.id == *id));
+        }
         let changed = self.session.turns.is_empty() != next.turns.is_empty();
+        let attachments_changed =
+            self.session.attachments.is_empty() != next.attachments.is_empty();
         self.session = next;
+        if attachments_changed {
+            self.size_call(window);
+        }
         if changed {
             self.placeholder(window, cx);
         }
-        if new_turn || (following && !self.settings.hold_answer_start) {
+        if new_turn || following {
             self.scroll.scroll_to_bottom();
         }
         cx.notify();
-    }
-
-    fn change_chat(&mut self, change: ChatChange, window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.engine.audio.on_new_chat(&self.engine.host);
-        let result = self.engine.assistant.change_chat(change, self.text(cx));
-        self.accept_change(result, window, cx);
     }
 
     fn accept_change(
@@ -459,6 +529,9 @@ impl Panel {
                 self.settings = self.engine.assistant.config.view();
                 self.set_text(session.draft.clone(), window, cx);
                 self.session = session;
+                self.open_steps.clear();
+                self.long_questions.clear();
+                self.follow_paused = self.settings.hold_answer_start;
                 self.placeholder(window, cx);
                 self.reading = false;
                 self.skill = None;
@@ -466,7 +539,7 @@ impl Panel {
                 self.notice = None;
                 self.scroll.scroll_to_bottom();
             }
-            Err(err) => self.notice = Some(err.0.render(self.settings.language)),
+            Err(err) => self.notice = Some(Notice::error(&err.0, self.settings.language)),
         }
         cx.notify();
     }
@@ -483,9 +556,9 @@ impl Panel {
     fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if matches!(
             self.menu,
-            Some(Menu::Skills | Menu::Commands | Menu::Models)
+            Some(Menu::Attach | Menu::Skills | Menu::Commands | Menu::Models)
         ) {
-            self.choose(self.selected, window, cx);
+            self.choose(self.selected, true, window, cx);
         } else if self.can_send(cx) {
             self.request(Request::Ask, window, cx);
         }
@@ -505,6 +578,7 @@ impl Panel {
         self.notice = None;
         self.menu = None;
         let sending = matches!(request, Request::Ask);
+        let recovery = request.clone();
         let question = self.text(cx);
         let ask = Ask {
             profile_id: self.settings.selected_profile.clone(),
@@ -518,7 +592,7 @@ impl Panel {
         let task = self.engine.runtime.spawn(async move {
             match request {
                 Request::Ask => assistant.ask(ask).await,
-                Request::Retry => assistant.retry(false).await,
+                Request::Retry(without_search) => assistant.retry(without_search).await,
                 Request::Regenerate(id) => assistant.regenerate(id).await,
             }
         });
@@ -539,8 +613,14 @@ impl Panel {
                         this.commands = this.engine.assistant.list_commands();
                         this.scroll.scroll_to_bottom();
                     }
-                    Ok(Err(err)) => this.notice = Some(err.0.render(this.settings.language)),
-                    Err(_) => this.notice = Some(this.t("error.turn_prepare").to_owned()),
+                    Ok(Err(err)) => {
+                        this.notice = Some(Notice::request_error(
+                            &err.0,
+                            this.settings.language,
+                            recovery,
+                        ))
+                    }
+                    Err(_) => this.notice = Some(this.t("error.turn_prepare").into()),
                 }
                 this.refresh(window, cx);
             });
@@ -556,11 +636,57 @@ impl Panel {
 
     fn key_down(&mut self, event: &KeystrokeEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        let ctrl = key.modifiers.control;
-        if self.preview.is_some() && key.key != "escape" && !(ctrl && key.key == "q") {
+        let ctrl = key.modifiers.control || (cfg!(target_os = "macos") && key.modifiers.platform);
+        if ctrl && matches!(key.key.as_str(), "c" | "x") {
+            self.refresh_clipboard_formats(window, cx);
+        }
+        if self.preview.is_some() || self.review.is_some() {
+            if key.key == "escape" || (ctrl && key.key == "q") {
+                self.panel_key(key, ctrl, window, cx);
+            }
             return;
         }
-        if self.menu.is_none() && self.voice_key(&event.keystroke, window, cx) {
+        let help = key.key == "f1"
+            || (ctrl && (key.key == "?" || (key.key == "/" && key.modifiers.shift)));
+        if self.capture_key(key, window, cx) {
+            // The recorder consumes this key without running the associated action.
+        } else if help || (self.help.is_some() && key.key == "escape") {
+            self.toggle_help(window, cx);
+        } else if self.help.is_some() {
+            if !self.guide_key(key, window, cx) {
+                return;
+            }
+        } else if ctrl && matches!(key.key.as_str(), "=" | "+" | "-" | "0") {
+            adjust_zoom(match key.key.as_str() {
+                "-" => -1,
+                "0" => 0,
+                _ => 1,
+            });
+            self.expand(window, cx);
+            window.set_rem_size(px(16.));
+            window.refresh();
+        } else if self.menu.is_none() && self.voice_key(&event.keystroke, window, cx) {
+            // Voice controls have priority over composer commands.
+        } else {
+            self.panel_key(key, ctrl, window, cx);
+            return;
+        }
+        window.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn panel_key(
+        &mut self,
+        key: &Keystroke,
+        ctrl: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if key.key == "escape" && (self.review.is_some() || self.preview.is_some()) {
+            self.review = None;
+            self.preview = None;
+            self.focus(window, cx);
             window.prevent_default();
             cx.stop_propagation();
             cx.notify();
@@ -568,8 +694,8 @@ impl Panel {
         }
         match key.key.as_str() {
             "escape" => {
-                if self.preview.take().is_some() {
-                    self.focus(window, cx);
+                if self.menu == Some(Menu::Settings) {
+                    self.navigate(Destination::Panel, window, cx);
                 } else if self.menu.is_some() {
                     self.dismiss(window, cx);
                 } else if self.reading {
@@ -579,8 +705,9 @@ impl Panel {
                     self.hide(window, cx);
                 }
             }
-            "q" if ctrl => {
-                let _ = self.engine.launch.try_send(Launch::Quit);
+            "q" if ctrl => self.navigate(Destination::Quit, window, cx),
+            "," if ctrl && self.menu == Some(Menu::Settings) => {
+                self.navigate(Destination::Panel, window, cx)
             }
             "," if ctrl => self.open_menu(Menu::Settings, window, cx),
             "j" if ctrl => self.expand(window, cx),
@@ -590,7 +717,7 @@ impl Panel {
                     || self.skill.is_some()
                     || !self.session.attachments.is_empty()
                 {
-                    self.change_chat(ChatChange::New, window, cx);
+                    self.review_new(window, cx);
                 }
             }
             "o" if ctrl && self.menu.is_none() => self.pick_files(window, cx),
@@ -606,19 +733,51 @@ impl Panel {
                     self.copy(turn.answer.clone(), cx);
                 }
             }
-            "up" | "down"
+            "down"
+                if key.modifiers.alt
+                    && self.menu.is_some()
+                    && self.menu != Some(Menu::Settings) =>
+            {
+                self.feed_focus.focus(window, cx);
+            }
+            "up" | "tab"
+                if self.feed_focus.is_focused(window)
+                    && self.menu.is_some()
+                    && self.menu != Some(Menu::Settings)
+                    && ((key.key == "up" && key.modifiers.alt)
+                        || (key.key == "tab" && key.modifiers.shift)) =>
+            {
+                self.focus(window, cx);
+            }
+            "enter"
+                if self.feed_focus.is_focused(window)
+                    && self.menu.is_some()
+                    && self.menu != Some(Menu::Settings) =>
+            {
+                self.choose(self.selected, true, window, cx);
+            }
+            "up" | "down" | "home" | "end"
                 if matches!(
                     self.menu,
-                    Some(Menu::Commands | Menu::Skills | Menu::Models)
+                    Some(Menu::Attach | Menu::Commands | Menu::Skills | Menu::Models)
                 ) =>
             {
                 let count = self.options(cx).len().max(1);
-                self.selected =
-                    (self.selected + if key.key == "up" { count - 1 } else { 1 }) % count;
+                self.selected = match key.key.as_str() {
+                    "home" => 0,
+                    "end" => count - 1,
+                    "up" => (self.selected + count - 1) % count,
+                    _ => (self.selected + 1) % count,
+                };
                 self.menu_scroll.scroll_to_item(self.selected);
             }
-            "tab" if matches!(self.menu, Some(Menu::Commands | Menu::Skills)) => {
-                self.choose(self.selected, window, cx);
+            "tab"
+                if matches!(
+                    self.menu,
+                    Some(Menu::Attach | Menu::Commands | Menu::Skills)
+                ) =>
+            {
+                self.choose(self.selected, false, window, cx);
             }
             "f6" if !self.session.turns.is_empty() && self.menu.is_none() => {
                 self.toggle_reading(window, cx)

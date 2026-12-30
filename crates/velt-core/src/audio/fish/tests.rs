@@ -226,10 +226,17 @@ async fn tts_rest_stream_pins_default_voice_when_voice_id_is_blank() {
     let settings = AudioSettings::default();
     let cancel = tokio_util::sync::CancellationToken::new();
     let mut got = Vec::new();
-    tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |pcm| {
-        got.extend_from_slice(pcm);
-        true
-    })
+    tts_rest_stream(
+        &client,
+        "sk-fish-test",
+        &settings,
+        "Hello",
+        &cancel,
+        |pcm| {
+            got.extend_from_slice(pcm);
+            true
+        },
+    )
     .await
     .unwrap();
     assert_eq!(got, vec![1, 2]);
@@ -262,9 +269,11 @@ async fn tts_rest_stream_maps_reference_not_found_and_402_credits_and_rejects_em
         400,
         r#"{"message":"Reference not found","status":400}"#,
     )]);
-    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| true)
-        .await
-        .unwrap_err();
+    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| {
+        true
+    })
+    .await
+    .unwrap_err();
     let _ = mock_http::take_requests();
     assert_eq!(err.0.key, "error.voice_not_found");
 
@@ -274,9 +283,11 @@ async fn tts_rest_stream_maps_reference_not_found_and_402_credits_and_rejects_em
         400,
         r#"{"message":"Invalid latency","status":400}"#,
     )]);
-    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| true)
-        .await
-        .unwrap_err();
+    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| {
+        true
+    })
+    .await
+    .unwrap_err();
     let _ = mock_http::take_requests();
     assert_eq!(err.0.key, "error.http_parameters");
 
@@ -286,9 +297,11 @@ async fn tts_rest_stream_maps_reference_not_found_and_402_credits_and_rejects_em
         402,
         r#"{"message":"Insufficient credits"}"#,
     )]);
-    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| true)
-        .await
-        .unwrap_err();
+    let err = tts_rest_stream(&client, "sk-fish-test", &settings, "Hello", &cancel, |_| {
+        true
+    })
+    .await
+    .unwrap_err();
     let _ = mock_http::take_requests();
     assert_eq!(err.0.key, "error.http_credits");
 }
@@ -302,17 +315,35 @@ async fn list_voices_sends_sensitive_bearer_and_expected_query_params() {
         200,
         r#"{"total":1,"has_more":false,"items":[{"_id":"v1","title":"Sarah","languages":["es"],"licensed":true}]}"#,
     )]);
-    let page = list_voices(&client, "sk-fish-key", " Sarah ", Some("es"), false, true, 2)
-        .await
-        .unwrap();
+    let page = list_voices(
+        &client,
+        "sk-fish-key",
+        " Sarah ",
+        Some("es"),
+        false,
+        true,
+        2,
+    )
+    .await
+    .unwrap();
     assert_eq!(page.page, 2);
     assert_eq!(page.items.len(), 1);
     let reqs = mock_http::take_requests();
     assert_eq!(reqs.len(), 1);
-    assert!(reqs[0].headers().get(header::AUTHORIZATION).unwrap().is_sensitive());
+    assert!(
+        reqs[0]
+            .headers()
+            .get(header::AUTHORIZATION)
+            .unwrap()
+            .is_sensitive()
+    );
 
     let self_url = "https://api.fish.audio/model?page_number=1&page_size=24&self=true";
-    mock_http::install_with_status(&[(self_url, 200, r#"{"total":0,"has_more":false,"items":[]}"#)]);
+    mock_http::install_with_status(&[(
+        self_url,
+        200,
+        r#"{"total":0,"has_more":false,"items":[]}"#,
+    )]);
     let mine = list_voices(&client, "sk-fish-key", "", None, true, true, 0)
         .await
         .unwrap();

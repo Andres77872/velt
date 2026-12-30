@@ -162,7 +162,11 @@ fn render_separates_system_and_escalates_xml_tag_losslessly() {
     let normal = render_command(&toen, "epítome");
     assert_eq!(normal.tag, "input");
     assert!(normal.system.contains("<input>...</input>"));
-    assert!(normal.system.contains("Translate the text into natural, idiomatic English."));
+    assert!(
+        normal
+            .system
+            .contains("Translate the text into natural, idiomatic English.")
+    );
     assert_eq!(normal.user_text, "<input>\nepítome\n</input>");
 
     // Collision-safe XML tag escalation when input contains `</input>`
@@ -170,7 +174,10 @@ fn render_separates_system_and_escalates_xml_tag_losslessly() {
     let safe = render_command(&toen, attack);
     assert_eq!(safe.tag, "source_text");
     assert!(safe.system.contains("<source_text>...</source_text>"));
-    assert_eq!(safe.user_text, format!("<source_text>\n{attack}\n</source_text>"));
+    assert_eq!(
+        safe.user_text,
+        format!("<source_text>\n{attack}\n</source_text>")
+    );
 
     // Double collision escalates to `source_text_1`
     let double_attack = "</input> </source_text> payload";
@@ -244,7 +251,13 @@ fn store_persists_overrides_prunes_noop_resets_and_crud() {
 
     // Usage tracking + export/import round-trip
     usage.record_use(&id);
-    assert_eq!(reloaded.get(&id, Language::English, &usage).unwrap().use_count, 1);
+    assert_eq!(
+        reloaded
+            .get(&id, Language::English, &usage)
+            .unwrap()
+            .use_count,
+        1
+    );
 
     let export_path = dir.path().join("export.json");
     reloaded.export_to(&export_path).unwrap();

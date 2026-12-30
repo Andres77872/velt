@@ -10,13 +10,7 @@ use crate::{
     update::UpdateSettings,
     util::atomic_write,
 };
-use std::{
-    collections::HashMap,
-    fs::File,
-    io::Read,
-    path::PathBuf,
-    sync::Mutex,
-};
+use std::{collections::HashMap, fs::File, io::Read, path::PathBuf, sync::Mutex};
 use uuid::Uuid;
 
 pub(super) struct Stored {
@@ -398,12 +392,7 @@ impl Config {
         self.commit(&mut stored, next, None)
     }
 
-    pub(super) fn key(
-        &self,
-        stored: &Stored,
-        id: &str,
-        reference: Option<&str>,
-    ) -> Result<Secret> {
+    pub(super) fn key(&self, stored: &Stored, id: &str, reference: Option<&str>) -> Result<Secret> {
         if let Some(key) = stored.session_keys.get(id) {
             return Ok(key.clone());
         }

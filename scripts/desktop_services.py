@@ -3,7 +3,6 @@ from contextlib import contextmanager, ExitStack
 import json
 import os
 from pathlib import Path
-import secrets
 import subprocess
 import time
 
@@ -42,14 +41,8 @@ def environment(work, stop):
         raise RuntimeError("Services require a new HOME, session bus, keyring and media server")
     for key in ("PULSE_SOURCE", "PULSE_SINK", "PULSE_RUNTIME_PATH", "PULSE_COOKIE"):
         os.environ.pop(key, None)
-    os.environ.update(PULSE_SERVER=f"unix:{runtime}/pulse/native",
-                      GNOME_KEYRING_CONTROL=str(runtime / "keyring"))
-    keyring = ["gnome-keyring-daemon", "--components=secrets",
-               "--control-directory=" + os.environ["GNOME_KEYRING_CONTROL"]]
-    subprocess.run([*keyring, "--unlock"], input=secrets.token_hex(24).encode(),
-                   check=True, stdout=subprocess.DEVNULL)
-    subprocess.run([*keyring, "--start"], check=True, stdout=subprocess.DEVNULL)
-    wait_until(lambda: dbus.SessionBus().name_has_owner("org.freedesktop.secrets"), "Secret Service")
+    os.environ["PULSE_SERVER"] = f"unix:{runtime}/pulse/native"
+    # The benchmark uses a profile with no credentials. Never request an unlock.
 
     # Settings apply only to the temporary, keyfile-backed GNOME session.
     for schema, key, value in (("shell", "enabled-extensions", repr([EXTENSION])),
@@ -113,22 +106,28 @@ def prepare(session, binaries, stop):
     session.NotifyKeyboardKeycode(1, True)
     session.NotifyKeyboardKeycode(1, False)
     time.sleep(.6)
-    with ExitStack() as stack:
-        apps = {}
-        for name, binary in binaries.items():
-            app = subprocess.Popen([str(binary), "--background"])
-            stack.callback(stop, app)
-            apps[name] = app
+    config = Path(os.environ["XDG_CONFIG_HOME"])
+    for name, binary in binaries.items():
+        # Two builds can share the installed profile and activation address.
+        # Exercise each resident independently, then leave the daily cooldown set.
+        folder = "io.velt.gpui" if binary.name == "velt-gpui" else "io.velt.desktop"
+        settings = config / folder / "settings.json"
+        if settings.is_file():
+            values = json.loads(settings.read_text())
+            values["updates"]["last_checked_at"] = 0
+            settings.write_text(json.dumps(values))
+        app = subprocess.Popen([str(binary), "--background"])
+        try:
             wait_until(lambda: menu_for(app), name + " registration")
-        config = Path(os.environ["XDG_CONFIG_HOME"])
-        for name, folder in (("tauri", "io.velt.desktop"), ("gpui", "io.velt.gpui")):
-            settings = config / folder / "settings.json"
+
             def checked():
-                if apps[name].poll() is not None:
+                if app.poll() is not None:
                     raise RuntimeError(f"{name} exited during startup")
-                return json.loads(settings.read_text())["updates"].get("last_checked_at", 0)
+                return settings.is_file() and json.loads(settings.read_text())["updates"].get("last_checked_at", 0)
             wait_until(checked, name + " background update check", 60)
-    time.sleep(.5)
+        finally:
+            stop(app)
+        time.sleep(.5)
 
 
 def pointer(session, x, y, scroll=0, settle=.36):
@@ -156,7 +155,7 @@ def capture_sources():
 
 
 def microphone(session, app, client, resources, stop):
-    """Run the two real microphone meters. No ASR, inference, or user audio."""
+    """Run the real microphone meter. No ASR, inference, or user audio."""
     menu = wait_until(lambda: menu_for(app), client + " tray")
     if capture_sources():
         raise RuntimeError("Unexpected active microphone before opening settings")
@@ -166,22 +165,15 @@ def microphone(session, app, client, resources, stop):
     session.NotifyKeyboardKeycode(51, False)
     session.NotifyKeyboardKeycode(29, False)
     time.sleep(.55)
-    if client == "tauri":
-        pointer(session, 540, 94)
-        pointer(session, 342, 322, 6)
-        pointer(session, 112, 396)
-        pointer(session, 347, 336, 18)
-        button = (90, 389)
-    else:
-        pointer(session, 454, 81)
-        pointer(session, 496, 122)
-        button = (59, 164)
+    pointer(session, 454, 81)
+    pointer(session, 496, 122)
+    button = (59, 164)
 
     def recording():
         return any(s["properties"].get("application.process.id") == str(app.pid)
                    for s in capture_sources())
 
-    # Both clients start the mic test on click. Time from button release to
+    # Velt starts the mic test on click. Time from button release to
     # the first observed source-output owned by the client, not to an ASR result.
     started = pointer(session, *button, settle=0)
     wait_until(recording, client + " microphone stream", interval=.005)
@@ -220,6 +212,6 @@ def microphone(session, app, client, resources, stop):
         wait_until(lambda: not capture_sources(), "stream closure after the tray action", interval=.005)
         stop_ms = (time.perf_counter_ns() - requested) / 1e6
         wait_until(lambda: action(menu, "Iniciar llamada de voz"), "idle tray action")
-    pointer(session, *((652, 53) if client == "tauri" else (666, 35)))
+    pointer(session, 666, 35)
     return {"mic_mib": memory, "mic_cpu_pct": 100 * (after - before) / elapsed,
             "mic_start_ms": start_ms, "mic_stop_ms": stop_ms}

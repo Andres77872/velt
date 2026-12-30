@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# Run the Linux prototype with its own Rust toolchain, workspace and lockfile.
+# Open the existing io.velt.gpui profile with the same native build as velt.
 set -euo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/../native"
-exec cargo run --locked --release -- "$@"
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_common.sh"
+cargo build --release --locked -p velt
+dir="$ROOT_DIR/target/release"
+stage="$(mktemp "$dir/.velt-gpui.XXXXXXXX")"
+trap 'rm -f "$stage"' EXIT
+install -m 755 "$dir/velt" "$stage"
+mv -f "$stage" "$dir/velt-gpui"
+exec "$dir/velt-gpui" "$@"

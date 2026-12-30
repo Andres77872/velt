@@ -82,23 +82,11 @@ pub struct VoiceSnapshot {
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum VoiceEvent {
-    State {
-        snapshot: VoiceSnapshot,
-    },
-    LiveCaption {
-        text: String,
-        is_final: bool,
-    },
-    DictationComplete {
-        text: String,
-        auto_send: bool,
-    },
-    DictationCancelled {
-        reason: Option<Message>,
-    },
-    MicTestEnded {
-        error: Option<Message>,
-    },
+    State { snapshot: VoiceSnapshot },
+    LiveCaption { text: String, is_final: bool },
+    DictationComplete { text: String, auto_send: bool },
+    DictationCancelled { reason: Option<Message> },
+    MicTestEnded { error: Option<Message> },
 }
 
 #[derive(Clone, Debug, Serialize)]

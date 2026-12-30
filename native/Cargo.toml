@@ -1,19 +1,20 @@
 [package]
-name = "velt-gpui"
-version = "0.1.1"
-edition = "2024"
-rust-version = "1.100"
+name = "velt"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
 publish = false
 
-# Separate resolution and toolchain so the desktop release and its lockfile stay intact.
-[workspace]
-resolver = "3"
+[features]
+portable = []
 
 [dependencies]
 velt-core = { path = "../crates/velt-core" }
 velt-desktop = { path = "../crates/velt-desktop" }
 gpui-kit = "1.2.0"
 anyhow = "1"
+sys-locale = "0.3"
 async-channel = "2"
 dirs = "7"
 global-hotkey = "0.8"
@@ -29,6 +30,9 @@ notify-rust = { version = "4", default-features = false, features = ["z-with-tok
 ashpd = { version = "0.14", default-features = false, features = ["async-io", "global_shortcuts"] }
 futures-util = "0.3"
 x11rb = "0.13"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+wayland-backend = { version = "0.3", features = ["client_system", "dlopen"] }
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.25", default-features = false }
@@ -36,23 +40,15 @@ tray-icon = { version = "0.25", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-usernotifications = "0.3.1"
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSWindow"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "NSWindow", "NSEvent", "NSPasteboard"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-notify-rust = { version = "4", default-features = false }
 uds_windows = "1.2"
-windows = { version = "0.62", features = ["Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = [
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_Console", "Win32_System_WinRT",
+    "Foundation", "UI_Notifications", "Data_Xml_Dom", "Win32_UI_Shell",
+    "Win32_System_DataExchange", "Win32_System_Ole",
+] }
 
-[target.'cfg(target_os = "windows")'.build-dependencies]
-tauri-winres = "0.3"
-
-[profile.dev]
-debug = 0
-
-# Same release settings as the Tauri workspace.
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = "s"
-panic = "abort"
-strip = true
+[build-dependencies]
+embed-resource = "3"

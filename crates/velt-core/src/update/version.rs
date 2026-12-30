@@ -22,10 +22,7 @@ impl SemVer {
         if let Some(build) = build
             && (build.is_empty()
                 || build.split('.').any(|part| {
-                    part.is_empty()
-                        || !part
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 }))
         {
             return None;
@@ -37,10 +34,7 @@ impl SemVer {
         if let Some(pre) = pre
             && (pre.is_empty()
                 || pre.split('.').any(|part| {
-                    part.is_empty()
-                        || !part
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
                 }))
         {
             return None;

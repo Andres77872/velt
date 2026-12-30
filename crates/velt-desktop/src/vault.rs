@@ -416,7 +416,7 @@ mod tests {
             });
             h1.await.unwrap();
 
-            // `spawn_blocking` call (how Tauri `worker(...)` invokes `Config`)
+            // `spawn_blocking` call
             let h2 = tokio::task::spawn_blocking(|| {
                 let _ = NativeVault.get("velt-nonexistent-regression-check");
             });

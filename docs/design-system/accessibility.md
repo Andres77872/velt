@@ -1,8 +1,8 @@
 # Accessibility Contract
 
-**Target:** WCAG 2.2 AA in both dark and light themes with zero `axe-core` violations. WCAG 2 relative-luminance ratios remain the normative bar (see [Foundations — Contrast Proof](foundations.md#wcag-2-contrast-proof-summary)).
+Velt targets WCAG 2.2 AA in both themes. Check the [current keyboard contract](../wiki/architecture/frontend-and-ux.md#keyboard-and-accessibility-checks), [shortcuts](../../README.md#2-everyday-shortcuts--controls) and [native controls](../../native/src/style.rs) with the platform accessibility inspector and screen reader. Include keyboard-only navigation, increased text size and system appearance changes.
 
-> For the complete keyboard shortcut table and 8-level `Escape` precedence stack, see [Frontend & UX Architecture](../wiki/architecture/frontend-and-ux.md#4-keyboard--escape-precedence-contract). For tracked open a11y bugs and manual assistive-tech QA items, see [Backlog §5](../wiki/roadmap/backlog-and-deferred.md#5-minor-open-uiux-design-system-and-accessibility-items).
+> The HTML, ARIA and axe examples below document the earlier interface. Check the equivalent native roles, labels and focus order on each desktop. The prior browser audit cannot establish accessibility of the GPUI controls.
 
 ---
 

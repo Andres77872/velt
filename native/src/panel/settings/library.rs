@@ -70,7 +70,7 @@ impl Panel {
             .map_err(|_| velt_core::Error::message("error.worker"))?
         });
         self.complete(task, w, cx, |this, notice, _, cx| {
-            this.notice = notice;
+            this.notice = notice.map(Notice::from);
             this.reload_library(cx);
         });
     }
@@ -139,18 +139,32 @@ impl Panel {
                 .default_value(input.prompt.clone())
         }));
         f.command = Some(input);
+        f.checkpoint(cx);
         f.scroll.set_offset(Point::default());
         f.fields["slug"].update(cx, |s, cx| s.focus(w, cx));
         self.notice = None;
         cx.notify();
     }
 
-    fn edit_skill(&mut self, name: Option<&str>, w: &mut Window, cx: &mut Context<Self>) {
+    fn edit_skill(
+        &mut self,
+        name: Option<&str>,
+        duplicate: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let (source, body) = if let Some(name) = name {
             match self.engine.assistant.skills.read(name, true) {
-                Ok(file) => ((name.into(), Some(file.summary.revision)), file.markdown),
+                Ok(file) => {
+                    let original = if duplicate {
+                        (String::new(), None)
+                    } else {
+                        (name.into(), Some(file.summary.revision))
+                    };
+                    (original, file.markdown)
+                }
                 Err(e) => {
-                    self.notice = Some(e.0.render(self.settings.language));
+                    self.notice = Some(Notice::error(&e.0, self.settings.language));
                     cx.notify();
                     return;
                 }
@@ -163,19 +177,24 @@ impl Panel {
         };
         let f = self.edit();
         f.skill = Some(source);
-        let editor = cx.new(|cx| {
-            TextareaState::new(w, cx)
-                .auto_grow(7, 18)
-                .default_value(body)
-        });
-        editor.update(cx, |s, cx| s.focus(w, cx));
-        f.body = Some(editor);
-        f.scroll.set_offset(Point::default());
-        self.notice = None;
+        f.skill_input(body, true, w, cx);
+        if duplicate && f.skill_extra.is_some() {
+            f.set("skill-name", "", w, cx);
+        }
+        f.checkpoint(cx);
+        self.notice = f
+            .skill_extra
+            .is_none()
+            .then(|| self.t("skill.raw_fallback").into());
         cx.notify();
     }
 
-    pub(super) fn save_entry(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn save_entry(
+        &mut self,
+        after: Option<Destination>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let f = self.form();
         let app = &self.engine.assistant;
         let Some(body) = &f.body else { return };
@@ -195,7 +214,11 @@ impl Panel {
             app.commands.save(command).map(|_| "cmd.saved")
         } else if let Some((name, rev)) = &f.skill {
             app.skills
-                .save(&text, rev.as_deref(), app.config.skill_enabled(name))
+                .save(
+                    &f.skill_markdown(cx),
+                    rev.as_deref(),
+                    app.config.skill_enabled(name),
+                )
                 .map(|_| "skill.saved")
         } else {
             return;
@@ -203,22 +226,25 @@ impl Panel {
         match result {
             Ok(key) => {
                 self.reload_library(cx);
-                self.settings_tab(self.form().tab, w, cx);
+                self.finish_navigation(after.unwrap_or(Destination::Tab(self.form().tab)), w, cx);
                 self.notice = Some(self.t(key).into());
             }
-            Err(err) => self.notice = Some(err.0.render(self.settings.language)),
+            Err(err) => self.notice = Some(Notice::error(&err.0, self.settings.language)),
         }
         cx.notify();
     }
 
     fn library_action(&mut self, res: velt_core::Result<()>, cx: &mut Context<Self>) {
-        self.notice = res.err().map(|e| e.0.render(self.settings.language));
+        self.notice = res
+            .err()
+            .map(|e| Notice::error(&e.0, self.settings.language));
         self.reload_library(cx);
     }
 
-    fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.action("back", self.t("cmd.back"), false)
-            .on_click(cx.listener(|this, _, w, cx| this.settings_tab(this.form().tab, w, cx)))
+    pub(super) fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.action("back", self.t("cmd.back"), false).on_click(
+            cx.listener(|this, _, w, cx| this.navigate(Destination::Tab(this.form().tab), w, cx)),
+        )
     }
 
     pub(super) fn commands_screen(&self, cx: &mut Context<Self>) -> Div {
@@ -319,69 +345,121 @@ impl Panel {
                         }),
                     )),
             )
-            .children(self.commands.iter().enumerate().map(|(i, c)| {
-                let editing = c.clone();
-                let id = c.id.clone();
-                let enable = !c.enabled;
-                let other = id.clone();
-                let builtin = c.origin == CommandOrigin::Builtin;
-                column()
-                    .gap(px(6.))
-                    .flex_shrink_0()
-                    .pt(px(7.))
-                    .border_t_1()
-                    .border_color(self.palette.border)
-                    .child(format!("#{} · {}", c.slug, c.description))
-                    .child(
-                        line()
+            .child(self.field("filter", "cmd.filter_label"))
+            .children(
+                self.commands
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, c)| {
+                        let q = f.value("filter", cx).to_lowercase();
+                        c.slug.contains(&q)
+                            || c.aliases.iter().any(|a| a.contains(&q))
+                            || c.description.to_lowercase().contains(&q)
+                    })
+                    .map(|(i, c)| {
+                        let editing = c.clone();
+                        let copy = c.clone();
+                        let slug = c.slug.clone();
+                        let id = c.id.clone();
+                        let enable = !c.enabled;
+                        let other = id.clone();
+                        let builtin = c.origin == CommandOrigin::Builtin;
+                        column()
+                            .gap(px(6.))
+                            .flex_shrink_0()
+                            .pt(px(7.))
+                            .border_t_1()
+                            .border_color(self.palette.border)
+                            .child(format!("#{} · {}", c.slug, c.description))
                             .child(
-                                self.action(("edit", i), self.t("cmd.edit"), false)
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.edit_command(Some(editing.clone()), w, cx)
-                                    })),
-                            )
-                            .child(
-                                self.action(
-                                    ("enable", i),
-                                    self.t(if enable { "cmd.enable" } else { "cmd.disable" }),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.library_action(
-                                            this.engine.assistant.commands.toggle(&id, enable),
-                                            cx,
-                                        )
-                                    },
-                                )),
-                            )
-                            .when(!builtin || c.modified, |v| {
-                                v.child(
-                                    self.action(
-                                        ("remove", i),
-                                        self.t(if builtin { "cmd.reset" } else { "cmd.delete" }),
-                                        false,
+                                line()
+                                    .child(
+                                        self.action(("edit", i), self.t("cmd.edit"), false)
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.edit_command(Some(editing.clone()), w, cx)
+                                            })),
                                     )
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            if !this.confirm_action(format!("cmd-{other}"), cx) {
-                                                return;
-                                            }
-                                            let commands = &this.engine.assistant.commands;
-                                            this.library_action(
-                                                if builtin {
-                                                    commands.reset(&other)
+                                    .when(!enable, |row| {
+                                        row.child(
+                                            self.action(("use-cmd", i), self.t("cmd.use"), false)
+                                                .on_click(cx.listener(move |this, _, w, cx| {
+                                                    this.dismiss(w, cx);
+                                                    this.command(&slug, w, cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        self.action(
+                                            ("duplicate", i),
+                                            self.t("cmd.duplicate"),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, w, cx| {
+                                                let mut duplicate = copy.clone();
+                                                duplicate.slug.clear();
+                                                duplicate.aliases.clear();
+                                                this.edit_command(Some(duplicate), w, cx);
+                                                this.edit().command.as_mut().unwrap().id = None;
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        self.action(
+                                            ("enable", i),
+                                            self.t(if enable {
+                                                "cmd.enable"
+                                            } else {
+                                                "cmd.disable"
+                                            }),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.library_action(
+                                                    this.engine
+                                                        .assistant
+                                                        .commands
+                                                        .toggle(&id, enable),
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                    .when(!builtin || c.modified, |v| {
+                                        v.child(
+                                            self.action(
+                                                ("remove", i),
+                                                self.t(if builtin {
+                                                    "cmd.reset"
                                                 } else {
-                                                    commands.delete(&other)
-                                                },
-                                                cx,
-                                            );
-                                        },
-                                    )),
-                                )
-                            }),
-                    )
-            }))
+                                                    "cmd.delete"
+                                                }),
+                                                false,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, _, cx| {
+                                                    if !this
+                                                        .confirm_action(format!("cmd-{other}"), cx)
+                                                    {
+                                                        return;
+                                                    }
+                                                    let commands = &this.engine.assistant.commands;
+                                                    this.library_action(
+                                                        if builtin {
+                                                            commands.reset(&other)
+                                                        } else {
+                                                            commands.delete(&other)
+                                                        },
+                                                        cx,
+                                                    );
+                                                }),
+                                            ),
+                                        )
+                                    }),
+                            )
+                    }),
+            )
     }
 
     pub(super) fn skills_screen(&self, cx: &mut Context<Self>) -> Div {
@@ -389,15 +467,8 @@ impl Panel {
         if let Some((name, _)) = &f.skill {
             let skill = self.skills.iter().find(|s| s.name == *name);
             let source = name.clone();
-            return stack()
-                .child(
-                    line()
-                        .child(self.back_button(cx))
-                        .child(self.t("skill.mode_raw")),
-                )
-                .child(
-                    Textarea::new(f.body.as_ref().unwrap()).aria_label(self.t("skill.body_label")),
-                )
+            return self
+                .skill_editor(!name.is_empty(), cx)
                 .when_some(skill, |v, s| {
                     v.child(self.heading("skill.references_heading"))
                         .child(
@@ -435,10 +506,9 @@ impl Panel {
         stack()
             .child(
                 line()
-                    .child(
-                        self.primary("new-skill", "skill.new")
-                            .on_click(cx.listener(|this, _, w, cx| this.edit_skill(None, w, cx))),
-                    )
+                    .child(self.primary("new-skill", "skill.new").on_click(
+                        cx.listener(|this, _, w, cx| this.edit_skill(None, false, w, cx)),
+                    ))
                     .child(
                         self.action("import", self.t("skill.import"), false)
                             .on_click(cx.listener(|this, _, w, cx| {
@@ -449,74 +519,116 @@ impl Panel {
             .when(self.skills.is_empty(), |v| {
                 v.child(self.hint(self.t("skill.empty")))
             })
-            .children(self.skills.iter().enumerate().map(|(i, s)| {
-                let name = s.name.clone();
-                let toggle = name.clone();
-                let export = name.clone();
-                let remove = name.clone();
-                let enable = !s.enabled;
-                column()
-                    .gap(px(5.))
-                    .flex_shrink_0()
-                    .child(s.name.clone())
-                    .child(self.hint(s.description.clone()))
-                    .child(
-                        line()
+            .child(self.field("filter", "app.filter_skills"))
+            .children(
+                self.skills
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| {
+                        let q = f.value("filter", cx).to_lowercase();
+                        s.name.contains(&q) || s.description.to_lowercase().contains(&q)
+                    })
+                    .map(|(i, s)| {
+                        let name = s.name.clone();
+                        let duplicate = name.clone();
+                        let activate = name.clone();
+                        let toggle = name.clone();
+                        let export = name.clone();
+                        let remove = name.clone();
+                        let enable = !s.enabled;
+                        column()
+                            .gap(px(5.))
+                            .flex_shrink_0()
+                            .child(s.name.clone())
+                            .child(self.hint(s.description.clone()))
                             .child(
-                                self.action(("edit", i), self.t("skill.edit"), false)
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.edit_skill(Some(&name), w, cx)
-                                    })),
-                            )
-                            .child(
-                                self.action(
-                                    ("toggle", i),
-                                    self.t(if enable {
-                                        "skill.enable"
-                                    } else {
-                                        "skill.disable"
-                                    }),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, _, cx| {
-                                        this.library_action(
-                                            this.engine
-                                                .assistant
-                                                .config
-                                                .set_skill_enabled(&toggle, enable),
-                                            cx,
-                                        )
-                                    },
-                                )),
-                            )
-                            .child(
-                                self.action(("export", i), self.t("skill.export"), false)
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.library_files(
-                                            Files::ExportSkill(export.clone()),
-                                            w,
-                                            cx,
-                                        )
-                                    })),
-                            )
-                            .child(
-                                self.action(("remove", i), self.t("skill.delete"), false)
-                                    .text_color(self.palette.bad)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if this.confirm_action(format!("skill-{remove}"), cx) {
-                                            let app = &this.engine.assistant;
-                                            this.library_action(
-                                                app.skills.delete(&remove).and_then(|_| {
-                                                    app.config.remove_skill_state(&remove)
+                                line()
+                                    .child(
+                                        self.action(("edit", i), self.t("skill.edit"), false)
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.edit_skill(Some(&name), false, w, cx)
+                                            })),
+                                    )
+                                    .when(!enable, |row| {
+                                        row.child(
+                                            self.action(
+                                                ("use-skill", i),
+                                                self.t("skill.use"),
+                                                false,
+                                            )
+                                            .on_click(
+                                                cx.listener(move |this, _, w, cx| {
+                                                    this.skill = Some(activate.clone());
+                                                    this.references.clear();
+                                                    this.dismiss(w, cx);
                                                 }),
-                                                cx,
-                                            );
-                                        }
-                                    })),
-                            ),
-                    )
-            }))
+                                            ),
+                                        )
+                                    })
+                                    .child(
+                                        self.action(
+                                            ("duplicate-skill", i),
+                                            self.t("skill.duplicate"),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, w, cx| {
+                                                this.edit_skill(Some(&duplicate), true, w, cx)
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        self.action(
+                                            ("toggle", i),
+                                            self.t(if enable {
+                                                "skill.enable"
+                                            } else {
+                                                "skill.disable"
+                                            }),
+                                            false,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.library_action(
+                                                    this.engine
+                                                        .assistant
+                                                        .config
+                                                        .set_skill_enabled(&toggle, enable),
+                                                    cx,
+                                                )
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        self.action(("export", i), self.t("skill.export"), false)
+                                            .on_click(cx.listener(move |this, _, w, cx| {
+                                                this.library_files(
+                                                    Files::ExportSkill(export.clone()),
+                                                    w,
+                                                    cx,
+                                                )
+                                            })),
+                                    )
+                                    .child(
+                                        self.action(("remove", i), self.t("skill.delete"), false)
+                                            .text_color(self.palette.bad)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if this
+                                                    .confirm_action(format!("skill-{remove}"), cx)
+                                                {
+                                                    let app = &this.engine.assistant;
+                                                    this.library_action(
+                                                        app.skills.delete(&remove).and_then(|_| {
+                                                            app.config.remove_skill_state(&remove)
+                                                        }),
+                                                        cx,
+                                                    );
+                                                }
+                                            })),
+                                    ),
+                            )
+                    }),
+            )
     }
 
     fn confirm_action(&mut self, id: String, cx: &mut Context<Self>) -> bool {

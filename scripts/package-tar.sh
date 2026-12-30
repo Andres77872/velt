@@ -74,7 +74,7 @@ if [ -z "$ARCH" ]; then
 fi
 
 if [ -z "$VERSION" ]; then
-  VERSION="$(node -p 'require("./src-tauri/tauri.conf.json").version')"
+  VERSION="$(workspace_version)"
 fi
 
 STAGE_NAME="velt_${VERSION}_${OS}_${ARCH}"
@@ -90,9 +90,9 @@ if [ "$OS" = "linux" ]; then
 
   cp -p "$BINARY" "$STAGE_DIR/velt"
   chmod 0755 "$STAGE_DIR/velt"
-  cp "$ROOT_DIR/src-tauri/linux/io.velt.desktop.desktop" "$STAGE_DIR/io.velt.desktop.desktop"
-  cp "$ROOT_DIR/src-tauri/icons/icon.svg" "$STAGE_DIR/velt.svg"
-  cp "$ROOT_DIR/src-tauri/icons/icon.png" "$STAGE_DIR/velt.png"
+  cp "$ROOT_DIR/assets/linux/io.velt.desktop.desktop" "$STAGE_DIR/io.velt.desktop.desktop"
+  cp "$ROOT_DIR/assets/icons/icon.svg" "$STAGE_DIR/velt.svg"
+  cp "$ROOT_DIR/assets/icons/icon.png" "$STAGE_DIR/velt.png"
 elif [ "$OS" = "darwin" ]; then
   APP_BUNDLE="${APP_BUNDLE:-$ROOT_DIR/target/release/bundle/macos/Velt.app}"
   [ -d "$APP_BUNDLE" ] || die "macOS app bundle not found: $APP_BUNDLE"
@@ -105,7 +105,7 @@ fi
 if [ -f "$ROOT_DIR/README.md" ]; then
   cp "$ROOT_DIR/README.md" "$STAGE_DIR/README.md"
 fi
-for license in "$ROOT_DIR"/LICENSE*; do
+for license in "$ROOT_DIR"/LICENSE* "$ROOT_DIR/native/fonts/OFL.txt"; do
   if [ -f "$license" ]; then
     cp "$license" "$STAGE_DIR/"
   fi

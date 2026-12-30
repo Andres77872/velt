@@ -19,8 +19,12 @@ $ErrorActionPreference = 'Stop'
 $RootDir = Split-Path -Parent $PSScriptRoot
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $tauriConf = Join-Path (Join-Path $RootDir 'src-tauri') 'tauri.conf.json'
-    $Version = (Get-Content -LiteralPath $tauriConf -Raw | ConvertFrom-Json).version
+    $Version = $env:VELT_VERSION
+    if ([string]::IsNullOrWhiteSpace($Version)) {
+        $metadata = cargo metadata --no-deps --locked --format-version 1 --manifest-path (Join-Path $RootDir 'Cargo.toml')
+        if ($LASTEXITCODE) { throw 'Cargo metadata failed' }
+        $Version = (($metadata | ConvertFrom-Json).packages | Where-Object name -eq 'velt').version
+    }
 }
 $Version = $Version.Trim().TrimStart('v')
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -48,6 +52,7 @@ try {
     New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
     Copy-Item -LiteralPath $Binary -Destination (Join-Path $StageDir 'velt.exe')
 
+    Copy-Item -LiteralPath (Join-Path $RootDir 'native/fonts/OFL.txt') -Destination $StageDir
     $Readme = Join-Path $RootDir 'README.md'
     if (Test-Path -LiteralPath $Readme -PathType Leaf) {
         Copy-Item -LiteralPath $Readme -Destination (Join-Path $StageDir 'README.md')

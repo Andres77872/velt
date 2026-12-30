@@ -2,6 +2,9 @@ mod audio;
 mod connections;
 mod general;
 mod library;
+mod navigation;
+pub(super) use navigation::Destination;
+mod skill_editor;
 
 use super::*;
 use gpui_kit::component::input::Input;
@@ -39,11 +42,13 @@ impl Tab {
 }
 
 pub(super) struct Form {
+    original: Option<navigation::Checkpoint>,
     tab: Tab,
     scroll: ScrollHandle,
     fields: HashMap<&'static str, Entity<InputState>>,
     editing: Profile,
     session_only: bool,
+    key_source: Option<String>,
     advanced: bool,
     clear: bool,
     confirm: Option<String>,
@@ -57,20 +62,29 @@ pub(super) struct Form {
     licensed: bool,
     command: Option<SaveCommandInput>,
     skill: Option<(String, Option<String>)>,
+    skill_extra: Option<Vec<String>>,
     body: Option<Entity<TextareaState>>,
 }
 
 impl Form {
-    fn set(&mut self, id: &'static str, value: &str, w: &mut Window, cx: &mut Context<Panel>) {
+    pub(super) fn set(
+        &mut self,
+        id: &'static str,
+        value: &str,
+        w: &mut Window,
+        cx: &mut Context<Panel>,
+    ) {
         let value = value.to_owned();
-        self.fields.insert(
-            id,
-            cx.new(|cx| {
-                InputState::new(w, cx)
-                    .default_value(value)
-                    .masked(id == "key")
-            }),
-        );
+        let input = cx.new(|cx| {
+            InputState::new(w, cx)
+                .default_value(value)
+                .masked(id == "key")
+        });
+        if matches!(id, "filter" | "model-filter" | "workspace") {
+            cx.subscribe(&input, |_, _, _: &InputEvent, cx| cx.notify())
+                .detach();
+        }
+        self.fields.insert(id, input);
     }
     fn value(&self, id: &str, cx: &App) -> String {
         self.fields[id].read(cx).value().trim().to_owned()
@@ -85,11 +99,13 @@ impl Form {
             .map(|p| p.profile.clone())
             .unwrap_or_else(connections::blank);
         let mut form = Self {
+            original: None,
             tab,
             scroll: ScrollHandle::new(),
             fields: HashMap::new(),
             editing: profile,
             session_only: false,
+            key_source: None,
             advanced: false,
             clear: false,
             audio_page: Default::default(),
@@ -103,6 +119,7 @@ impl Form {
             licensed: false,
             command: None,
             skill: None,
+            skill_extra: None,
             body: None,
         };
         form.set("key", "", w, cx);
@@ -122,9 +139,11 @@ impl Form {
                 form.set("quick", &panel.settings.shortcut, w, cx);
                 form.set("call", &panel.settings.call_shortcut, w, cx);
             }
+            Tab::Commands | Tab::Skills => form.set("filter", "", w, cx),
             Tab::Tools => form.search = form.editing.tools.search_provider.unwrap_or_default(),
             _ => {}
         }
+        form.checkpoint(cx);
         form
     }
 }
@@ -147,6 +166,7 @@ impl Panel {
         }
         self.expand(w, cx);
         self.menu = Some(Menu::Settings);
+        self.capture = None;
         self.size_call(w);
         self.reading = false;
         self.notice = None;
@@ -323,14 +343,17 @@ impl Panel {
             .replace("{provider}", self.form().search.name())
             .replace("{name}", &self.form().editing.name);
         self.edit().confirm = Some(key.into());
-        self.notice = Some(format!(
-            "{} {}",
-            prompt,
-            self.localized(
-                "Press the same button again to confirm.",
-                "Vuelve a pulsar el mismo botón para confirmar."
+        self.notice = Some(
+            format!(
+                "{} {}",
+                prompt,
+                self.localized(
+                    "Press the same button again to confirm.",
+                    "Vuelve a pulsar el mismo botón para confirmar."
+                )
             )
-        ));
+            .into(),
+        );
         cx.notify();
         false
     }
@@ -347,7 +370,7 @@ impl Panel {
                 self.notice = Some(self.t(key).into());
                 self.engine.refresh_tray();
             }
-            Err(e) => self.notice = Some(e.0.render(self.settings.language)),
+            Err(e) => self.notice = Some(Notice::error(&e.0, self.settings.language)),
         }
         cx.notify();
     }
@@ -379,7 +402,7 @@ impl Panel {
                 {
                     match result {
                         Ok(value) => done(this, value, w, cx),
-                        Err(e) => this.notice = Some(e.0.render(this.settings.language)),
+                        Err(e) => this.notice = Some(Notice::error(&e.0, this.settings.language)),
                     }
                 }
                 this.engine.refresh_tray();
@@ -435,7 +458,9 @@ impl Panel {
                     .child(
                         p.button("close-settings", self.t("app.close"))
                             .child(icon("x", 16.))
-                            .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.navigate(Destination::Panel, w, cx)
+                            })),
                     ),
             )
             .child(
@@ -459,7 +484,7 @@ impl Panel {
                             .child(label)
                             .on_click(cx.listener(move |this, _, w, cx| {
                                 if this.form().tab != tab {
-                                    this.settings_tab(tab, w, cx)
+                                    this.navigate(Destination::Tab(tab), w, cx)
                                 }
                             }))
                     })),
@@ -490,8 +515,8 @@ impl Panel {
                             .child(icon("power", 15.))
                             .px(px(5.))
                             .when(!tight, |b| b.child(self.t("native.quit")))
-                            .on_click(cx.listener(|this, _, _, _| {
-                                let _ = this.engine.launch.try_send(Launch::Quit);
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.navigate(Destination::Quit, w, cx)
                             })),
                     )
                     .child(div().flex_1())
@@ -499,30 +524,36 @@ impl Panel {
                         p.button("close", self.t("app.close"))
                             .px(px(8.))
                             .child(self.t("app.close"))
-                            .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.navigate(Destination::Panel, w, cx)
+                            })),
                     )
                     .when(form.tab == Tab::Connections, |d| {
                         d.child(
-                            self.primary("save-profile", "connection.save")
-                                .on_click(cx.listener(|this, _, w, cx| this.save_profile(w, cx))),
+                            self.primary("save-profile", "connection.save").on_click(
+                                cx.listener(|this, _, w, cx| this.save_profile(None, w, cx)),
+                            ),
                         )
                     })
                     .when(form.tab == Tab::Voice, |d| {
                         d.child(
-                            self.primary("save-audio", "voice.save")
-                                .on_click(cx.listener(|this, _, w, cx| this.save_audio(w, cx))),
+                            self.primary("save-audio", "voice.save").on_click(
+                                cx.listener(|this, _, w, cx| this.save_audio(None, w, cx)),
+                            ),
                         )
                     })
                     .when(form.tab == Tab::Tools && self.profile().is_some(), |d| {
                         d.child(
-                            self.primary("save-tools", "tools.save")
-                                .on_click(cx.listener(|this, _, w, cx| this.save_tools(w, cx))),
+                            self.primary("save-tools", "tools.save").on_click(
+                                cx.listener(|this, _, w, cx| this.save_tools(None, w, cx)),
+                            ),
                         )
                     })
                     .when(form.command.is_some() || form.skill.is_some(), |d| {
                         d.child(
-                            self.primary("save-entry", "app.save")
-                                .on_click(cx.listener(|this, _, w, cx| this.save_entry(w, cx))),
+                            self.primary("save-entry", "app.save").on_click(
+                                cx.listener(|this, _, w, cx| this.save_entry(None, w, cx)),
+                            ),
                         )
                     }),
             )

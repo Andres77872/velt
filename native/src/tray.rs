@@ -1,5 +1,5 @@
-//! StatusNotifierItem uses D-Bus directly. No GTK event loop or WebView.
-use crate::instance::Launch;
+//! StatusNotifierItem uses D-Bus directly.
+use crate::{identity, instance::Launch};
 use async_channel::{Receiver, Sender};
 use ksni::{Icon, MenuItem, ToolTip, Tray, TrayMethods, menu::StandardItem};
 use std::sync::{
@@ -25,7 +25,7 @@ struct Status {
 struct Item {
     status: Status,
     icon: Icon,
-    launch: Sender<Launch>,
+    launch: crate::instance::Launcher,
     active: Arc<AtomicBool>,
     refresh: Sender<()>,
 }
@@ -49,20 +49,21 @@ impl Item {
 
 impl Tray for Item {
     fn id(&self) -> String {
-        "velt-gpui".into()
+        identity::command().into()
     }
     fn title(&self) -> String {
         if self.status.microphone {
             format!(
-                "Velt · GPUI · {}",
+                "{} · {}",
+                identity::title(),
                 self.status.language.text("voice.state_listening")
             )
         } else {
-            "Velt · GPUI".into()
+            identity::title().into()
         }
     }
-    fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
-        let _ = self.launch.try_send(Launch::Panel);
+    fn activate(&mut self, _: i32, _: i32, token: Option<String>) {
+        self.launch.activate(Launch::Panel, token);
     }
     fn icon_pixmap(&self) -> Vec<Icon> {
         vec![self.icon.clone()]
@@ -84,7 +85,7 @@ impl Tray for Item {
         let lang = self.status.language;
         let mut items = vec![
             self.action(
-                format!("{} · GPUI", lang.text("native.open")),
+                identity::menu_label(lang.text("native.open")),
                 Launch::Panel,
             ),
             if self.status.microphone {
@@ -105,7 +106,7 @@ impl Tray for Item {
         };
         items.push(self.action(update, Launch::Updates));
         items.push(MenuItem::Separator);
-        items.push(self.action(format!("{} · GPUI", lang.text("native.quit")), Launch::Quit));
+        items.push(self.action(identity::menu_label(lang.text("native.quit")), Launch::Quit));
         items
     }
 }
@@ -114,7 +115,7 @@ pub async fn run(
     assistant: Arc<Assistant>,
     audio: Arc<AudioService>,
     updates: Arc<UpdaterService>,
-    launch: Sender<Launch>,
+    launch: crate::instance::Launcher,
     changes: Receiver<()>,
     active: Arc<AtomicBool>,
     refresh: Sender<()>,
@@ -124,7 +125,7 @@ pub async fn run(
         microphone: audio.is_mic_active(),
         update: updates.tray_state(),
     };
-    let image = image::load_from_memory(include_bytes!("../../src-tauri/icons/icon.png"))
+    let image = image::load_from_memory(include_bytes!("../../assets/icons/icon.png"))
         .expect("included Velt icon")
         .thumbnail(48, 48)
         .into_rgba8();
@@ -152,7 +153,10 @@ pub async fn run(
         .spawn()
         .await
     else {
-        eprintln!("StatusNotifierItem unavailable. Use velt-gpui --show.");
+        eprintln!(
+            "StatusNotifierItem unavailable. Use {} --show.",
+            identity::command()
+        );
         return;
     };
     while changes.recv().await.is_ok() {

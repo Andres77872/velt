@@ -84,6 +84,8 @@ pub fn parse_tag_from_release_url(raw: &str) -> Option<SemVer> {
 #[derive(Deserialize)]
 struct ClientAssets {
     #[serde(default)]
+    velt: std::collections::BTreeMap<String, Vec<String>>,
+    #[serde(default)]
     gpui: std::collections::BTreeMap<String, Vec<String>>,
 }
 
@@ -119,12 +121,19 @@ pub fn parse_latest_manifest(bytes: &[u8]) -> Option<ReleaseManifest> {
         .pub_date
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty() && s.len() <= 64);
+    let mut assets = raw.assets;
+    // Only native releases publish the standard executable under this key.
+    let velt_assets = assets
+        .as_mut()
+        .map(|a| std::mem::take(&mut a.velt))
+        .unwrap_or_default();
     Some(ReleaseManifest {
+        velt_assets,
         version,
         pub_date,
         notes: truncate_notes(&raw.notes, MAX_NOTES_BYTES),
         // Releases before the multi-client matrix only advertised Linux.
-        gpui_assets: match (raw.assets, raw.gpui_linux_amd64) {
+        gpui_assets: match (assets, raw.gpui_linux_amd64) {
             (Some(assets), _) => assets.gpui,
             (None, Some(name)) => [("linux_amd64".to_owned(), vec![name])].into(),
             (None, None) => Default::default(),

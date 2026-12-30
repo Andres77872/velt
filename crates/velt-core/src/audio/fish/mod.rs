@@ -86,7 +86,8 @@ pub(super) fn build_tts_payload<'a>(
     text: &'a str,
 ) -> TtsRequestPayload<'a> {
     let reference_id = effective_voice_id(&settings.voice_id);
-    let (temperature, top_p, repetition_penalty) = if settings.tts_model.supports_sampling_tuning() {
+    let (temperature, top_p, repetition_penalty) = if settings.tts_model.supports_sampling_tuning()
+    {
         (
             Some(settings.drama_temperature),
             Some(settings.drama_top_p),
@@ -152,7 +153,7 @@ pub fn decode_pcm16_bytes(bytes: &[u8], carry: &mut Option<u8>, out: &mut Vec<i1
     }
     let pairs = slice.len() / 2;
     out.reserve(pairs);
-    for chunk in slice[..pairs * 2].chunks_exact(2) {
+    for chunk in slice.as_chunks::<2>().0 {
         out.push(i16::from_le_bytes([chunk[0], chunk[1]]));
     }
     if slice.len() % 2 == 1 {

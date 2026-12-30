@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the native client and its launcher alongside Velt, for this user only.
+# Install a separate launcher and profile using the standard native executable.
 set -euo pipefail
 
 if [[ "$(uname -s)" != Linux ]]; then
@@ -11,12 +11,12 @@ app=io.velt.gpui
 bin="$HOME/.local/bin"
 data="${XDG_DATA_HOME:-$HOME/.local/share}"
 case "${1:-}" in
-    "") (cd "$root/native" && cargo build --locked --release) ;;
+    "") (cd "$root" && cargo build --locked --release -p velt) ;;
     --skip-build) ;;
     *) echo "Usage: ./scripts/install-gpui.sh [--skip-build]" >&2; exit 2 ;;
 esac
-source_bin="$root/native/target/release/velt-gpui"
-[[ -x "$source_bin" && "$("$source_bin" --version)" == "velt-gpui "* ]] || {
+source_bin="$root/target/release/velt"
+[[ -x "$source_bin" && "$("$source_bin" --version)" == "velt v"* ]] || {
     echo "Compile the GPUI client before installing." >&2
     exit 1
 }
@@ -26,7 +26,7 @@ staged="$(mktemp "$bin/.velt-gpui.XXXXXXXX")"
 trap 'rm -f -- "$staged"' EXIT
 install -m 755 "$source_bin" "$staged"
 mv -fT "$staged" "$bin/velt-gpui"
-install -m 644 "$root/src-tauri/icons/icon.svg" "$data/icons/hicolor/scalable/apps/$app.svg"
+install -m 644 "$root/assets/icons/icon.svg" "$data/icons/hicolor/scalable/apps/$app.svg"
 # Escape the absolute filename as a desktop Exec argument.
 python3 - "$bin/velt-gpui" "$data/applications/$app.desktop" <<'PY'
 from pathlib import Path

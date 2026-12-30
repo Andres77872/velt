@@ -1,168 +1,80 @@
 # Velt
 
-Velt is a keyboard-first desktop assistant with two clients, Tauri and native Rust with GPUI. Both support quick conversations, screenshots and file attachments, reusable Markdown skills, and cited web answers using your own API keys.
+Velt is a keyboard-first desktop assistant written in Rust. Its floating panel uses GPUI and GPUI Kit on Linux, Windows and macOS. Bring your own API keys, ask a question, attach a screenshot or start a voice call. Press **F1** to find a shortcut.
 
-## Features
+## Install or upgrade
 
-- **Fast floating panel:** Toggle Velt open and hidden from anywhere with `Ctrl+Shift+Space` (hides when you switch to another app unless something is typed or in progress; turn that off in **Settings → General**, or pin it with **Keep always in front**) while preserving your active session in memory.
-- **Bring your own provider:** Connect **OpenAI**, **Anthropic**, **OpenRouter**, or any **OpenAI-compatible** endpoint (Chat Completions or Responses API) with dynamic model catalog loading or manual model IDs.
-- **Screenshots & attachments:** Paste screenshots from the clipboard, drag and drop files onto the panel, or attach images and text files directly.
-- **Cited web search:** Use hosted OpenAI/Anthropic web search or connect **Brave Search**, **Serper.dev**, **Exa**, or **Tavily** for tool-driven web answers with clickable citations.
-- **Quick prompt commands (`#`):** Built-in one-shot text commands (`#toes`, `#toen`, `#explain`, `#rewrite`, `#extend`, `#fix`, `#shorten`, `#define`) plus custom user commands with fuzzy/alias/frecency autocomplete, fast isolated execution, and in-place editing/reset in **Settings → Commands**.
-- **Reusable skills (`/`):** Create, edit, and import `SKILL.md` prompts with optional Markdown reference files and activate them per turn.
-- **Voice Mode (Fish Audio):** Opt-in dictation (`transcribe-2-pro`), per-reply Read-Aloud, and low-latency hands-free or push-to-talk Voice Calls (`transcribe-stream-2` + `s3-pro`, `drama-3`, or `s3-pro-free`) with local WebRTC echo cancellation (`sonora`), neural VAD (`earshot`), and automatic same-language replies.
-- **Secure local credentials:** API keys are stored in your OS credential store (Secret Service on Linux, Keychain on macOS, Windows Credential Manager on Windows) or kept in memory for the current session only.
-- **Bilingual UI:** Switch between **English** and **Español** directly from Settings.
+**Choose the standard Velt package to keep your current settings.** Quit Velt from the tray before replacing the application. Your connections, shortcuts, voice preferences, commands, skills and update settings stay in the same profile. Save any conversations you want to keep with **Export** before quitting.
 
----
+The quick installers download the latest *published* release and verify its archive checksum. To try this checkout before a new release, use the [source build](#build-from-source).
 
-## Install
+### Linux and macOS
 
-### Quick install (Tauri)
-
-Install or upgrade to the latest GitHub release:
-
-**Linux & macOS:**
-
-```bash
+```sh
 curl -sSL https://raw.githubusercontent.com/Andres77872/velt/master/scripts/install.sh | bash
 ```
 
-**Windows (10/11, `amd64` — PowerShell):**
+Linux installs `~/.local/bin/velt`, the desktop entry and icons. macOS installs `Velt.app` into a writable Applications folder and adds a CLI symlink under `~/.local/bin`.
+
+### Windows
 
 ```powershell
 irm https://raw.githubusercontent.com/Andres77872/velt/master/scripts/install.ps1 | iex
 ```
 
-This downloads the latest release archive from GitHub Releases, verifies its SHA-256 checksum, and installs:
+The quick installer uses `%LOCALAPPDATA%\Programs\Velt`, creates a Start Menu shortcut and updates the user PATH. Check the installation in a new terminal with `velt --version`.
 
-- **Linux (`amd64`):** `~/.local/bin/velt` along with the desktop entry and icons under `~/.local/share/`.
-- **macOS (`arm64` & `amd64`):** `Velt.app` in `/Applications` (or `~/Applications` if `/Applications` is not writable) and a CLI symlink at `~/.local/bin/velt`.
-- **Windows (`amd64`):** `%LOCALAPPDATA%\Programs\Velt\velt.exe`, a Start Menu shortcut, and a user `PATH` entry.
+### Download packages
 
-Re-run the same command at any time to check for updates—if GitHub has a newer version it upgrades automatically; if you are already up to date (or on a newer version), it does nothing.
+Find [GitHub Releases](https://github.com/Andres77872/velt/releases) and compare your download with `velt_<version>_checksums.txt`. Filenames start with `velt_<version>_<platform>`.
 
-Verify:
-
-```sh
-velt --version
-```
-
-### Download a prebuilt release
-
-The [release workflow](.github/workflows/release.yml) builds both clients for the same version. Choose the package for your desktop in [GitHub Releases](https://github.com/Andres77872/velt/releases). The Tauri packages keep their original names. Look for `_gpui` to install the native client alongside Tauri.
-
-| Platform | Tauri packages | GPUI packages |
+| Platform | Standard packages | Compatibility downloads |
 | --- | --- | --- |
-| Linux x86-64 | DEB, AppImage, tar.gz | `velt_<version>_linux_amd64_gpui.tar.gz` or the standalone file without `.tar.gz` |
-| macOS 13+ (Apple Silicon or Intel) | DMG, tar.gz | `velt_<version>_darwin_<arch>_gpui.dmg` or `.tar.gz`, with `Velt GPUI.app` |
-| Windows x86-64 | NSIS, ZIP, portable EXE | `velt_<version>_windows_amd64_gpui.zip` or `.exe` |
+| `linux_amd64` | `.deb`, `.AppImage`, `.tar.gz` | `_gpui`, `_gpui.tar.gz` |
+| `darwin_arm64` and `darwin_amd64` | `.dmg`, `.tar.gz` | `_gpui.dmg`, `_gpui.tar.gz` |
+| `windows_amd64` | `_setup.exe`, `.zip`, `_portable.exe` | `_gpui.exe`, `_gpui.zip` |
 
-Use `arm64` for Apple Silicon and `amd64` for Intel. Compare downloads against `velt_<version>_checksums.txt`. The GPUI app on macOS is ad hoc signed without Apple notarization. The Windows GPUI executable is unsigned and stores its configuration in your user profile.
+- **Linux** supports Wayland and X11. Install the DEB with `sudo apt install ./<filename>.deb`, make the AppImage executable with `chmod +x`, or extract the tar archive and launch `velt`. Use `--appimage-extract-and-run` if FUSE is unavailable. The desktop needs a working Vulkan driver, XKB libraries and a PulseAudio-compatible server for voice.
+- **macOS** uses `arm64` on Apple Silicon and `amd64` on Intel. Open the DMG and drag Velt to Applications, or extract the archive containing `Velt.app`. The build targets macOS 13. Packages use ad hoc signing and are not notarized.
+- **Windows x64** offers a per-user installer with English and Spanish UI. You can also extract the ZIP and launch `velt.exe`. The dedicated portable EXE uses a writable `velt-data` folder beside the executable, even if you rename it. Windows builds are unsigned.
+- **Existing GPUI profile** users can keep using `velt-gpui` or `Velt GPUI.app`. These downloads use the same native interface as the main package and keep `io.velt.gpui` separate. Retain the installed filename to keep that profile. Its initial shortcuts are `Ctrl+Shift+F12` and `Ctrl+Shift+F11`. On first launch only, it imports preferences and libraries from Velt. Imported vault references stay readable and key replacements remain local.
 
-### Tauri installation by platform
+## Build from source
 
-#### Linux (`amd64`)
+Use rustup with [the pinned toolchain](rust-toolchain.toml). The workspace has a single lockfile. Python 3.11+ is used for packaging and release verification.
 
-- **Debian / Ubuntu (`.deb`):**
-  ```sh
-  sudo apt install ./velt_<version>_linux_amd64.deb
-  ```
-- **AppImage (`.AppImage`):**
-  ```sh
-  chmod +x ./velt_<version>_linux_amd64.AppImage
-  ./velt_<version>_linux_amd64.AppImage
-  ```
-- **Portable archive (`.tar.gz`):**
-  ```sh
-  tar -xzf velt_<version>_linux_amd64.tar.gz
-  ./velt_<version>_linux_amd64/velt
-  ```
-
-#### macOS (13+, Apple Silicon `arm64` & Intel `amd64`)
-
-- **Disk image (`.dmg`):** Open `velt_<version>_darwin_<arch>.dmg` and drag **Velt** into **Applications**.
-- **Archive (`.tar.gz`):** Extract `velt_<version>_darwin_<arch>.tar.gz` and open `Velt.app`.
-
-#### Windows (10/11, `amd64`)
-
-- **Installer (`_setup.exe` — Recommended):** Run `velt_<version>_windows_amd64_setup.exe`. Installs for the current user without administrator privileges, adds a Start Menu shortcut, and installs Microsoft Edge WebView2 automatically if needed.
-- **Portable executable (`_portable.exe`):** Place `velt_<version>_windows_amd64_portable.exe` in any writable folder (or USB drive) and run it directly—no installation or extraction needed. Settings, skills, and WebView2 cache stay in a `velt-data\` folder next to the `.exe` (API keys use Windows Credential Manager or session-only memory; requires Microsoft Edge WebView2, preinstalled on Windows 11 and most Windows 10 systems).
-- **Archive (`.zip`):** Extract `velt_<version>_windows_amd64.zip` anywhere and run `velt.exe` (uses your standard Windows user profile directories, or pass `--portable` / create an empty `velt.portable` file beside `velt.exe` to use `velt-data\`).
-
-> **Windows SmartScreen notice:** Releases are currently unsigned. On first launch, Windows Defender SmartScreen may warn about an unrecognized app—click **More info** and then **Run anyway**.
-
-### Build from source
-
-**Prerequisites:** Rust 1.95+ and Node.js 22.12+.
-
-- **macOS:** Install Xcode Command Line Tools (`xcode-select --install`).
-- **Windows:** Install **Visual Studio Build Tools** with the *Desktop development with C++* workload (WebView2 is preinstalled on Windows 11 and most Windows 10 systems).
-- **Ubuntu / Debian:** Install the desktop development libraries:
-  ```sh
-  sudo apt install build-essential curl file \
-    libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev \
-    libayatana-appindicator3-dev librsvg2-dev libssl-dev
-  ```
-
-**Run in development mode:**
+- On macOS install Xcode and the command line tools. On Windows install Visual Studio Build Tools with Desktop development with C++, the Windows SDK shader compiler (`fxc.exe`) and NSIS 3 for installers.
+- On Ubuntu or Debian install the build and packaging dependencies.
 
 ```sh
-npm ci
-./scripts/dev.sh          # Linux / macOS
+sudo apt install build-essential cmake pkg-config libssl-dev libfontconfig1-dev \
+  libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+  libx11-dev libxcb1-dev libdbus-1-dev ca-certificates curl file \
+  desktop-file-utils dpkg-dev squashfs-tools
 ```
 
-```powershell
-npm ci
-.\scripts\dev.ps1         # Windows (PowerShell)
-```
-
-**Build release bundles locally:**
+Run these commands from the repository root on any platform.
 
 ```sh
-./scripts/build.sh        # Linux / macOS
+cargo run --locked -- --show
+cargo test --workspace --locked
+cargo build --release --locked -p velt
 ```
 
-```powershell
-.\scripts\build.ps1       # Windows (NSIS installer + .zip + portable .exe)
-```
+| Task | Linux / macOS | Windows PowerShell |
+| --- | --- | --- |
+| Develop | `./scripts/dev.sh` | `.\scripts\dev.ps1` |
+| Test workspace and portable mode | `./scripts/check.sh` | `.\scripts\check.ps1` |
+| Build packages | `./scripts/build.sh` | `.\scripts\build.ps1` |
+| Build executable only | `./scripts/build.sh --no-bundle` | `.\scripts\build.ps1 -NoBundle` |
 
-Or target specific bundles:
+Choose Linux packages with `--bundles deb,appimage,tar`. The optional `--bundles rpm` requires `rpmbuild`. On macOS use `--bundles app,dmg,tar`. On Windows use `-Bundles nsis,zip,portable`. Local packages go to `target/release/bundle`. The AppImage tools are downloaded on demand and verified against the digests in [package_linux.py](scripts/package_linux.py).
 
-```sh
-./scripts/build.sh --bundles deb
-./scripts/build.sh --bundles appimage
-./scripts/build.sh --bundles tar
-./scripts/build.sh --bundles dmg        # macOS
-./scripts/build.sh --no-bundle          # Release binary only (target/release/velt)
-```
-
-```powershell
-.\scripts\build.ps1 -Bundles nsis       # Windows NSIS installer
-.\scripts\build.ps1 -Bundles portable   # Windows standalone portable .exe
-.\scripts\build.ps1 -Bundles zip        # Windows .zip archive
-.\scripts\build.ps1 -NoBundle           # Release binary only (target\release\velt.exe)
-```
-
-Built packages are placed under `target/release/bundle/`.
-
-### Native client (GPUI)
-
-Build from the `native` directory with `cargo build --locked --release`. This selects the toolchain in `native/rust-toolchain.toml`. Linux needs the fontconfig, Wayland, X11 and xkbcommon development packages listed in the release workflow. On Windows use the MSVC toolchain and a Windows SDK with `fxc.exe`. On macOS install Xcode.
-
-On Linux, run `./scripts/gpui.sh` and `./scripts/run.sh --build` in separate terminals to use the native client and Tauri side by side. After building Tauri once, `./scripts/run.sh` reuses the binary. The [GPUI workspace](native/Cargo.toml) has its own Rust toolchain and lockfile. Both clients use [velt-desktop](crates/velt-desktop/src/lib.rs) for audio, the keyring and updates, and `velt-core` for assistant and provider logic.
-
-- **Open** quick entry with `Ctrl+Shift+F12` and calls with `Ctrl+Shift+F11`. On Wayland the desktop portal controls global shortcuts. If unavailable, bind `velt-gpui --show` and `velt-gpui --call` to desktop shortcuts using the absolute path to the binary.
-- **Configure** with `Ctrl+,`. GPUI imports the existing Velt preferences and libraries once, then saves its own under `io.velt.gpui`. A key saved by Tauri is readable by reference. Replacing or removing it in GPUI leaves the original intact. Session-only keys disappear on exit.
-- **Use voice** with the microphone and call buttons or the Listen action on a reply. The default call engine combines Fish Audio recognition and synthesis with your selected chat model. Hands-free interruptions can pause playback while the recognizer confirms the new turn. Live 3 with Clara is experimental and bills the whole connected session, including silence. The input test runs locally. The tray lets you stop the microphone even when the panel is hidden. Use `--stop-mic` or `--quit` from a terminal.
-- **Install for this user** with `./scripts/install-gpui.sh` to use a separate launcher and enable in-place updates on Linux x86-64. Other installs, including macOS and Windows, offer manual downloads of the matching GPUI package. The updater only offers versions that include a GPUI build for the current platform.
-- **Compare** with `python3 scripts/compare-linux.py --wayland --services --frames` on GNOME, or `python3 scripts/compare-linux.py` for Xvfb. The services comparison uses a virtual desktop and private audio devices, verifies the real trays and update checks, and never sends audio for transcription. See the [setup, verification and results](docs/281226_interfaz_nativa_velt/SERVICIOS.md).
+Use `./scripts/gpui.sh` to open the separate compatibility profile on Linux. `./scripts/install-gpui.sh` installs its launcher for the current user. Measure a build with `python3 scripts/compare-linux.py --wayland --services --frames` on GNOME. Add `--baseline /path/to/previous/velt` to compare against a local executable. The benchmark uses a private desktop and virtual audio, checks GitHub for updates and sends no voice to a provider.
 
 ### Release verification
 
-Pull requests to `master` and manual runs with `dry_run` check both clients without publishing. A push to `master` or a manual release from that branch tags the verified revision once all eight builds pass. The release includes `latest.json` and SHA-256 checksums. See the [release checklist](docs/281226_interfaz_nativa_velt/PUBLICACION.md) and the [interruption measurements](docs/281226_interfaz_nativa_velt/INTERRUPCIONES.md).
-
----
+The [workflow](.github/workflows/release.yml) runs the four native targets for PRs to `master`, pushes to `master` and manual runs. Use `dry_run` for verification without publishing. Publishing from `master` requires the complete matrix, archive inspection and checksum checks. See the [release guide](docs/wiki/architecture/updates-and-releases.md) for package contracts and rollback.
 
 ## How to Use
 
@@ -178,11 +90,15 @@ Pull requests to `master` and manual runs with `dry_run` check both clients with
 
 | Action | Shortcut / Command |
 | --- | --- |
+| Find a shortcut | `F1` or `Ctrl+?` |
 | Open or focus Velt | `Ctrl+Shift+Space` (configurable in **Settings → General**, or run `velt --show`) |
 | Start hidden in tray | `velt --background` |
+| Focus suggestions / return to the editor | `Alt+↓` / `Alt+↑` or `Shift+Tab` |
 | Send message / New line | `Enter` / `Shift+Enter` |
 | Dismiss menu, stop voice, or hide panel | `Escape` (closes menus/dialogs → stops dictation/speech/call → hides panel) |
 | Start / finish dictation | `Ctrl+Shift+V` (Linux/Windows) / `Cmd+Shift+V` (macOS) (configurable in **Settings → Voice**) |
+| New chat / Attach file | `Ctrl+N` / `Ctrl+O` or the equivalent with `Cmd` |
+| Open the full panel from quick entry | `Ctrl+J` / `Cmd+J` |
 | Start a call or bring it to the front from any app | `Ctrl+Alt+Space` (`Control+Option+Space` on macOS), `velt --call`, or the tray |
 | Open the call transcript | `Ctrl+J` / `Cmd+J` or **Transcript**. **Compact view** returns to the controls. |
 | Start / end Voice Call with Velt focused | `Ctrl+Shift+L` (Linux/Windows) / `Cmd+Shift+L` (macOS) |
@@ -195,9 +111,14 @@ Pull requests to `master` and manual runs with `dry_run` check both clients with
 
 > **Settings → General** lets you change the text and call shortcuts independently. Clear the call field and save to disable global voice activation. On Wayland, if the desktop cannot register a shortcut, assign `velt --show` or `velt --call` in the system keyboard settings.
 
+Use `velt --settings`, `--updates`, `--stop-mic` and `--quit` to control the resident app. On Wayland, pinning keeps the window open on focus loss. The compositor controls whether it appears above other windows.
+
+**New chat** keeps the previous conversation in memory until you replace or forget it. **Edit** copies a visible question to the draft. **Regenerate** asks for confirmation before requesting another answer. **Export** previews and saves only the selected question and response as Markdown.
+
 ### 3. Screenshots & attachments
 
 - Paste an image directly into the composer, drag and drop image or text files onto the panel, or click **Attach** to pick a file or pull image/text content from the clipboard.
+- Velt checks clipboard formats when the panel gains focus. On Wayland without an X11 bridge, the **Paste image** button remains available. Clipboard content is read only on an explicit paste or clipboard action.
 - Click an attached image chip to preview it at full resolution.
 - Paste long text as it is: what doesn't fit in the question (16,000 characters) is added as an attachment, up to 96 KiB, and sent whole with it.
 - Text files, up to 96 KiB each, are also sent whole. Later questions in the same chat send them again, so long files use more tokens; start a new chat when you no longer need them.
@@ -210,14 +131,20 @@ Pull requests to `master` and manual runs with `dry_run` check both clients with
    - **Automatic:** Uses hosted OpenAI or Anthropic search when available, otherwise falls back to Brave Search.
    - **Brave Search**, **Serper.dev**, **Exa**, or **Tavily:** Add a saved or session key for that provider and make sure **Function calling** is enabled on your connection.
 3. Turn search on or off with **Search** in the composer. If the connection has no way to search yet, the button opens the settings it needs.
-4. Ask normally in the composer—the footer displays the active search provider, and answers that query the web include clickable source links.
+4. Ask normally. Answers that query the web include clickable source links.
 
 ### 5. Quick Prompt Commands (`#`) & Skills (`/`)
 
 - **Quick commands (`#`):** Type `#` in the composer for fast one-shot text tasks (for example, `#toen epítome`, `#toes ...`, `#explain ...`, `#rewrite ...`, `#extend ...`, `#fix ...`, `#shorten ...`, `#define ...`). Commands run isolated with web search off by default for instant, concise output. Open **Settings → Commands** to edit built-ins (with 1-click Reset), disable them, pin a fast connection profile, import/export JSON, or add your own custom `#` commands.
 - **Skills (`/`):** Open **Settings → Skills** to create, edit, import, or delete multi-step `SKILL.md` workflows with optional Markdown reference files, and activate them via `/` or `@`.
 
+Choose **More actions** to search commands and clipboard actions. Type to filter, use the arrows to select and press Enter. You can clear a command from the draft by clicking its label.
+
+Use `/new` to start a chat and `/voice` when a call is available. Press Tab to complete a command and Enter to choose it. A zero-argument command can run immediately when confirmed with Enter.
+
 ### 6. Voice Mode (Fish Audio)
+
+The default call engine uses Fish recognition, your selected chat model and Fish synthesis. **Live 3** is an experimental option in voice settings. It uses a separate duplex connection and can bill for connected time, including silence. The microphone test runs locally. You can stop capture from the tray even when the panel is hidden.
 
 1. Open **Settings → Voice** and save your **Fish Audio** API key (stored securely in your OS credential store or session memory).
 2. Choose your TTS model:
@@ -239,5 +166,5 @@ Pull requests to `master` and manual runs with `dry_run` check both clients with
 - **Data locations:**
   - Settings & commands: OS application config directory (`$XDG_CONFIG_HOME/io.velt.desktop/{settings,commands}.json` on Linux, `~/Library/Application Support/io.velt.desktop/{settings,commands}.json` on macOS, `%APPDATA%\io.velt.desktop\{settings,commands}.json` on Windows).
   - Skills: `$XDG_DATA_HOME/io.velt.desktop/skills/` (default `~/.local/share/io.velt.desktop/skills/`) on Linux, `~/Library/Application Support/io.velt.desktop/skills/` on macOS, `%LOCALAPPDATA%\io.velt.desktop\skills\` on Windows.
-  - Portable executable (`_portable.exe`, or `--portable` / sibling `velt.portable`): stores `settings.json`, `skills\`, and WebView2 data in `velt-data\` next to the executable.
+  - Portable executable (`_portable.exe`, or `--portable` / sibling `velt.portable`): stores `settings.json`, `commands.json`, `command_usage.json` and `skills\` in `velt-data\` next to the executable.
   - API keys: OS credential store (Secret Service / macOS Keychain / Windows Credential Manager) unless set to session-only.

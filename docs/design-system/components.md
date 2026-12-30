@@ -1,6 +1,6 @@
 # Components & Interaction Patterns
 
-Component specifications and interaction rules for the `ui/` source in this checkout.
+The [native component map](../wiki/architecture/frontend-and-ux.md#component-map) links to GPUI implementations. This reference preserves the original design targets and earlier CSS and DOM examples for comparison.
 
 ---
 

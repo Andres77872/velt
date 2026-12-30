@@ -1,9 +1,8 @@
-//! The prototype has its own residency, shortcut and activation socket. Never send
-//! launch requests to the installed Velt process or take over its shortcut.
+//! One activation socket per profile, independent of the window lifetime.
+use crate::identity;
 use anyhow::{Context, Result, bail};
 use async_channel::{Receiver, Sender};
 use std::{
-    env,
     fs::{self, File},
     path::PathBuf,
 };
@@ -29,9 +28,12 @@ pub enum Launch {
 }
 
 impl Launch {
-    pub fn parse() -> Result<Option<Self>> {
-        let mut args = env::args().skip(1);
-        let mode = match args.next().as_deref() {
+    pub fn parse(argv: &[String]) -> Result<Option<Self>> {
+        let mut args = argv.iter().skip(1).map(String::as_str).filter(|s| {
+            *s != "--portable" && !s.starts_with("--activation-token=") && !s.starts_with("-psn_")
+        });
+        let name = identity::command();
+        let mode = match args.next() {
             None => Self::Panel,
             Some("--show") => Self::Quick,
             Some("--call") => Self::Call,
@@ -40,40 +42,82 @@ impl Launch {
             Some("--stop-mic") => Self::StopMic,
             Some("--background") => Self::Background,
             Some("--quit") => Self::Quit,
-            Some("--version" | "-V") => {
-                println!("velt-gpui {}", env!("VELT_GPUI_VERSION"));
+            Some("--version" | "-V" | "version") => {
+                let prefix = if identity::compat() { "" } else { "v" };
+                println!("{name} {prefix}{}", identity::VERSION);
+                return Ok(None);
+            }
+            Some("--font-license") => {
+                print!("{}", include_str!("../fonts/OFL.txt"));
                 return Ok(None);
             }
             Some("--help" | "-h") => {
+                let (quick, call) = if identity::compat() {
+                    (crate::storage::DEFAULT_QUICK, crate::storage::DEFAULT_CALL)
+                } else {
+                    (
+                        velt_core::config::DEFAULT_SHORTCUT,
+                        velt_core::config::DEFAULT_CALL_SHORTCUT,
+                    )
+                };
                 println!(
-                    "velt-gpui [--show | --call | --settings | --updates | --stop-mic | --background | --quit]\n\
+                    "{name} [--portable] [--show | --call | --settings | --updates | --stop-mic | --background | --quit | --font-license]\n\
                     Open the full panel, toggle quick entry, start hidden, or quit.\n\
-                    Default shortcuts: Ctrl+Shift+F12 for quick entry and Ctrl+Shift+F11 for a call."
+                    Default shortcuts: {quick} for quick entry and {call} for a call."
                 );
                 return Ok(None);
             }
-            Some(_) => bail!("Unknown option. See velt-gpui --help"),
+            Some(_) => bail!("Unknown option. See {name} --help"),
         };
         if args.next().is_some() {
-            bail!("Expected at most one option. See velt-gpui --help");
+            bail!("Expected at most one action. See {name} --help");
         }
         Ok(Some(mode))
     }
 }
 
+pub type Activation = (Launch, Option<String>);
+
+#[derive(Clone)]
+pub struct Launcher(Sender<Activation>);
+
+impl Launcher {
+    pub fn try_send(&self, mode: Launch) -> Result<(), async_channel::TrySendError<Activation>> {
+        self.0.try_send((mode, None))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn activate(&self, mode: Launch, token: Option<String>) {
+        let _ = self.0.try_send((mode, token.filter(|s| valid_token(s))));
+    }
+}
+
+fn valid_token(s: &str) -> bool {
+    !s.is_empty() && s.len() < 1024 && !s.contains('\0')
+}
+
 pub struct Instance {
     _lock: File,
-    pub launch: Sender<Launch>,
+    pub launch: Launcher,
     path: PathBuf,
-    pub requests: Receiver<Launch>,
+    pub requests: Receiver<Activation>,
 }
 
 impl Instance {
-    pub fn start(mode: Launch) -> Result<Option<Self>> {
+    pub fn start(mode: Launch, portable: Option<&std::path::Path>) -> Result<Option<Self>> {
+        // Keep the socket path short even on removable media with long paths.
+        let namespace = if let Some(root) = portable {
+            use std::hash::{DefaultHasher, Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            root.canonicalize()?.hash(&mut hasher);
+            format!("velt-{:016x}", hasher.finish())
+        } else {
+            identity::app_id().to_owned()
+        };
         let dir = dirs::runtime_dir()
             .or_else(dirs::cache_dir)
             .context("Missing runtime/cache directory")?
-            .join("io.velt.gpui");
+            .join(namespace);
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
@@ -90,7 +134,20 @@ impl Instance {
             Err(fs::TryLockError::WouldBlock) => {
                 if mode != Launch::Background {
                     #[cfg(unix)]
-                    UnixDatagram::unbound()?.send_to(&[mode as u8], &path)?;
+                    {
+                        let message = vec![mode as u8];
+                        #[cfg(target_os = "linux")]
+                        let message = {
+                            let mut bytes = message;
+                            if let Ok(token) = std::env::var("XDG_ACTIVATION_TOKEN")
+                                && valid_token(&token)
+                            {
+                                bytes.extend_from_slice(token.as_bytes());
+                            }
+                            bytes
+                        };
+                        UnixDatagram::unbound()?.send_to(&message, &path)?;
+                    }
                     #[cfg(windows)]
                     UnixStream::connect(&path)?.write_all(&[mode as u8])?;
                 }
@@ -113,9 +170,9 @@ impl Instance {
         let socket = UnixListener::bind(&path)?;
         let (tx, requests) = async_channel::bounded(8);
         if mode != Launch::Background {
-            tx.try_send(mode)?;
+            tx.try_send((mode, None))?;
         }
-        let launch = tx.clone();
+        let launch = Launcher(tx.clone());
         std::thread::Builder::new()
             .name("velt-activate".into())
             .spawn(move || {
@@ -131,9 +188,26 @@ impl Instance {
                         .unwrap_or(0);
                     Ok(count)
                 };
-                let mut message = [0; 2];
+                let mut message = [0; 1025];
                 while let Ok(n) = receive(&mut message) {
-                    let mode = match &message[..n] {
+                    // The first byte stays compatible with existing launchers.
+                    if n == 0 || n >= message.len() {
+                        continue;
+                    }
+                    let token = if n == 1 {
+                        None
+                    } else if cfg!(target_os = "linux") {
+                        let Ok(value) = std::str::from_utf8(&message[1..n]) else {
+                            continue;
+                        };
+                        if !valid_token(value) {
+                            continue;
+                        }
+                        Some(value.to_owned())
+                    } else {
+                        continue;
+                    };
+                    let mode = match &message[..1] {
                         [b] if *b == Launch::Quick as u8 => Launch::Quick,
                         [b] if *b == Launch::Panel as u8 => Launch::Panel,
                         [b] if *b == Launch::Quit as u8 => Launch::Quit,
@@ -143,7 +217,7 @@ impl Instance {
                         [b] if *b == Launch::StopMic as u8 => Launch::StopMic,
                         _ => continue,
                     };
-                    if tx.send_blocking(mode).is_err() {
+                    if tx.send_blocking((mode, token)).is_err() {
                         break;
                     }
                 }

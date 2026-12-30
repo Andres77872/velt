@@ -43,7 +43,7 @@ impl Playback {
                     .resize(self.pending.len().next_multiple_of(IN) + IN, 0);
             }
             let n = self.pending.len() / IN * IN;
-            for block in self.pending[..n].chunks_exact(IN) {
+            for block in self.pending.as_chunks::<IN>().0 {
                 let mut dest = [0; OUT];
                 resampler.resample_i16(block, &mut dest);
                 self.buffer.extend_from_slice(&dest);

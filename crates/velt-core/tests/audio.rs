@@ -65,7 +65,10 @@ fn audio_settings_and_fish_key_persist_without_exposing_secrets() {
     assert_eq!(view.fish_audio_key_state, "session");
     let raw_disk = std::fs::read_to_string(&path).unwrap();
     assert!(!raw_disk.contains("sk-fish-test-secret"));
-    assert_eq!(config.fish_audio_key().unwrap().as_str(), "sk-fish-test-secret");
+    assert_eq!(
+        config.fish_audio_key().unwrap().as_str(),
+        "sk-fish-test-secret"
+    );
 
     // Save persistent key + drama-3 settings
     let view = config
@@ -91,7 +94,10 @@ fn audio_settings_and_fish_key_persist_without_exposing_secrets() {
     assert_eq!(updated.audio.voice_id, "voice_123");
     assert!((updated.audio.tts_speed - 1.15).abs() < 1e-4);
     assert_eq!(updated.audio.dictation_mode, DictationMode::PushToTalk);
-    assert_eq!(updated.audio.dictation_shortcut, DictationShortcut::RightCtrl);
+    assert_eq!(
+        updated.audio.dictation_shortcut,
+        DictationShortcut::RightCtrl
+    );
     assert_eq!(updated.audio.dictation_silence_ms, 1200);
     assert!(!updated.audio.dictation_sounds);
 
@@ -99,7 +105,10 @@ fn audio_settings_and_fish_key_persist_without_exposing_secrets() {
     let reopened = Config::open(path.clone(), Box::new(MemoryVault::default())).unwrap();
     let reloaded = reopened.view();
     assert_eq!(reloaded.audio.dictation_mode, DictationMode::PushToTalk);
-    assert_eq!(reloaded.audio.dictation_shortcut, DictationShortcut::RightCtrl);
+    assert_eq!(
+        reloaded.audio.dictation_shortcut,
+        DictationShortcut::RightCtrl
+    );
     assert_eq!(reloaded.audio.dictation_silence_ms, 1200);
     assert!(!reloaded.audio.dictation_sounds);
 
@@ -150,7 +159,8 @@ fn assistant_lifecycle_and_turn_answer_lookup() {
         Box::new(MemoryVault::default()),
     )
     .unwrap();
-    let app = Arc::new(Assistant::new(config, Skills::new(dir.path().join("skills")), |_| {}).unwrap());
+    let app =
+        Arc::new(Assistant::new(config, Skills::new(dir.path().join("skills")), |_| {}).unwrap());
     let _rx = app.subscribe_lifecycle();
     assert_eq!(
         app.turn_answer("missing").unwrap_err().0.key,
@@ -182,7 +192,9 @@ async fn live_fish_audio_evaluation() {
         .await
         .expect_err("bogus Fish key must fail verification");
     assert_eq!(bad_err.0.key, "error.http_auth");
-    fish::test_key(&client, &key).await.expect("test_key failed");
+    fish::test_key(&client, &key)
+        .await
+        .expect("test_key failed");
     let catalog = fish::list_voices(&client, &key, "", Some("en"), false, true, 1)
         .await
         .expect("list_voices failed");
@@ -237,16 +249,12 @@ async fn live_fish_audio_evaluation() {
         voice_id: "nonexistent_voice_id_12345".into(),
         ..AudioSettings::default()
     };
-    let bad_voice_err = fish::tts_rest_stream(
-        &client,
-        &key,
-        &bad_voice_settings,
-        "Hello",
-        &cancel,
-        |_| true,
-    )
-    .await
-    .expect_err("invalid voice_id must fail");
+    let bad_voice_err =
+        fish::tts_rest_stream(&client, &key, &bad_voice_settings, "Hello", &cancel, |_| {
+            true
+        })
+        .await
+        .expect_err("invalid voice_id must fail");
     assert_eq!(bad_voice_err.0.key, "error.voice_not_found");
 
     // 3. Live WS TTS (wss://api.fish.audio/v1/tts/live) for s3-pro (ES), drama-3 (EN w/ cue), and s3-pro-free
@@ -340,10 +348,9 @@ async fn live_fish_audio_evaluation() {
     let pcm_en_16k = downsample_24_to_16(&captured_en_24k);
 
     // 4. Batch ASR (POST /v1/asr, transcribe-2-pro) — Spanish + English round-trip
-    for (label, pcm_16k, expected_word) in [
-        ("ES", &pcm_es_16k, "hola"),
-        ("EN", &pcm_en_16k, "hello"),
-    ] {
+    for (label, pcm_16k, expected_word) in
+        [("ES", &pcm_es_16k, "hola"), ("EN", &pcm_en_16k, "hello")]
+    {
         let t_asr = std::time::Instant::now();
         let wav_bytes = wav::encode_pcm16_wav(pcm_16k, CAPTURE_SAMPLE_RATE).unwrap();
         let transcript = fish::transcribe_wav(&client, &key, wav_bytes, None)
@@ -451,5 +458,7 @@ async fn live_fish_audio_evaluation() {
             "expected committed transcript from transcribe-stream-2 [{label}]"
         );
     }
-    eprintln!("[LIVE] ALL 5 FISH AUDIO ENDPOINTS (EN + ES, AUTO + PTT, S3-PRO + DRAMA-3 + FREE) PASSED!");
+    eprintln!(
+        "[LIVE] ALL 5 FISH AUDIO ENDPOINTS (EN + ES, AUTO + PTT, S3-PRO + DRAMA-3 + FREE) PASSED!"
+    );
 }

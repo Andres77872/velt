@@ -35,10 +35,10 @@ pub struct DetectedInstall {
     pub endpoint_override: Option<String>,
 }
 
-/// GPUI and the WebView client share release metadata, never an executable.
+/// The standard package and compatibility download use separate archive layouts.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Client {
-    Tauri,
+    Standard,
     Gpui,
 }
 
@@ -249,7 +249,13 @@ impl UpdaterService {
                 let _ = self.assistant.config.record_update_check(checked_at);
                 let remote_version = manifest.version.to_string();
                 let published = match self.client {
-                    Client::Tauri => true,
+                    Client::Standard => standard_asset(&remote_version, self.detected.kind)
+                        .is_some_and(|(platform, name)| {
+                            manifest
+                                .velt_assets
+                                .get(platform)
+                                .is_some_and(|files| files.contains(&name))
+                        }),
                     Client::Gpui => gpui_asset(&remote_version).is_some_and(|(platform, name)| {
                         manifest
                             .gpui_assets
@@ -490,7 +496,7 @@ impl UpdaterService {
         }
     }
 
-    pub fn prepare_restart(&self) -> Result<()> {
+    pub fn prepare_restart(&self) -> Result<PathBuf> {
         let ready = {
             let inner = self.inner.lock().unwrap();
             matches!(inner.state, UpdateStatus::ReadyToRestart { .. })
@@ -498,8 +504,23 @@ impl UpdaterService {
         if !ready {
             return Err(Error::message("error.update_unsupported"));
         }
+        // Capture the installation path before exec. The previous executable may
+        // already have been unlinked by the atomic update.
+        let path = match self.detected.target.as_ref() {
+            Some(UpdateTarget::AppImage(path) | UpdateTarget::GpuiBinary(path)) => path,
+            Some(UpdateTarget::QuickInstall { binary, .. }) => binary,
+            None => return Err(Error::message("error.update_unsupported")),
+        };
         let _ = self.assistant.stop();
-        Ok(())
+        Ok(path.clone())
+    }
+
+    pub fn download_url(&self, version: &str) -> Option<String> {
+        let (_, name) = match self.client {
+            Client::Gpui => gpui_asset(version),
+            Client::Standard => standard_asset(version, self.detected.kind),
+        }?;
+        asset_download_url(version, &name)
     }
 
     pub fn release_url(&self) -> String {
@@ -591,9 +612,27 @@ fn gpui_asset_for(version: &str, os: &str, arch: &str) -> Option<(&'static str, 
     ))
 }
 
-pub fn gpui_download_url(version: &str) -> Option<String> {
-    let (_, name) = gpui_asset(version)?;
-    asset_download_url(version, &name)
+fn standard_asset(version: &str, kind: InstallKind) -> Option<(&'static str, String)> {
+    standard_asset_for(version, kind, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn standard_asset_for(
+    version: &str,
+    kind: InstallKind,
+    os: &str,
+    arch: &str,
+) -> Option<(&'static str, String)> {
+    let (platform, _) = gpui_asset_for(version, os, arch)?;
+    let extension = match kind {
+        InstallKind::LinuxAppImage => ".AppImage",
+        InstallKind::LinuxDeb => ".deb",
+        InstallKind::MacOsApp => ".dmg",
+        InstallKind::WindowsNsis => "_setup.exe",
+        InstallKind::WindowsQuickInstall | InstallKind::WindowsZip => ".zip",
+        InstallKind::WindowsPortable => "_portable.exe",
+        _ => ".tar.gz",
+    };
+    Some((platform, format!("velt_{version}_{platform}{extension}")))
 }
 
 #[cfg(test)]
@@ -602,13 +641,40 @@ mod tests {
     use velt_core::update::parse_latest_manifest;
 
     #[test]
+    fn standard_download_keeps_the_installed_package_and_storage_mode() {
+        // Exact public filenames from v0.1.12, under the native catalog's
+        // assets.velt key. The archive and standalone EXE use different data directories.
+        let manifest = parse_latest_manifest(br#"{"version":"0.1.12","assets":{"velt":{"linux_amd64":["velt_0.1.12_linux_amd64.deb","velt_0.1.12_linux_amd64.AppImage","velt_0.1.12_linux_amd64.tar.gz"],
+            "darwin_amd64":["velt_0.1.12_darwin_amd64.dmg","velt_0.1.12_darwin_amd64.tar.gz"],
+            "darwin_arm64":["velt_0.1.12_darwin_arm64.dmg","velt_0.1.12_darwin_arm64.tar.gz"],
+            "windows_amd64":["velt_0.1.12_windows_amd64_setup.exe","velt_0.1.12_windows_amd64_portable.exe","velt_0.1.12_windows_amd64.zip"]}}}"#).unwrap();
+        use InstallKind::*;
+        for (os, arch, kind, slot) in [
+            ("linux", "x86_64", LinuxDeb, 0),
+            ("linux", "x86_64", LinuxAppImage, 1),
+            ("linux", "x86_64", LinuxQuickInstall, 2),
+            ("linux", "x86_64", LinuxPortable, 2),
+            ("macos", "x86_64", MacOsApp, 0),
+            ("macos", "aarch64", MacOsApp, 0),
+            ("windows", "x86_64", WindowsNsis, 0),
+            ("windows", "x86_64", WindowsPortable, 1),
+            ("windows", "x86_64", WindowsZip, 2),
+            ("windows", "x86_64", WindowsQuickInstall, 2),
+        ] {
+            let (platform, name) =
+                standard_asset_for(&manifest.version.to_string(), kind, os, arch).unwrap();
+            assert_eq!(name, manifest.velt_assets[platform][slot]);
+        }
+    }
+
+    #[test]
     fn gpui_offers_only_its_own_release_for_the_current_platform() {
         // scripts/release-assets.py catalog for a desktop build, plus the
         // legacy Linux-only manifest accepted by the previous updater.
         let current = parse_latest_manifest(br#"{
             "version":"0.1.1",
             "assets":{
-                "tauri":{"linux_amd64":["velt_0.1.1_linux_amd64.tar.gz"]},
+                "velt":{"linux_amd64":["velt_0.1.1_linux_amd64.tar.gz"]},
                 "gpui":{
                     "linux_amd64":["velt_0.1.1_linux_amd64_gpui","velt_0.1.1_linux_amd64_gpui.tar.gz"],
                     "darwin_arm64":["velt_0.1.1_darwin_arm64_gpui.dmg","velt_0.1.1_darwin_arm64_gpui.tar.gz"],

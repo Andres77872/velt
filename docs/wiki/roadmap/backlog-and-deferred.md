@@ -1,8 +1,6 @@
 # Open Backlog & Deferred Blueprints
 
-Consolidated inventory of **unimplemented roadmap features**, **preserved architectural blueprints**, and **tracked minor gaps** across packaging/signing, persistence, protocols, audio, and UI/UX.
-
-> For the active Phases 0–4 Voice Call latency & Voice+Text integration roadmap, see [Voice Call Optimization & Voice+Text Integration](voice-call-optimization.md).
+> **Historical backlog.** This preserves previous proposals, including the former web host and draft signing plan. The original paths and commands below are historical references. Use the current [release guide](../architecture/updates-and-releases.md), [voice guide](../architecture/voice-and-audio.md) and [migration record](../../281226_interfaz_nativa_velt/MIGRACION_GPUI.md) for the native application.
 
 ---
 

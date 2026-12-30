@@ -164,11 +164,8 @@ pub fn decode_asr_server_frame(bytes: &[u8]) -> Result<AsrRealtimeEvent> {
         },
         "turn_resumed" => AsrRealtimeEvent::TurnResumed,
         "committed" => {
-            let is_user = raw.user_turn
-                && raw
-                    .turn_kind
-                    .as_deref()
-                    .is_none_or(|kind| kind == "user");
+            let is_user =
+                raw.user_turn && raw.turn_kind.as_deref().is_none_or(|kind| kind == "user");
             AsrRealtimeEvent::Committed {
                 text: clean_asr_text(&raw.text),
                 user_turn: is_user,

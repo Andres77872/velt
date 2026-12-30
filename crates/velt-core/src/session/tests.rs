@@ -77,9 +77,8 @@ async fn openrouter_recovers_empty_synthesis_without_repeating_search() {
         )
         .unwrap();
     let profile_id = view.selected_profile;
-    let app = Arc::new(
-        Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap(),
-    );
+    let app =
+        Arc::new(Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap());
     let question = "Please look up the latest Rust release and cite the source.";
     let searched = completed_turn(&app, &profile_id, question).await;
     assert_eq!(searched.answer, "Release details [S1].");
@@ -104,9 +103,7 @@ async fn openrouter_recovers_empty_synthesis_without_repeating_search() {
     let requests = mock_http::take_requests();
     let bodies: Vec<Value> = requests
         .iter()
-        .map(|request| {
-            serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap()
-        })
+        .map(|request| serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap())
         .collect();
     assert_eq!(
         bodies[0]["messages"].as_array().unwrap().last().unwrap()["content"],
@@ -524,9 +521,8 @@ async fn openrouter_probe_connection_retries_empty_stream_and_maps_402_credits()
 
     let root = tempfile::tempdir().unwrap();
     let config = Config::open(root.path().join("settings.json"), Box::new(SessionVault)).unwrap();
-    let app = Arc::new(
-        Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap(),
-    );
+    let app =
+        Arc::new(Assistant::new(config, Skills::new(root.path().join("skills")), |_| {}).unwrap());
     let draft: Profile = serde_json::from_value(json!({
         "name": "OpenRouter",
         "provider": "open_router",
@@ -553,7 +549,11 @@ async fn openrouter_probe_connection_retries_empty_stream_and_maps_402_credits()
     assert_eq!(first_body["stream"], true);
     assert_eq!(second_body["stream"], false);
 
-    mock_http::install_with_status(&[(MODEL_URL, 402, r#"{"error":{"message":"Insufficient credits"}}"#)]);
+    mock_http::install_with_status(&[(
+        MODEL_URL,
+        402,
+        r#"{"error":{"message":"Insufficient credits"}}"#,
+    )]);
     let err = app
         .test_connection_draft(draft, Some(Secret::new("sk-or-fixture".into())), false)
         .await
@@ -1221,7 +1221,10 @@ async fn hash_command_executes_one_shot_isolated_without_search_or_followups_and
 
     let cmd_body = json_body(&requests[1]);
     assert_eq!(cmd_body["model"], "fixture/fast-mini");
-    assert!(cmd_body.get("tools").is_none(), "web_search must be stripped");
+    assert!(
+        cmd_body.get("tools").is_none(),
+        "web_search must be stripped"
+    );
     let cmd_messages = cmd_body["messages"].as_array().unwrap();
     assert_eq!(
         cmd_messages.len(),

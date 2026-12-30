@@ -75,7 +75,8 @@ impl Assistant {
             let (profile, profile_name) = match command.profile_id.as_deref() {
                 Some(override_id) => match self.config.profile(override_id) {
                     Ok(overridden) => {
-                        let label = (override_id != ask.profile_id).then(|| overridden.name.clone());
+                        let label =
+                            (override_id != ask.profile_id).then(|| overridden.name.clone());
                         (overridden, label)
                     }
                     Err(_) => (self.config.profile(&ask.profile_id)?, None),

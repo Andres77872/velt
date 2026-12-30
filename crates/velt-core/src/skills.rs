@@ -245,8 +245,7 @@ impl Skills {
                 text.as_bytes(),
             )?;
         }
-        fs::rename(staging.path(), &destination)
-            .map_err(|_| Error::message("error.export_finish"))
+        fs::rename(staging.path(), &destination).map_err(|_| Error::message("error.export_finish"))
     }
 
     fn summary(&self, meta: Metadata, markdown: &str, enabled: bool) -> SkillSummary {

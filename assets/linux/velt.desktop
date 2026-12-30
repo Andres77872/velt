@@ -1,0 +1,27 @@
+[Desktop Entry]
+Type=Application
+Name=Velt
+Comment=Keyboard-first desktop assistant
+Comment[es]=Asistente de escritorio con atajos de teclado
+Exec=velt
+Icon=velt
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.velt.desktop
+Categories=Utility;
+Actions=Quick;Call;Settings;
+
+[Desktop Action Quick]
+Name=Quick entry
+Name[es]=Entrada rápida
+Exec=velt --show
+
+[Desktop Action Call]
+Name=Start a voice call
+Name[es]=Iniciar una llamada de voz
+Exec=velt --call
+
+[Desktop Action Settings]
+Name=Settings
+Name[es]=Configuración
+Exec=velt --settings

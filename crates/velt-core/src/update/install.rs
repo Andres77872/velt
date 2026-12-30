@@ -7,7 +7,7 @@ pub fn is_dir_writable(dir: &Path) -> bool {
 }
 
 /// Accept only the dedicated Linux x86-64 executable, after checksum verification.
-/// A source build, symlink, WebView install or renamed package is never an update target.
+/// A source build, symlink, standard install or renamed package is never an update target.
 pub fn install_gpui_bytes(target_path: &Path, bytes: &[u8]) -> Result<()> {
     let home = std::env::var_os("HOME")
         .map(std::path::PathBuf::from)

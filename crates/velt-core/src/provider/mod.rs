@@ -12,10 +12,10 @@ pub(crate) use request::without_bound_reasoning;
 pub use request::{
     assistant_text, body, body_with_options, body_with_voice, instructions, tool_result,
 };
-pub(crate) use types::{MAX_FAREWELL_CHARS, evidence_json};
 pub use types::{
     Call, CatalogModel, Citation, Evidence, Input, ModelSupport, Reply, Signal, Tool, ToolChoice,
 };
+pub(crate) use types::{MAX_FAREWELL_CHARS, evidence_json};
 
 use crate::{
     Error, Result,
