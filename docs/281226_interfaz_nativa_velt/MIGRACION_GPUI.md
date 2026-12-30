@@ -4,7 +4,7 @@
 
 **Una sola interfaz de escritorio.** Las cuatro compilaciones parten de la aplicación Rust [`velt`](../../native/Cargo.toml). Se conservan las descargas `_gpui` para que los usuarios del prototipo puedan actualizar sin mover sus datos. El producto principal y esas descargas utilizan el mismo código y el mismo motor gráfico. Windows también compila la variante portátil.
 
-El punto de partida fue [`30d5b62`](https://github.com/Andres77872/velt/commit/30d5b6299f9138f99f81f24848cbe749ae6a5667). El [run 52628895732](https://github.com/Andres77872/velt/actions/runs/52628895732) corresponde al flujo anterior de [v0.1.12](https://github.com/Andres77872/velt/releases/tag/v0.1.12). No se ha publicado esta migración ni se ha ejecutado su flujo en GitHub. Las descargas públicas siguen dependiendo de la versión publicada.
+El punto de partida fue [`30d5b62`](https://github.com/Andres77872/velt/commit/30d5b6299f9138f99f81f24848cbe749ae6a5667). El [run 52628895732](https://github.com/Andres77872/velt/actions/runs/52628895732) corresponde al flujo anterior de [v0.1.12](https://github.com/Andres77872/velt/releases/tag/v0.1.12). El nuevo flujo [se detuvo al preparar los paquetes de macOS para v0.1.13](#empaquetado-de-macos-en-la-ejecución-52653168940).
 
 ## Qué cambia para quien ya usa Velt
 
@@ -118,6 +118,22 @@ La compilación de la máquina de desarrollo utiliza símbolos de glibc 2.43. Lo
 ```sh
 (cd target/release && sha256sum -c velt_0.1.1_linux_amd64_checksums.txt)
 ```
+
+## Empaquetado de macOS en la ejecución 52653168940
+
+El [push de `a75f756`](https://github.com/Andres77872/velt/actions/runs/52653168940) del 30 de diciembre de 2026 UTC inició la publicación de v0.1.13. Según la [guía de publicación](../wiki/architecture/updates-and-releases.md), cada arquitectura de macOS debe generar dos DMG y dos archivos tar.gz. [Apple Silicon](https://github.com/Andres77872/velt/actions/runs/52653168940/job/162943228019) e [Intel](https://github.com/Andres77872/velt/actions/runs/52653168940/job/162943228021) superaron 165 pruebas cada una, con cinco omitidas, y terminaron la compilación optimizada. En ambos casos, el paso 11 terminó con `args[@]: unbound variable` antes de ejecutar el empaquetador de Python. [Linux](https://github.com/Andres77872/velt/actions/runs/52653168940/job/162943228013) y [Windows](https://github.com/Andres77872/velt/actions/runs/52653168940/job/162943227966) subieron sus artefactos. GitHub omitió `verify` y `publish`.
+
+El [bloque introducido en `0c00c26`](https://github.com/Andres77872/velt/blob/0c00c268dce7b4e413a68c3dade3c4f6f0a4f3a9/.github/workflows/release.yml#L211-L220) activa `set -u` y deja `args=()` vacío salvo en Windows, donde añade `--portable`. El `/bin/bash` de ambos Mac abortó al expandir `"${args[@]}"`. [Bash 4.4 cambió el tratamiento de los arrays vacíos con `nounset`](https://tiswww.case.edu/php/chet/bash/CHANGES).
+
+El [paso corregido](../../.github/workflows/release.yml#L208-L221) mueve la opción obligatoria `--version "$VELT_VERSION"` al array `args` para que siempre tenga contenido. Mantiene `set -u` y reserva `--portable` para Windows.
+
+### Revisión de compatibilidad
+
+- **Bash y configuración.** En Linux se extrajeron del YAML los cuatro bloques que ejecutan los Mac. Pasaron el análisis de sintaxis con Bash 3.2.57 y 5.3.9. Al aislar la expansión de los argumentos del empaquetador, Bash 3.2.57 reprodujo el error original. Con la corrección ambos intérpretes pasaron la versión una sola vez y seleccionaron los argumentos previstos para los cuatro destinos. También pasaron `actionlint` con ShellCheck y `scripts/verify-native.py`.
+- **Paquetes reales.** Con Bash 3.2.57, Python 3.13 y el ejecutable local Linux 0.1.1 se generaron los cinco paquetes de Linux y pasaron las comprobaciones de instalación del workflow. El verificador actual ensambló por separado las 18 descargas oficiales de [v0.1.12](https://github.com/Andres77872/velt/releases/tag/v0.1.12) y reprodujo el archivo de sumas SHA-256 original.
+- **macOS.** Las [dos etiquetas de GitHub](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) coinciden con sus arquitecturas. La ejecución anterior firmó y empaquetó GPUI en las mismas imágenes para [Apple Silicon](https://github.com/Andres77872/velt/actions/runs/52628895732/job/162862528564) e [Intel](https://github.com/Andres77872/velt/actions/runs/52628895732/job/162862528843). Con 7-Zip se inspeccionaron los cuatro DMG de v0.1.12 y se comprobó el enlace a `/Applications`. Cada ejecutable Mach-O y su `Info.plist` coincidieron con el tar correspondiente. Bash 3.2 encontró las dos aplicaciones en los tar extraídos, incluido el nombre `Velt GPUI.app` con espacio. Se revisaron las opciones de [montaje y desmontaje](https://manp.gs/mac/1/hdiutil), [verificación de firma](https://manp.gs/mac/1/codesign) y [lectura de metadatos](https://manp.gs/mac/8/PlistBuddy).
+
+Falta ejecutar en ambos Mac la revisión corregida para comprobar la firma, el montaje y la ejecución de los paquetes nuevos. La opción `dry_run` permite hacerlo sin publicar. [Reintentar la ejecución fallida conserva la revisión original](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
 
 ## Verificación antes de publicar
 

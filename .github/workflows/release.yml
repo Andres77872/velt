@@ -211,13 +211,14 @@ jobs:
           set -euo pipefail
           cargo build --locked --release -p velt --target "$TARGET"
           binary="target/$TARGET/release/velt"
-          args=()
+          # With set -u, macOS Bash 3.2 rejects expansion of an empty array.
+          args=(--version "$VELT_VERSION")
           if [[ "$RUNNER_OS" == Windows ]]; then
             binary="$binary.exe"
             args+=(--portable "$RUNNER_TEMP/velt-portable.exe")
           fi
           python scripts/release-assets.py package --platform "$PLATFORM" \
-            --binary "$binary" --version "$VELT_VERSION" "${args[@]}"
+            --binary "$binary" "${args[@]}"
 
       - name: Verify installed Linux package contents and CLI
         if: runner.os == 'Linux'
