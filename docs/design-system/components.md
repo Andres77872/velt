@@ -1,6 +1,30 @@
 # Components & Interaction Patterns
 
-The [native component map](../wiki/architecture/frontend-and-ux.md#component-map) links to GPUI implementations. This reference preserves the original design targets and earlier CSS and DOM examples for comparison.
+The [native component map](../wiki/architecture/frontend-and-ux.md#component-map) links to GPUI implementations.
+
+## Current native components
+
+| Component | Pattern |
+| --- | --- |
+| **Quick entry** | One editor row with its controls below. No title bar or footer. |
+| **Editor** | **+** and search on the left. Model, microphone, call and send on the right. The focused editor uses a `control` boundary without a halo. |
+| **Ready screen** | One question, the editor and up to four suggested actions as rows with an icon and their `#` command. |
+| **Menus** | Open next to the editor and size to their content. The highlighted row uses `raised`. A count or hint appears only when it helps. |
+| **Conversation** | The question sits in a neutral bubble. The answer has no container. One line reports progress and then the elapsed time. |
+| **Answer actions** | Icons with a tooltip and an accessible name. Copy turns into a check mark. |
+| **Failure** | A `well` card that names the problem and offers the recovery as a button. |
+| **Dialog** | A compact card over a `scrim`, with the recommended action on the right. A permanent action uses `bad`. The export preview uses the wide variant. |
+| **Notice** | One line above the editor with an optional action, such as **Previous chat** after starting a new one. |
+| **Settings** | A sidebar with seven sections that becomes an icon rail in a narrow window. The header holds the title, back and close. |
+| **Settings rows** | Boxed groups with a label, an optional explanation and one control at the right. Libraries show a switch and put the remaining actions behind “…”. |
+| **Save bar** | Appears after a change with “Unsaved changes” and **Save**. Editors always show it. Language, appearance and switches apply at once. |
+| **Call** | Phase, model and caption beside round icon buttons. Hang up is the only red one. |
+
+Build a button from the helpers in [style.rs](../../native/src/style.rs): `button` for icons, `labelled` when the text is visible, `primary` for the recommended action and `filled` for another ground. Settings add `secondary`, `danger`, `toggle`, `option` and `segments` in [settings.rs](../../native/src/panel/settings.rs).
+
+## Original design targets
+
+The sections below keep the targets and the CSS and DOM examples of the earlier web interface for comparison.
 
 ---
 

@@ -70,7 +70,7 @@ cargo build --release --locked -p velt
 
 Choose Linux packages with `--bundles deb,appimage,tar`. The optional `--bundles rpm` requires `rpmbuild`. On macOS use `--bundles app,dmg,tar`. On Windows use `-Bundles nsis,zip,portable`. Local packages go to `target/release/bundle`. The AppImage tools are downloaded on demand and verified against the digests in [package_linux.py](scripts/package_linux.py).
 
-Use `./scripts/gpui.sh` to open the separate compatibility profile on Linux. `./scripts/install-gpui.sh` installs its launcher for the current user. Measure a build with `python3 scripts/compare-linux.py --wayland --services --frames` on GNOME. Add `--baseline /path/to/previous/velt` to compare against a local executable. The benchmark uses a private desktop and virtual audio, checks GitHub for updates and sends no voice to a provider.
+Use `./scripts/gpui.sh` to open the separate compatibility profile on Linux. `./scripts/install-gpui.sh` installs its launcher for the current user. Measure a build with `python3 scripts/compare-linux.py --wayland --services --frames` on GNOME. Add `--baseline /path/to/previous/velt` to compare against a local executable that shares this palette and layout. The frame probe recognizes the panel by its colors. The benchmark uses a private desktop and virtual audio, checks GitHub for updates and sends no voice to a provider.
 
 ### Release verification
 
@@ -84,7 +84,7 @@ The [workflow](.github/workflows/release.yml) runs the four native targets for P
 2. Choose **OpenAI**, **Anthropic**, **OpenRouter**, or **OpenAI-compatible**.
 3. Enter your API key (saved to the OS credential store by default, or enable **Use for this session** to keep it in memory until you quit).
 4. Click **Load models** and pick one, or type a model ID. Picking a model turns on the capabilities it is known to support (images, function calling, provider web search).
-5. Check **Model capabilities**, which you can always change, use **Test connection** to verify, and click **Save connection**.
+5. Check **Model capabilities**, which you can always change, use **Test connection** to verify, and click **Save**.
 
 ### 2. Everyday shortcuts & controls
 
@@ -95,6 +95,7 @@ The [workflow](.github/workflows/release.yml) runs the four native targets for P
 | Start hidden in tray | `velt --background` |
 | Focus suggestions / return to the editor | `Alt+↓` / `Alt+↑` or `Shift+Tab` |
 | Send message / New line | `Enter` / `Shift+Enter` |
+| Move between controls / activate one | `Tab` or `Shift+Tab` / `Enter` or `Space` |
 | Dismiss menu, stop voice, or hide panel | `Escape` (closes menus/dialogs → stops dictation/speech/call → hides panel) |
 | Start / finish dictation | `Ctrl+Shift+V` (Linux/Windows) / `Cmd+Shift+V` (macOS) (configurable in **Settings → Voice**) |
 | New chat / Attach file | `Ctrl+N` / `Ctrl+O` or the equivalent with `Cmd` |
@@ -117,8 +118,8 @@ Use `velt --settings`, `--updates`, `--stop-mic` and `--quit` to control the res
 
 ### 3. Screenshots & attachments
 
-- Paste an image directly into the composer, drag and drop image or text files onto the panel, or click **Attach** to pick a file or pull image/text content from the clipboard.
-- Velt checks clipboard formats when the panel gains focus. On Wayland without an X11 bridge, the **Paste image** button remains available. Clipboard content is read only on an explicit paste or clipboard action.
+- Paste an image directly into the composer, drag and drop image or text files onto the panel, or click **+** (**Add context**) to pick a file, take an image or text from the clipboard, or add a skill.
+- Velt checks clipboard formats when the panel gains focus. On Wayland without an X11 bridge, choose **+ → Clipboard image**. Clipboard content is read only on an explicit paste or clipboard action.
 - Click an attached image chip to preview it at full resolution.
 - Paste long text as it is: what doesn't fit in the question (16,000 characters) is added as an attachment, up to 96 KiB, and sent whole with it.
 - Text files, up to 96 KiB each, are also sent whole. Later questions in the same chat send them again, so long files use more tokens; start a new chat when you no longer need them.
@@ -130,7 +131,7 @@ Use `velt --settings`, `--updates`, `--stop-mic` and `--quit` to control the res
 2. Select a search provider:
    - **Automatic:** Uses hosted OpenAI or Anthropic search when available, otherwise falls back to Brave Search.
    - **Brave Search**, **Serper.dev**, **Exa**, or **Tavily:** Add a saved or session key for that provider and make sure **Function calling** is enabled on your connection.
-3. Turn search on or off with **Search** in the composer. If the connection has no way to search yet, the button opens the settings it needs.
+3. Turn search on or off with the globe button in the composer. Its label shows the current state. If the connection has no way to search yet, the button opens the settings it needs.
 4. Ask normally. Answers that query the web include clickable source links.
 
 ### 5. Quick Prompt Commands (`#`) & Skills (`/`)

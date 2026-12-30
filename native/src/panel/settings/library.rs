@@ -241,394 +241,494 @@ impl Panel {
         self.reload_library(cx);
     }
 
-    pub(super) fn back_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.action("back", self.t("cmd.back"), false).on_click(
-            cx.listener(|this, _, w, cx| this.navigate(Destination::Tab(this.form().tab), w, cx)),
-        )
+    /// Buttons for the whole section, beside its title.
+    pub(super) fn library_actions(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
+        let bar = row().flex_shrink_0().gap(px(4.));
+        match self.form().tab {
+            Tab::Connections => bar.child(
+                self.secondary("new-profile", self.t("connection.new"))
+                    .on_click(cx.listener(|this, _, w, cx| this.new_connection(w, cx))),
+            ),
+            Tab::Commands => bar
+                .child(
+                    p.button("import", self.t("cmd.import"))
+                        .child(icon("download", 16.))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.library_files(Files::ImportCommands, w, cx)
+                        })),
+                )
+                .child(
+                    p.button("export", self.t("cmd.export"))
+                        .child(icon("upload", 16.))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.library_files(Files::ExportCommands, w, cx)
+                        })),
+                )
+                .child(
+                    self.secondary("new-command", self.t("cmd.new"))
+                        .on_click(cx.listener(|this, _, w, cx| this.edit_command(None, w, cx))),
+                ),
+            Tab::Skills => bar
+                .child(
+                    p.button("import", self.t("skill.import"))
+                        .child(icon("download", 16.))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.library_files(Files::ImportSkill, w, cx)
+                        })),
+                )
+                .child(
+                    self.secondary("new-skill", self.t("skill.new")).on_click(
+                        cx.listener(|this, _, w, cx| this.edit_skill(None, false, w, cx)),
+                    ),
+                ),
+            _ => bar,
+        }
+    }
+
+    /// The row opens the editor. The menu and the switch are separate targets.
+    #[allow(clippy::too_many_arguments)]
+    fn library_row(
+        &self,
+        index: usize,
+        key: String,
+        content: Div,
+        name: &str,
+        enabled: bool,
+        more: Vec<Stateful<Div>>,
+        edit: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        toggle: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette;
+        let open = self.form().open.as_ref() == Some(&key);
+        let switch = self.t(if enabled {
+            "cmd.enabled"
+        } else {
+            "cmd.disabled"
+        });
+        column()
+            .w_full()
+            .child(
+                row()
+                    .w_full()
+                    .gap(px(2.))
+                    .child(
+                        p.control(("edit", index), format!("{} {name}", self.t("cmd.edit")))
+                            .flex_1()
+                            .min_w_0()
+                            .h_auto()
+                            .min_h(px(38.))
+                            .px(px(10.))
+                            .py(px(5.))
+                            .justify_start()
+                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(14.))
+                            .child(content.flex_1().min_w_0())
+                            .on_click(cx.listener(move |this, _, w, cx| edit(this, w, cx))),
+                    )
+                    .child(
+                        p.button(("more", index), self.t("app.more_options"))
+                            .aria_expanded(open)
+                            .when(open, |b| b.bg(p.raised).text_color(p.text))
+                            .child(icon("ellipsis", 16.))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let form = this.edit();
+                                form.open = (!open).then(|| key.clone());
+                                form.confirm = None;
+                                this.notice = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        p.button(("enable", index), format!("{name} · {switch}"))
+                            .role(Role::Switch)
+                            .aria_toggled(enabled.into())
+                            .px(px(8.))
+                            .child(p.switch(enabled))
+                            .on_click(cx.listener(move |this, _, w, cx| toggle(this, w, cx))),
+                    ),
+            )
+            .when(open, |d| d.child(line().gap(px(2.)).children(more)))
+            .into_any_element()
     }
 
     pub(super) fn commands_screen(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
         let f = self.form();
         if let Some(command) = &f.command {
-            return stack()
-                .child(line().child(self.back_button(cx)))
-                .child(self.field("slug", "cmd.slug_label"))
-                .child(self.field("description", "cmd.description_label"))
-                .child(self.field("aliases", "cmd.aliases_label"))
-                .child(self.field("hint", "cmd.arg_hint_label"))
-                .child(self.t("cmd.prompt_label"))
-                .child(
-                    Textarea::new(f.body.as_ref().unwrap()).aria_label(self.t("cmd.prompt_label")),
-                )
-                .child(self.hint(self.t("cmd.prompt_helper")))
-                .child(self.check(
-                    "cmd.requires_input",
-                    command.requires_input,
-                    cx,
-                    |this, _, _| {
-                        let c = this.edit().command.as_mut().unwrap();
-                        c.requires_input = !c.requires_input;
-                    },
-                ))
-                .child(self.check(
-                    "cmd.allow_search",
-                    command.web_search == CommandWebSearch::Inherit,
-                    cx,
-                    |this, _, _| {
-                        let c = this.edit().command.as_mut().unwrap();
-                        c.web_search = if c.web_search == CommandWebSearch::Off {
-                            CommandWebSearch::Inherit
-                        } else {
-                            CommandWebSearch::Off
-                        };
-                    },
-                ))
-                .child(self.check(
-                    "cmd.include_history",
-                    command.context_mode == ContextMode::Thread,
-                    cx,
-                    |this, _, _| {
-                        let c = this.edit().command.as_mut().unwrap();
-                        c.context_mode = if c.context_mode == ContextMode::Thread {
-                            ContextMode::Isolated
-                        } else {
-                            ContextMode::Thread
-                        };
-                    },
-                ))
-                .child(self.t("cmd.profile_override"))
-                .child(
-                    line()
-                        .child(
-                            self.action(
-                                "no-override",
-                                self.t("cmd.profile_active"),
-                                command.profile_id.is_none(),
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.edit().command.as_mut().unwrap().profile_id = None;
-                                cx.notify();
-                            })),
-                        )
-                        .children(self.settings.profiles.iter().enumerate().map(|(i, p)| {
-                            let id = p.profile.id.clone();
-                            self.action(
-                                ("override", i),
-                                p.profile.name.clone(),
-                                command.profile_id.as_ref() == Some(&id),
-                            )
-                            .on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    this.edit().command.as_mut().unwrap().profile_id =
-                                        Some(id.clone());
-                                    cx.notify();
-                                },
-                            ))
+            return self.command_editor(command, cx);
+        }
+        let q = f.value("filter", cx).to_lowercase();
+        let row_for = |i: usize, c: &CommandView, cx: &mut Context<Self>| {
+            let builtin = c.origin == CommandOrigin::Builtin;
+            let (editing, copy) = (c.clone(), c.clone());
+            let (slug, id, other) = (c.slug.clone(), c.id.clone(), c.id.clone());
+            let enable = !c.enabled;
+            let confirmation = format!("cmd-{other}");
+            let mut more = vec![];
+            if c.enabled {
+                more.push(
+                    p.labelled(("use-cmd", i), self.t("cmd.use"))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.dismiss(w, cx);
+                            this.command(&slug, w, cx);
                         })),
                 );
-        }
-        stack()
-            .child(
-                line()
-                    .child(
-                        self.primary("new-command", "cmd.new")
-                            .on_click(cx.listener(|this, _, w, cx| this.edit_command(None, w, cx))),
+            }
+            more.push(
+                p.labelled(("duplicate", i), self.t("cmd.duplicate"))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let mut duplicate = copy.clone();
+                        duplicate.slug.clear();
+                        duplicate.aliases.clear();
+                        this.edit_command(Some(duplicate), w, cx);
+                        this.edit().command.as_mut().unwrap().id = None;
+                    })),
+            );
+            if !builtin || c.modified {
+                more.push(
+                    self.danger(
+                        ("remove", i),
+                        self.t(if builtin { "cmd.reset" } else { "cmd.delete" }),
+                        &confirmation,
                     )
-                    .child(self.action("import", self.t("cmd.import"), false).on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.library_files(Files::ImportCommands, w, cx)
-                        }),
-                    ))
-                    .child(self.action("export", self.t("cmd.export"), false).on_click(
-                        cx.listener(|this, _, w, cx| {
-                            this.library_files(Files::ExportCommands, w, cx)
-                        }),
-                    )),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.confirm_action(confirmation.clone(), cx) {
+                            return;
+                        }
+                        let commands = &this.engine.assistant.commands;
+                        this.library_action(
+                            if builtin {
+                                commands.reset(&other)
+                            } else {
+                                commands.delete(&other)
+                            },
+                            cx,
+                        );
+                    })),
+                );
+            }
+            let content = row()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .w(px(96.))
+                        .flex_shrink_0()
+                        .truncate()
+                        .font_weight(FontWeight::MEDIUM)
+                        .when(c.enabled, |d| d.text_color(p.text))
+                        .child(format!("#{}", c.slug)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(13.))
+                        .child(c.description.clone()),
+                )
+                .when(builtin && c.modified, |d| {
+                    d.child(div().text_size(px(12.)).child(self.t("cmd.badge_modified")))
+                });
+            self.library_row(
+                i,
+                c.id.clone(),
+                content,
+                &format!("#{}", c.slug),
+                c.enabled,
+                more,
+                move |this, w, cx| this.edit_command(Some(editing.clone()), w, cx),
+                move |this, _, cx| {
+                    this.library_action(this.engine.assistant.commands.toggle(&id, enable), cx)
+                },
+                cx,
             )
-            .child(self.field("filter", "cmd.filter_label"))
-            .children(
-                self.commands
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| {
-                        let q = f.value("filter", cx).to_lowercase();
-                        c.slug.contains(&q)
-                            || c.aliases.iter().any(|a| a.contains(&q))
-                            || c.description.to_lowercase().contains(&q)
-                    })
-                    .map(|(i, c)| {
-                        let editing = c.clone();
-                        let copy = c.clone();
-                        let slug = c.slug.clone();
-                        let id = c.id.clone();
-                        let enable = !c.enabled;
-                        let other = id.clone();
-                        let builtin = c.origin == CommandOrigin::Builtin;
-                        column()
-                            .gap(px(6.))
-                            .flex_shrink_0()
-                            .pt(px(7.))
-                            .border_t_1()
-                            .border_color(self.palette.border)
-                            .child(format!("#{} · {}", c.slug, c.description))
-                            .child(
-                                line()
-                                    .child(
-                                        self.action(("edit", i), self.t("cmd.edit"), false)
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                this.edit_command(Some(editing.clone()), w, cx)
-                                            })),
-                                    )
-                                    .when(!enable, |row| {
-                                        row.child(
-                                            self.action(("use-cmd", i), self.t("cmd.use"), false)
-                                                .on_click(cx.listener(move |this, _, w, cx| {
-                                                    this.dismiss(w, cx);
-                                                    this.command(&slug, w, cx);
-                                                })),
-                                        )
-                                    })
-                                    .child(
-                                        self.action(
-                                            ("duplicate", i),
-                                            self.t("cmd.duplicate"),
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, w, cx| {
-                                                let mut duplicate = copy.clone();
-                                                duplicate.slug.clear();
-                                                duplicate.aliases.clear();
-                                                this.edit_command(Some(duplicate), w, cx);
-                                                this.edit().command.as_mut().unwrap().id = None;
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        self.action(
-                                            ("enable", i),
-                                            self.t(if enable {
-                                                "cmd.enable"
-                                            } else {
-                                                "cmd.disable"
-                                            }),
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.library_action(
-                                                    this.engine
-                                                        .assistant
-                                                        .commands
-                                                        .toggle(&id, enable),
-                                                    cx,
-                                                )
-                                            }),
-                                        ),
-                                    )
-                                    .when(!builtin || c.modified, |v| {
-                                        v.child(
-                                            self.action(
-                                                ("remove", i),
-                                                self.t(if builtin {
-                                                    "cmd.reset"
-                                                } else {
-                                                    "cmd.delete"
-                                                }),
-                                                false,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, _, cx| {
-                                                    if !this
-                                                        .confirm_action(format!("cmd-{other}"), cx)
-                                                    {
-                                                        return;
-                                                    }
-                                                    let commands = &this.engine.assistant.commands;
-                                                    this.library_action(
-                                                        if builtin {
-                                                            commands.reset(&other)
-                                                        } else {
-                                                            commands.delete(&other)
-                                                        },
-                                                        cx,
-                                                    );
-                                                }),
-                                            ),
-                                        )
-                                    }),
-                            )
-                    }),
+        };
+        let mut custom = vec![];
+        let mut builtin = vec![];
+        for (i, c) in self.commands.iter().enumerate() {
+            if !(c.slug.contains(&q)
+                || c.aliases.iter().any(|a| a.contains(&q))
+                || c.description.to_lowercase().contains(&q))
+            {
+                continue;
+            }
+            let row = row_for(i, c, cx);
+            if c.origin == CommandOrigin::Builtin {
+                builtin.push(row);
+            } else {
+                custom.push(row);
+            }
+        }
+        let empty = custom.is_empty() && builtin.is_empty();
+        stack()
+            .when(self.commands.len() > 8, |v| {
+                v.child(self.input("filter", "cmd.filter_label"))
+            })
+            .when(empty, |v| v.child(self.hint(self.t("help.empty"))))
+            .when(!custom.is_empty(), |v| {
+                v.child(self.section("cmd.section_custom", custom))
+            })
+            .when(!builtin.is_empty(), |v| {
+                v.child(self.section("cmd.section_builtin", builtin))
+            })
+            .child(
+                self.hint(self.t("cmd.settings_subtitle"))
+                    .text_size(px(12.)),
+            )
+    }
+
+    fn command_editor(&self, command: &SaveCommandInput, cx: &mut Context<Self>) -> Div {
+        let options = vec![
+            self.toggle(
+                "cmd.requires_input",
+                self.t("cmd.requires_input_detail"),
+                command.requires_input,
+                cx,
+                |this, _, _| {
+                    let c = this.edit().command.as_mut().unwrap();
+                    c.requires_input = !c.requires_input;
+                },
+            ),
+            self.toggle(
+                "cmd.allow_search",
+                self.t("cmd.allow_search_detail"),
+                command.web_search == CommandWebSearch::Inherit,
+                cx,
+                |this, _, _| {
+                    let c = this.edit().command.as_mut().unwrap();
+                    c.web_search = if c.web_search == CommandWebSearch::Off {
+                        CommandWebSearch::Inherit
+                    } else {
+                        CommandWebSearch::Off
+                    };
+                },
+            ),
+            self.toggle(
+                "cmd.include_history",
+                self.t("cmd.include_history_detail"),
+                command.context_mode == ContextMode::Thread,
+                cx,
+                |this, _, _| {
+                    let c = this.edit().command.as_mut().unwrap();
+                    c.context_mode = if c.context_mode == ContextMode::Thread {
+                        ContextMode::Isolated
+                    } else {
+                        ContextMode::Thread
+                    };
+                },
+            ),
+        ];
+        let mut routes = vec![self.option(
+            "no-override",
+            self.t("cmd.profile_active"),
+            "",
+            command.profile_id.is_none(),
+            cx,
+            |this, _, _| this.edit().command.as_mut().unwrap().profile_id = None,
+        )];
+        routes.extend(self.settings.profiles.iter().enumerate().map(|(i, item)| {
+            let id = item.profile.id.clone();
+            self.option(
+                ("override", i),
+                item.profile.name.clone(),
+                item.profile.model.clone(),
+                command.profile_id.as_ref() == Some(&id),
+                cx,
+                move |this, _, _| {
+                    this.edit().command.as_mut().unwrap().profile_id = Some(id.clone());
+                },
+            )
+        }));
+        stack()
+            .child(self.field("slug", "cmd.slug_label"))
+            .child(self.field("description", "cmd.description_label"))
+            .child(self.markdown_field("cmd.prompt_label", "cmd.prompt_helper"))
+            .child(self.field("aliases", "cmd.aliases_label"))
+            .child(self.field("hint", "cmd.arg_hint_label"))
+            .child(self.section("cmd.options_heading", options))
+            .child(self.section("cmd.profile_override", routes))
+    }
+
+    pub(super) fn markdown_field(&self, label: &'static str, help: &'static str) -> Div {
+        column()
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(6.))
+            .child(self.label(label))
+            .child(
+                Textarea::new(self.form().body.as_ref().unwrap())
+                    .aria_label(self.t(label))
+                    .bg(self.palette.layer)
+                    .text_size(px(14.)),
+            )
+            .child(self.hint(self.t(help)).text_size(px(12.)))
+    }
+
+    fn skill_references(&self, skill: &SkillSummary, cx: &mut Context<Self>) -> Div {
+        let source = skill.name.clone();
+        let rows = skill
+            .references
+            .iter()
+            .enumerate()
+            .map(|(i, file)| {
+                let (name, reference) = (skill.name.clone(), file.clone());
+                let confirmation = format!("ref-{name}-{file}");
+                self.entry(
+                    file.clone(),
+                    "",
+                    self.danger(
+                        ("ref", i),
+                        self.t("skill.reference_remove")
+                            .replace("{name}", "")
+                            .trim()
+                            .to_owned(),
+                        &confirmation,
+                    )
+                    .aria_label(self.t("skill.reference_remove").replace("{name}", file))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.confirm_action(confirmation.clone(), cx) {
+                            let skills = &this.engine.assistant.skills;
+                            this.library_action(skills.remove_reference(&name, &reference), cx);
+                        }
+                    })),
+                )
+            })
+            .collect::<Vec<_>>();
+        column()
+            .w_full()
+            .flex_shrink_0()
+            .items_start()
+            .gap(px(8.))
+            .child(if rows.is_empty() {
+                self.label("skill.references_heading")
+                    .text_color(self.palette.muted)
+            } else {
+                self.section("skill.references_heading", rows)
+            })
+            .child(
+                self.secondary("add-reference", self.t("native.reference_title"))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.library_files(Files::Reference(source.clone()), w, cx)
+                    })),
             )
     }
 
     pub(super) fn skills_screen(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette;
         let f = self.form();
         if let Some((name, _)) = &f.skill {
             let skill = self.skills.iter().find(|s| s.name == *name);
-            let source = name.clone();
             return self
                 .skill_editor(!name.is_empty(), cx)
-                .when_some(skill, |v, s| {
-                    v.child(self.heading("skill.references_heading"))
-                        .child(
-                            line().child(
-                                self.action(
-                                    "add-reference",
-                                    self.t("native.reference_title"),
-                                    false,
-                                )
-                                .on_click(cx.listener(
-                                    move |this, _, w, cx| {
-                                        this.library_files(Files::Reference(source.clone()), w, cx)
-                                    },
-                                )),
-                            ),
-                        )
-                        .children(s.references.iter().enumerate().map(|(i, file)| {
-                            let name = s.name.clone();
-                            let file = file.clone();
-                            self.action(("ref", i), format!("×  {file}"), false)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this.confirm_action(format!("ref-{name}-{file}"), cx) {
-                                        this.library_action(
-                                            this.engine
-                                                .assistant
-                                                .skills
-                                                .remove_reference(&name, &file),
-                                            cx,
-                                        );
-                                    }
-                                }))
-                        }))
-                });
+                .when_some(skill, |v, s| v.child(self.skill_references(s, cx)));
         }
-        stack()
-            .child(
-                line()
-                    .child(self.primary("new-skill", "skill.new").on_click(
-                        cx.listener(|this, _, w, cx| this.edit_skill(None, false, w, cx)),
-                    ))
+        if self.skills.is_empty() {
+            return stack().child(
+                column()
+                    .w_full()
+                    .items_center()
+                    .gap(px(10.))
+                    .pt(px(64.))
+                    .px(px(40.))
+                    .text_center()
+                    .text_color(p.muted)
+                    .child(icon("book-open", 22.))
+                    .child(div().max_w(px(320.)).child(self.t("skill.empty"))),
+            );
+        }
+        let q = f.value("filter", cx).to_lowercase();
+        let rows = self
+            .skills
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.name.contains(&q) || s.description.to_lowercase().contains(&q))
+            .map(|(i, s)| {
+                let name = s.name.clone();
+                let (activate, duplicate, export, remove, toggle) = (
+                    name.clone(),
+                    name.clone(),
+                    name.clone(),
+                    name.clone(),
+                    name.clone(),
+                );
+                let enable = !s.enabled;
+                let confirmation = format!("skill-{remove}");
+                let mut more = vec![];
+                if s.enabled {
+                    more.push(p.labelled(("use-skill", i), self.t("skill.use")).on_click(
+                        cx.listener(move |this, _, w, cx| {
+                            this.skill = Some(activate.clone());
+                            this.references.clear();
+                            this.dismiss(w, cx);
+                        }),
+                    ));
+                }
+                more.extend([
+                    p.labelled(("duplicate-skill", i), self.t("skill.duplicate"))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.edit_skill(Some(&duplicate), true, w, cx)
+                        })),
+                    p.labelled(("export", i), self.t("skill.export"))
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            this.library_files(Files::ExportSkill(export.clone()), w, cx)
+                        })),
+                    self.danger(("remove", i), self.t("skill.delete"), &confirmation)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.confirm_action(confirmation.clone(), cx) {
+                                let app = &this.engine.assistant;
+                                this.library_action(
+                                    app.skills
+                                        .delete(&remove)
+                                        .and_then(|_| app.config.remove_skill_state(&remove)),
+                                    cx,
+                                );
+                            }
+                        })),
+                ]);
+                let content = column()
                     .child(
-                        self.action("import", self.t("skill.import"), false)
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.library_files(Files::ImportSkill, w, cx)
-                            })),
-                    ),
-            )
-            .when(self.skills.is_empty(), |v| {
-                v.child(self.hint(self.t("skill.empty")))
+                        div()
+                            .truncate()
+                            .when(s.enabled, |d| d.text_color(p.text))
+                            .child(s.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(12.))
+                            .child(s.description.clone()),
+                    );
+                self.library_row(
+                    i,
+                    s.name.clone(),
+                    content,
+                    &s.name,
+                    s.enabled,
+                    more,
+                    move |this, w, cx| this.edit_skill(Some(&name), false, w, cx),
+                    move |this, _, cx| {
+                        let result = this
+                            .engine
+                            .assistant
+                            .config
+                            .set_skill_enabled(&toggle, enable);
+                        this.library_action(result, cx)
+                    },
+                    cx,
+                )
             })
-            .child(self.field("filter", "app.filter_skills"))
-            .children(
-                self.skills
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| {
-                        let q = f.value("filter", cx).to_lowercase();
-                        s.name.contains(&q) || s.description.to_lowercase().contains(&q)
-                    })
-                    .map(|(i, s)| {
-                        let name = s.name.clone();
-                        let duplicate = name.clone();
-                        let activate = name.clone();
-                        let toggle = name.clone();
-                        let export = name.clone();
-                        let remove = name.clone();
-                        let enable = !s.enabled;
-                        column()
-                            .gap(px(5.))
-                            .flex_shrink_0()
-                            .child(s.name.clone())
-                            .child(self.hint(s.description.clone()))
-                            .child(
-                                line()
-                                    .child(
-                                        self.action(("edit", i), self.t("skill.edit"), false)
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                this.edit_skill(Some(&name), false, w, cx)
-                                            })),
-                                    )
-                                    .when(!enable, |row| {
-                                        row.child(
-                                            self.action(
-                                                ("use-skill", i),
-                                                self.t("skill.use"),
-                                                false,
-                                            )
-                                            .on_click(
-                                                cx.listener(move |this, _, w, cx| {
-                                                    this.skill = Some(activate.clone());
-                                                    this.references.clear();
-                                                    this.dismiss(w, cx);
-                                                }),
-                                            ),
-                                        )
-                                    })
-                                    .child(
-                                        self.action(
-                                            ("duplicate-skill", i),
-                                            self.t("skill.duplicate"),
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, w, cx| {
-                                                this.edit_skill(Some(&duplicate), true, w, cx)
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        self.action(
-                                            ("toggle", i),
-                                            self.t(if enable {
-                                                "skill.enable"
-                                            } else {
-                                                "skill.disable"
-                                            }),
-                                            false,
-                                        )
-                                        .on_click(
-                                            cx.listener(move |this, _, _, cx| {
-                                                this.library_action(
-                                                    this.engine
-                                                        .assistant
-                                                        .config
-                                                        .set_skill_enabled(&toggle, enable),
-                                                    cx,
-                                                )
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        self.action(("export", i), self.t("skill.export"), false)
-                                            .on_click(cx.listener(move |this, _, w, cx| {
-                                                this.library_files(
-                                                    Files::ExportSkill(export.clone()),
-                                                    w,
-                                                    cx,
-                                                )
-                                            })),
-                                    )
-                                    .child(
-                                        self.action(("remove", i), self.t("skill.delete"), false)
-                                            .text_color(self.palette.bad)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if this
-                                                    .confirm_action(format!("skill-{remove}"), cx)
-                                                {
-                                                    let app = &this.engine.assistant;
-                                                    this.library_action(
-                                                        app.skills.delete(&remove).and_then(|_| {
-                                                            app.config.remove_skill_state(&remove)
-                                                        }),
-                                                        cx,
-                                                    );
-                                                }
-                                            })),
-                                    ),
-                            )
-                    }),
-            )
+            .collect::<Vec<_>>();
+        stack()
+            .when(self.skills.len() > 8, |v| {
+                v.child(self.input("filter", "app.filter_skills"))
+            })
+            .child(if rows.is_empty() {
+                self.hint(self.t("help.empty"))
+            } else {
+                self.section("", rows)
+            })
     }
 
     fn confirm_action(&mut self, id: String, cx: &mut Context<Self>) -> bool {

@@ -47,6 +47,13 @@ pub(super) struct Review {
     discard: Option<Choice>,
 }
 
+impl Review {
+    /// Exported Markdown needs a wider measure than a short question.
+    pub(super) fn wide(&self) -> bool {
+        self.preview.is_some()
+    }
+}
+
 fn destination(profile: &Profile) -> String {
     let service = match profile.provider {
         Provider::OpenAi => "OpenAI",
@@ -123,7 +130,7 @@ impl Panel {
         self.reading = false;
         self.notice = None;
         self.review = Some(review);
-        self.feed_focus.focus(w, cx);
+        self.dialog_focus.focus(w, cx);
         cx.notify();
     }
 
@@ -141,8 +148,35 @@ impl Panel {
             primary: ("app.save", Action::SaveForm(to.clone())),
             discard: Some(("app.discard_changes", Action::DiscardForm(to))),
         });
-        self.feed_focus.focus(w, cx);
+        self.dialog_focus.focus(w, cx);
         cx.notify();
+    }
+
+    /// Return the keyboard to what was in use behind the dialog.
+    pub(super) fn close_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.review = None;
+        if self.form.is_some() {
+            self.feed_focus.focus(w, cx);
+        } else {
+            self.focus(w, cx);
+        }
+        cx.notify();
+    }
+
+    fn decide(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
+        self.close_review(w, cx);
+        self.apply_action(action, w, cx);
+    }
+
+    /// Enter accepts the highlighted choice while no other button has the focus.
+    /// Deleting always needs its own button.
+    pub(super) fn confirm_review(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(review) = &self.review
+            && !matches!(review.primary.1, Action::Forget)
+        {
+            let action = review.primary.1.clone();
+            self.decide(action, w, cx);
+        }
     }
 
     pub(super) fn review_view(&self, review: &Review, cx: &mut Context<Self>) -> Div {
@@ -152,72 +186,90 @@ impl Panel {
         } else {
             "app.cancel"
         });
-        let choice = |id: &'static str, (label, action): &Choice, cx: &mut Context<Self>| {
-            let action = action.clone();
-            p.button(id, self.t(label))
-                .px(px(12.))
-                .child(self.t(label))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    this.review = None;
-                    this.focus(w, cx);
-                    this.apply_action(action.clone(), w, cx);
-                    cx.notify();
-                }))
-        };
         column()
-            .size_full()
-            .p(px(22.))
-            .gap(px(14.))
-            .child(
-                div()
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.t(review.title)),
-            )
+            .w_full()
+            .min_h_0()
             .child(
                 column()
                     .id("review-content")
-                    .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .gap(px(14.))
-                    .child(div().flex_shrink_0().child(review.details.clone()))
+                    .px(px(20.))
+                    .pt(px(18.))
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(16.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.t(review.title)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(14.))
+                            .text_color(p.muted)
+                            .child(review.details.clone()),
+                    )
                     .when_some(review.preview.clone(), |v, markdown| {
                         v.child(
                             div()
-                                .bg(p.layer)
-                                .rounded(px(10.))
+                                .id("review-preview")
+                                .mt(px(6.))
+                                .max_h(px(230.))
+                                .overflow_y_scroll()
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.border)
+                                .rounded(px(8.))
                                 .p(px(12.))
                                 .flex_shrink_0()
                                 .font_family("Geist Mono")
-                                .text_size(px(13.))
+                                .text_size(px(12.))
                                 .child(markdown),
                         )
                     }),
             )
             .child(
                 row()
+                    .flex_shrink_0()
                     .flex_wrap()
                     .justify_end()
-                    .gap(px(6.))
+                    .px(px(16.))
+                    .pt(px(16.))
+                    .pb(px(16.))
+                    .gap(px(8.))
                     .when_some(review.discard.as_ref(), |row, item| {
-                        row.child(choice("discard", item, cx).text_color(p.bad))
+                        let action = item.1.clone();
+                        row.child(
+                            p.labelled("discard", self.t(item.0))
+                                .ml(px(-6.))
+                                .text_color(p.bad)
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    this.decide(action.clone(), w, cx)
+                                })),
+                        )
+                        .child(div().flex_1())
                     })
                     .child(
-                        p.button("review-cancel", cancel)
+                        p.labelled("review-cancel", cancel)
                             .px(px(12.))
-                            .child(cancel)
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.review = None;
-                                this.focus(w, cx);
-                                cx.notify();
-                            })),
+                            .bg(p.raised)
+                            .text_color(p.text)
+                            .on_click(cx.listener(|this, _, w, cx| this.close_review(w, cx))),
                     )
-                    .child(
-                        choice("review-confirm", &review.primary, cx)
-                            .bg(p.primary)
-                            .text_color(p.ink),
-                    ),
+                    .child({
+                        let (label, action) = review.primary.clone();
+                        let label = self.t(label);
+                        if matches!(action, Action::Forget) {
+                            p.filled("review-confirm", label, p.bad).child(label)
+                        } else {
+                            p.primary("review-confirm", label)
+                        }
+                        .on_click(
+                            cx.listener(move |this, _, w, cx| this.decide(action.clone(), w, cx)),
+                        )
+                    }),
             )
     }
 
@@ -254,6 +306,11 @@ impl Panel {
             return;
         }
         let previous = self.session.previous_chat.is_some();
+        // Previous chat undoes this, so a question here would only add a step.
+        if !previous && self.session.active_id.is_none() {
+            self.change_chat(ChatChange::New, w, cx);
+            return;
+        }
         let mut details = self.t("chat.start_detail").to_owned();
         if previous {
             details.push('\n');
@@ -447,7 +504,8 @@ impl Panel {
         self.engine.audio.on_new_chat(&self.engine.host);
         self.accept_change(result, window, cx);
         let previous = self.engine.editors.borrow_mut().previous.take();
-        let (saved, restore, message) = match change {
+        let started = matches!(change, ChatChange::New);
+        let (saved, restore, message): (_, _, String) = match change {
             ChatChange::New => (Some(before), None, self.t("chat.previous_saved").into()),
             ChatChange::Restore { keep_current } => (
                 keep_current.then_some(before),
@@ -472,13 +530,16 @@ impl Panel {
             }
         };
         self.engine.editors.borrow_mut().previous = saved;
-        self.notice = Some(
-            if restore.is_some_and(|editor| self.apply_editor(editor, cx)) {
-                self.t("chat.restore_skill").into()
-            } else {
-                message.into()
-            },
-        );
+        let skill_lost = restore.is_some_and(|editor| self.apply_editor(editor, cx));
+        let mut notice: Notice = if skill_lost {
+            self.t("chat.restore_skill").into()
+        } else {
+            message.into()
+        };
+        if started && self.session.previous_chat.is_some() {
+            notice.action = Some(Recovery::PreviousChat);
+        }
+        self.notice = Some(notice);
         cx.notify();
     }
 

@@ -5,6 +5,22 @@ pub(super) struct Choice {
     key: String,
     label: String,
     detail: String,
+    icon: Option<&'static str>,
+}
+
+/// The icons a command can name are limited to the ones Velt ships.
+pub(super) fn glyph(command: &CommandView) -> &'static str {
+    match command.icon.as_str() {
+        "languages" => "languages",
+        "lightbulb" => "lightbulb",
+        "sparkles" => "sparkles",
+        "maximize-2" => "maximize-2",
+        "check" => "check",
+        "minimize-2" => "minimize-2",
+        "book-open" => "book-open",
+        "pencil" => "pencil",
+        _ => "terminal",
+    }
 }
 
 pub(super) fn command_label(command: &CommandView, language: Language) -> String {
@@ -75,22 +91,24 @@ impl Panel {
                     key: cmd.slug.clone(),
                     label: format!("#{}", cmd.slug),
                     detail: command_label(cmd, self.settings.language),
+                    icon: Some(glyph(cmd)),
                 })
                 .collect(),
             Some(Menu::Skills | Menu::Attach) => {
                 let context = self.menu == Some(Menu::Attach);
                 let mut choices = vec![];
                 if context {
-                    for (key, label) in [
-                        (":file", "context.file"),
-                        (":image", "context.clipboard_image"),
-                        (":text", "context.clipboard_text"),
+                    for (key, label, icon) in [
+                        (":file", "context.file", "paperclip"),
+                        (":image", "context.clipboard_image", "image"),
+                        (":text", "context.clipboard_text", "clipboard-type"),
                     ] {
                         if self.t(label).to_lowercase().contains(&query) {
                             choices.push(Choice {
                                 key: key.into(),
                                 label: self.t(label).into(),
                                 detail: String::new(),
+                                icon: Some(icon),
                             });
                         }
                     }
@@ -111,10 +129,22 @@ impl Panel {
                                 format!("/{}", s.name)
                             },
                             detail: s.description.clone(),
+                            icon: Some("book-open"),
                         }),
                 );
+                if context && self.t("app.manage_skills").to_lowercase().contains(&query) {
+                    choices.push(Choice {
+                        key: ":skills".into(),
+                        label: self.t("app.manage_skills").into(),
+                        detail: String::new(),
+                        icon: Some("settings-2"),
+                    });
+                }
                 if !context {
-                    for (name, label) in [("new", "command.new"), ("voice", "command.voice")] {
+                    for (name, label, icon) in [
+                        ("new", "command.new", "square-pen"),
+                        ("voice", "command.voice", "phone"),
+                    ] {
                         if name == "voice"
                             && (self.profile().is_none()
                                 || self.settings.fish_audio_key_state == "missing"
@@ -128,6 +158,7 @@ impl Panel {
                                 key: format!(":{name}"),
                                 label: format!("/{name}"),
                                 detail: self.t(label).into(),
+                                icon: Some(icon),
                             });
                         }
                     }
@@ -142,6 +173,7 @@ impl Panel {
                     key: v.profile.id.clone(),
                     label: v.profile.name.clone(),
                     detail: v.profile.model.clone(),
+                    icon: (v.profile.id == self.settings.selected_profile).then_some("check"),
                 })
                 .collect(),
             _ => vec![],
@@ -184,6 +216,7 @@ impl Panel {
                     ":text" => self.attach_clipboard(false, window, cx),
                     ":new" => self.review_new(window, cx),
                     ":voice" => self.start_call(window, cx),
+                    ":skills" => self.settings_tab(Tab::Skills, window, cx),
                     _ => {}
                 }
             }
@@ -214,7 +247,9 @@ impl Panel {
         self.set_text(format!("#{slug} {rest}"), window, cx);
     }
 
-    pub(super) fn suggestions(&self, cx: &mut Context<Self>) -> Div {
+    /// The commands used most recently, or a few common tasks on a first visit.
+    /// Each row shows the text that starts it from the keyboard.
+    pub(super) fn suggestions(&self, height: Pixels, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let mut commands = self
             .commands
@@ -232,54 +267,58 @@ impl Panel {
                 },
             )
         });
-        row()
-            .gap(px(6.))
-            .mt(px(10.))
-            .flex_wrap()
+        let count = if height < px(430.) {
+            0
+        } else if height < px(500.) {
+            2
+        } else {
+            4
+        };
+        let item = |id: ElementId, glyph, label: String, hint: Option<String>| {
+            p.control(id, label.clone())
+                .w_full()
+                .h(px(34.))
+                .px(px(10.))
+                .gap(px(10.))
+                .justify_start()
+                .font_weight(FontWeight::NORMAL)
+                .text_size(px(14.))
+                .child(icon(glyph, 15.))
+                .child(div().flex_1().min_w_0().truncate().child(label))
+                .children(hint.map(|h| div().text_size(px(12.)).child(h)))
+        };
+        column()
+            .w_full()
+            .gap(px(1.))
             .children(
                 commands
                     .into_iter()
-                    .take(2)
+                    .take(count)
                     .enumerate()
                     .map(|(i, command)| {
-                        let label = command_label(command, self.settings.language);
                         let slug = command.slug.clone();
-                        let glyph = match command.icon.as_str() {
-                            "languages" => "languages",
-                            "book-open" => "book-open",
-                            "check" => "check",
-                            "pencil" => "pencil",
-                            "minimize-2" => "minimize-2",
-                            _ => "terminal",
-                        };
-                        p.button(("command", i), label.clone())
-                            .rounded_full()
-                            .bg(p.layer)
-                            .border_1()
-                            .border_color(p.control)
-                            .px(px(10.))
-                            .h(px(32.))
-                            .max_w_full()
-                            .child(icon(glyph, 14.).text_color(p.accent))
-                            .child(div().truncate().child(label))
-                            .on_click(cx.listener(move |this, _, w, cx| this.command(&slug, w, cx)))
+                        item(
+                            ("command", i).into(),
+                            glyph(command),
+                            command_label(command, self.settings.language),
+                            Some(format!("#{slug}")),
+                        )
+                        .on_click(cx.listener(move |this, _, w, cx| this.command(&slug, w, cx)))
                     }),
             )
             .child(
-                p.button("more", self.t("cmd.more_actions"))
-                    .rounded_full()
-                    .bg(p.layer)
-                    .border_1()
-                    .border_color(p.control)
-                    .px(px(10.))
-                    .h(px(32.))
-                    .child(icon("plus", 14.).text_color(p.accent))
-                    .child(self.t("cmd.more_actions"))
-                    .on_click(cx.listener(|this, _, w, cx| this.open_actions(w, cx))),
+                item(
+                    "more".into(),
+                    "ellipsis",
+                    self.t("cmd.more_actions").into(),
+                    None,
+                )
+                .on_click(cx.listener(|this, _, w, cx| this.open_actions(w, cx))),
             )
     }
 
-    pub(super) fn menu_view(&self, cx: &mut Context<Self>) -> Div {
+    /// Choices sit next to the editor and leave the conversation in view.
+    pub(super) fn menu_view(&self, fill: bool, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let models = self.menu == Some(Menu::Models);
         let title = self.t(if models {
@@ -300,53 +339,74 @@ impl Panel {
         } else {
             self.t("help.empty")
         };
-        column()
-            .flex_1()
-            .min_h_0()
+        let list = p
+            .floating()
             .w_full()
-            .px(px(24.))
-            .pb(px(12.))
-            .gap(px(6.))
+            .min_h_0()
+            .max_h(px(276.))
+            .p(px(5.))
             .child(
-                row()
-                    .justify_between()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title)
-                    .child(
-                        p.button("close", self.t("key.close"))
-                            .child(icon("x", 14.))
-                            .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
-                    ),
+                div()
+                    .flex_shrink_0()
+                    .px(px(9.))
+                    .pt(px(4.))
+                    .pb(px(5.))
+                    .text_color(p.muted)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(title),
             )
             .child(
                 column()
                     .id("options")
+                    .role(Role::ListBox)
+                    .aria_label(title)
                     .track_focus(&self.feed_focus)
                     .overflow_y_scroll()
                     .track_scroll(&self.menu_scroll)
                     .flex_1()
                     .min_h_0()
                     .w_full()
-                    .gap(px(3.))
                     .when(options.is_empty(), |d| {
-                        d.child(div().text_color(p.muted).child(empty))
+                        d.child(
+                            div()
+                                .px(px(9.))
+                                .pb(px(8.))
+                                .text_size(px(13.))
+                                .text_color(p.muted)
+                                .child(empty),
+                        )
                     })
                     .children(options.into_iter().enumerate().map(|(i, choice)| {
-                        p.button(("choice", i), choice.label.clone())
+                        let detailed = !choice.detail.is_empty();
+                        p.control(("choice", i), choice.label.clone())
+                            .role(Role::ListBoxOption)
+                            .aria_selected(i == self.selected)
+                            .w_full()
+                            .px(px(9.))
+                            .gap(px(10.))
                             .justify_start()
-                            .px(px(10.))
-                            .gap(px(12.))
-                            .when(i == self.selected, |b| {
-                                b.bg(p.selected).text_color(p.accent)
+                            .font_weight(FontWeight::NORMAL)
+                            .when(i == self.selected, |b| b.bg(p.raised).text_color(p.text))
+                            .child(match choice.icon {
+                                Some(name) => icon(name, 15.)
+                                    .when(models, |i| i.text_color(p.accent))
+                                    .into_any_element(),
+                                None => div().size(px(15.)).flex_shrink_0().into_any_element(),
                             })
                             .child(
                                 div()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .max_w(relative(0.5))
+                                    .flex_shrink_0()
+                                    .text_color(p.text)
+                                    .font_weight(FontWeight::MEDIUM)
                                     .truncate()
+                                    // A shared column keeps the descriptions aligned.
+                                    .when(detailed, |d| d.w(relative(0.24)))
                                     .child(choice.label),
                             )
-                            .child(div().flex_1().truncate().child(choice.detail))
+                            .when(detailed, |b| {
+                                b.child(div().flex_1().min_w_0().truncate().child(choice.detail))
+                            })
                             .on_click(
                                 cx.listener(move |this, _, w, cx| this.choose(i, true, w, cx)),
                             )
@@ -354,22 +414,25 @@ impl Panel {
             )
             .when(models, |d| {
                 d.child(
-                    p.button("connect", self.t("connection.new"))
+                    p.control("connect", self.t("connection.new"))
+                        .w_full()
+                        .px(px(9.))
+                        .gap(px(10.))
                         .justify_start()
-                        .text_color(p.accent)
+                        .font_weight(FontWeight::NORMAL)
                         .child(icon("plus", 15.))
                         .child(self.t("connection.new"))
-                        .on_click(
-                            cx.listener(|this, _, w, cx| this.open_menu(Menu::Settings, w, cx)),
-                        ),
+                        .on_click(cx.listener(|this, _, w, cx| this.new_connection(w, cx))),
                 )
-            })
-            .child(
-                div()
-                    .text_color(p.muted)
-                    .text_size(px(12.))
-                    .child(self.t("app.cmd_help")),
-            )
+            });
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .min_h_0()
+            .when(!fill, |d| d.flex_shrink_0().pb(px(8.)))
+            .when(fill, |d| d.max_h_full())
+            .child(list)
     }
 
     pub(super) fn toggle_search(&mut self, cx: &mut Context<Self>) {
@@ -392,12 +455,12 @@ impl Panel {
         }
     }
 
-    fn change_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let language = if self.settings.language == Language::Spanish {
-            Language::English
-        } else {
-            Language::Spanish
-        };
+    pub(super) fn set_language(
+        &mut self,
+        language: Language,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.engine.assistant.config.set_language(language) {
             Ok(settings) => {
                 self.settings = settings;
@@ -410,91 +473,71 @@ impl Panel {
         cx.notify();
     }
 
-    pub(super) fn language(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        self.palette
-            .button("language", self.t("general.language"))
-            .px(px(10.))
-            .border_1()
-            .border_color(self.palette.control)
-            .child(icon("languages", 15.))
-            .child(self.localized("English", "Español"))
-            .on_click(cx.listener(|this, _, w, cx| this.change_language(w, cx)))
-    }
-
     pub(super) fn setup(&self, short: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
+        let note = |glyph, text| {
+            row()
+                .gap(px(10.))
+                .text_color(p.muted)
+                .text_size(px(13.))
+                .child(icon(glyph, 15.))
+                .child(div().flex_1().min_w_0().child(text))
+        };
         column()
             .id("setup")
             .w_full()
-            .max_w(px(680.))
-            .px(px(16.))
-            .py(px(if short { 2. } else { 10. }))
+            .max_w(px(752.))
+            .px(px(24.))
+            .pb(px(12.))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
-            .gap(px(if short { 6. } else { 9. }))
-            .when(!short, |d| {
-                d.justify_center().child(
-                    row()
-                        .size(px(40.))
-                        .justify_center()
-                        .rounded(px(12.))
-                        .bg(p.selected)
-                        .text_color(p.accent)
-                        .child(icon("plug", 20.)),
-                )
-            })
+            .gap(px(8.))
+            .when(!short, |d| d.pt(px(48.)))
             .child(
                 div()
-                    .text_size(px(if short { 21. } else { 26. }))
+                    .text_size(px(22.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(self.t("app.connect")),
             )
             .child(
                 div()
-                    .max_w(px(440.))
+                    .max_w(px(460.))
                     .text_color(p.muted)
                     .child(self.t("app.connect_detail")),
             )
             .child(
                 row()
                     .gap(px(8.))
-                    .my(px(6.))
+                    .mt(px(8.))
                     .child(
-                        p.button("connect", self.t("connection.new"))
-                            .bg(p.primary)
-                            .text_color(p.ink)
-                            .px(px(12.))
-                            .child(icon("plus", 16.))
-                            .child(self.t("connection.new"))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.open_menu(Menu::Settings, w, cx)),
-                            ),
+                        p.primary("connect", self.t("connection.new"))
+                            .h(px(34.))
+                            .on_click(cx.listener(|this, _, w, cx| this.new_connection(w, cx))),
                     )
-                    .child(self.language(cx)),
+                    .child(
+                        p.control("language", self.t("general.language"))
+                            .h(px(34.))
+                            .px(px(10.))
+                            .child(icon("languages", 15.))
+                            .child(self.localized("English", "Español"))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                let next = if this.settings.language == Language::Spanish {
+                                    Language::English
+                                } else {
+                                    Language::Spanish
+                                };
+                                this.set_language(next, w, cx);
+                            })),
+                    ),
             )
             .when(!short, |d| {
                 d.child(
-                    row()
-                        .gap(px(8.))
-                        .text_color(p.muted)
-                        .text_size(px(12.))
-                        .child(icon("key-round", 14.).text_color(p.ok))
-                        .child(self.localized(
-                            "Keyring or session only",
-                            "Llavero del sistema o solo esta sesión",
-                        )),
-                )
-                .child(
-                    row()
-                        .gap(px(8.))
-                        .text_color(p.muted)
-                        .text_size(px(12.))
-                        .child(icon("globe", 14.).text_color(p.ok))
-                        .child(self.localized(
-                            "OpenRouter, OpenAI, Anthropic and compatible providers",
-                            "OpenRouter, OpenAI, Anthropic y proveedores compatibles",
-                        )),
+                    column()
+                        .gap(px(6.))
+                        .mt(px(16.))
+                        .child(note("layers", self.t("app.setup_providers_note")))
+                        .child(note("key-round", self.t("app.setup_keys_note"))),
                 )
             })
     }

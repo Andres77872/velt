@@ -1,7 +1,6 @@
 //! Structured editing is limited to single-line YAML fields. Complex front
 //! matter stays in raw Markdown so toggling the editor never drops metadata.
 use super::*;
-use gpui_kit::component::input::Textarea;
 
 struct Document {
     name: String,
@@ -139,38 +138,40 @@ impl Form {
 
 impl Panel {
     pub(super) fn skill_editor(&self, existing: bool, cx: &mut Context<Self>) -> Div {
-        let f = self.form();
-        let structured = f.skill_extra.is_some();
+        let structured = self.form().skill_extra.is_some();
         stack()
-            .child(line().child(self.back_button(cx)).children(
-                [(true, "skill.mode_structured"), (false, "skill.mode_raw")].map(|(mode, key)| {
-                    self.action(key, self.t(key), mode == structured)
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            if mode == structured {
-                                return;
-                            }
-                            let text = this.form().skill_markdown(cx);
-                            this.edit().skill_input(text, mode, w, cx);
-                            this.notice = (mode && this.form().skill_extra.is_none())
-                                .then(|| this.t("skill.raw_fallback").into());
-                            cx.notify();
-                        }))
-                }),
-            ))
-            .when(structured, |v| {
-                v.when(existing, |v| {
-                    v.child(self.form().value("skill-name", cx))
-                        .child(self.hint(self.t("skill.name_readonly_hint")))
-                })
-                .when(!existing, |v| {
-                    v.child(self.field("skill-name", "skill.name_label"))
-                        .child(self.hint(self.t("skill.name_hint")))
-                })
-                .child(self.field("skill-description", "skill.description_label"))
-                .child(self.t("skill.body_label"))
+            .child(line().child(self.segments(
+                "skill-mode",
+                &structured,
+                [(true, "skill.mode_structured"), (false, "skill.mode_raw")],
+                cx,
+                move |this, mode, w, cx| {
+                    if mode == structured {
+                        return;
+                    }
+                    let text = this.form().skill_markdown(cx);
+                    this.edit().skill_input(text, mode, w, cx);
+                    this.notice = (mode && this.form().skill_extra.is_none())
+                        .then(|| this.t("skill.raw_fallback").into());
+                },
+            )))
+            .when(structured && existing, |v| {
+                v.child(self.hint(self.t("skill.name_readonly_hint")))
             })
-            .child(Textarea::new(f.body.as_ref().unwrap()).aria_label(self.t("skill.body_label")))
-            .child(self.hint(self.t("skill.instructions")))
+            .when(structured && !existing, |v| {
+                v.child(
+                    column()
+                        .w_full()
+                        .flex_shrink_0()
+                        .gap(px(6.))
+                        .child(self.field("skill-name", "skill.name_label"))
+                        .child(self.hint(self.t("skill.name_hint")).text_size(px(12.))),
+                )
+            })
+            .when(structured, |v| {
+                v.child(self.field("skill-description", "skill.description_label"))
+            })
+            .child(self.markdown_field("skill.body_label", "skill.instructions"))
     }
 }
 

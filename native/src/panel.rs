@@ -24,18 +24,35 @@ use gpui_kit::{
 use std::{rc::Rc, time::Duration};
 use velt_core::{
     commands::CommandView,
-    config::{Appearance, ProfileView, SettingsView},
+    config::{Appearance, ProfileView, SettingsView, TextSize},
     locale::Language,
     session::{Ask, ChatChange, Snapshot},
     skills::SkillSummary,
 };
 
+/// The quick entry holds one line of text and one row of controls.
+pub const COMPACT_HEIGHT: f32 = 104.;
+
+/// Whether the draft still fits on the single line of the quick entry.
+fn fits_line(settings: &SettingsView, text: &str) -> bool {
+    let room = match settings.text_size {
+        TextSize::Standard => 64,
+        TextSize::Large => 56,
+        TextSize::Larger => 50,
+    };
+    // East Asian glyphs take about two columns.
+    let columns = text
+        .chars()
+        .map(|c| if c >= '\u{1100}' { 2 } else { 1 })
+        .sum::<usize>();
+    !text.contains('\n') && columns <= room
+}
+
 pub fn can_compact(settings: &SettingsView, session: &Snapshot) -> bool {
     !settings.profiles.is_empty()
         && session.turns.is_empty()
         && session.attachments.is_empty()
-        && !session.draft.contains('\n')
-        && session.draft.chars().count() <= 22
+        && fits_line(settings, &session.draft)
 }
 
 // Mirrors the routes used by velt-core's session planner. A saved preference
@@ -62,25 +79,6 @@ fn search_available(settings: &SettingsView, has_image: bool) -> bool {
                 .search_key_states
                 .get(&service.unwrap_or_default())
                 .is_some_and(|s| *s != "missing"))
-}
-
-fn stacked(settings: &SettingsView) -> bool {
-    settings.language == Language::Spanish && !search_available(settings, false)
-}
-
-pub fn compact_height(settings: &SettingsView) -> f32 {
-    let two_rows = stacked(settings);
-    let extra = if two_rows { 48. } else { 0. };
-    let two_lines =
-        settings.language == Language::Spanish && settings.fish_audio_key_state != "missing";
-    extra
-        + if two_lines {
-            129.
-        } else if two_rows {
-            121.
-        } else {
-            107.
-        }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -130,11 +128,15 @@ pub struct Panel {
     open_steps: std::collections::HashSet<String>,
     long_questions: std::collections::HashSet<String>,
     follow_paused: bool,
+    copied: Option<String>,
+    copied_task: Option<Task<()>>,
     notice: Option<Notice>,
     scroll: ScrollHandle,
     menu_scroll: ScrollHandle,
     feed_focus: FocusHandle,
+    dialog_focus: FocusHandle,
     voice_focus: FocusHandle,
+    revealed: Rc<std::cell::RefCell<Option<FocusHandle>>>,
     _keys: Subscription,
     _changes: Task<()>,
 }
@@ -277,11 +279,15 @@ impl Panel {
             open_steps: Default::default(),
             long_questions: Default::default(),
             follow_paused,
+            copied: None,
+            copied_task: None,
             notice: None,
             scroll: ScrollHandle::new(),
             menu_scroll: ScrollHandle::new(),
             feed_focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
             voice_focus: cx.focus_handle(),
+            revealed: Default::default(),
             _keys: keys,
             _changes: task,
         };
@@ -383,7 +389,7 @@ impl Panel {
         } else {
             None
         };
-        if self.quick && (text.contains('\n') || self.menu.is_some() || text.chars().count() > 22) {
+        if self.quick && (self.menu.is_some() || !fits_line(&self.settings, &text)) {
             self.expand(window, cx);
         }
         cx.notify();
@@ -430,7 +436,7 @@ impl Panel {
                     let pad = gpui_kit::component::window_paddings(window);
                     window.resize(size(
                         px(704.) + pad.left + pad.right,
-                        px(compact_height(&self.settings)) + pad.top + pad.bottom,
+                        px(COMPACT_HEIGHT) + pad.top + pad.bottom,
                     ));
                     self.placeholder(window, cx);
                 }
@@ -640,9 +646,20 @@ impl Panel {
         if ctrl && matches!(key.key.as_str(), "c" | "x") {
             self.refresh_clipboard_formats(window, cx);
         }
+        // The content behind a dialog stays visible but must not take the focus.
+        if key.key == "tab" && !ctrl && (self.review.is_some() || self.help.is_some()) {
+            self.cycle_dialog(key.modifiers.shift, window, cx);
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         if self.preview.is_some() || self.review.is_some() {
             if key.key == "escape" || (ctrl && key.key == "q") {
                 self.panel_key(key, ctrl, window, cx);
+            } else if key.key == "enter" && self.dialog_focus.is_focused(window) {
+                self.confirm_review(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
             }
             return;
         }
@@ -676,6 +693,21 @@ impl Panel {
         cx.notify();
     }
 
+    fn cycle_dialog(&self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Bounded by the controls a settings screen can show behind the dialog.
+        for _ in 0..512 {
+            if back {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            if self.dialog_focus.contains_focused(window, cx) {
+                break;
+            }
+        }
+        cx.notify();
+    }
+
     fn panel_key(
         &mut self,
         key: &Keystroke,
@@ -684,9 +716,8 @@ impl Panel {
         cx: &mut Context<Self>,
     ) {
         if key.key == "escape" && (self.review.is_some() || self.preview.is_some()) {
-            self.review = None;
             self.preview = None;
-            self.focus(window, cx);
+            self.close_review(window, cx);
             window.prevent_default();
             cx.stop_propagation();
             cx.notify();

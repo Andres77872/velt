@@ -26,10 +26,33 @@ fn answer(turn: &Turn) -> String {
     text
 }
 
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 impl Panel {
     pub(super) fn copy(&mut self, text: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         self.notice = Some(self.t("app.copied").into());
+        cx.notify();
+    }
+
+    /// The icon confirms the copy, so the conversation keeps its position.
+    fn copy_answer(&mut self, id: &str, text: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.copied = Some(id.to_owned());
+        self.copied_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1600))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        }));
         cx.notify();
     }
 
@@ -45,146 +68,180 @@ impl Panel {
         cx.notify();
     }
 
-    fn progress(&self, turn: &Turn, active: bool, cx: &mut Context<Self>) -> Div {
-        let p = self.palette;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
+    /// Whether the receipt says more than how long the answer took.
+    fn used_tools(turn: &Turn) -> bool {
+        turn.steps.iter().any(|s| {
+            matches!(
+                s.key.as_str(),
+                "search_web" | "search_external" | "read_sources" | "retry_empty"
+            )
+        })
+    }
+
+    fn elapsed(&self, turn: &Turn) -> String {
+        let now = now_ms();
         let end = turn
             .steps
             .iter()
             .map(|s| s.ended_ms.unwrap_or(now))
             .max()
             .unwrap_or(now);
-        let elapsed = end.saturating_sub(turn.steps[0].started_ms);
-        let count = turn.steps.len();
-        let summary = self
-            .t(match (active, count) {
-                (false, _) => "steps.worked_for",
-                (true, 1) => "steps.running_one",
-                (true, _) => "steps.running_many",
-            })
-            .replace("{count}", &count.to_string())
-            .replace("{seconds}", &format!("{:.1}", elapsed as f64 / 1000.));
+        let start = turn.steps.first().map_or(end, |s| s.started_ms);
+        let seconds = format!("{:.1}", end.saturating_sub(start) as f64 / 1000.);
+        if self.settings.language == Language::Spanish {
+            seconds.replace('.', ",")
+        } else {
+            seconds
+        }
+    }
+
+    fn step_label(&self, step: &velt_core::session::Step, active: bool) -> String {
+        if active && step.ended_ms.is_none() {
+            match step.key.as_str() {
+                "waiting" | "retry_empty" if now_ms().saturating_sub(step.started_ms) >= 10_000 => {
+                    return self.t("turn.long_wait").into();
+                }
+                "writing" => return self.t("steps.writing").into(),
+                "waiting" => return self.t("turn.waiting").into(),
+                _ => {}
+            }
+        }
+        step.label.render(self.settings.language)
+    }
+
+    fn step_toggle(&self, turn: &Turn, cx: &mut Context<Self>) -> Stateful<Div> {
         let open = self.open_steps.contains(&turn.id);
         let id = turn.id.clone();
-        let label = |s: &velt_core::session::Step| {
-            if active && s.ended_ms.is_none() {
-                match s.key.as_str() {
-                    "waiting" | "retry_empty" if now.saturating_sub(s.started_ms) >= 10_000 => {
-                        return self.t("turn.long_wait").into();
-                    }
-                    "writing" => return self.t("steps.writing").into(),
-                    "waiting" => return self.t("turn.waiting").into(),
-                    _ => {}
+        self.palette
+            .button(
+                "step-summary",
+                self.t(if open { "steps.hide" } else { "steps.show" }),
+            )
+            .aria_expanded(open)
+            .h(px(28.))
+            .px(px(6.))
+            .gap(px(4.))
+            .font_weight(FontWeight::NORMAL)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.open_steps.remove(&id) {
+                    this.open_steps.insert(id.clone());
                 }
-            }
-            s.label.render(self.settings.language)
-        };
+                cx.notify();
+            }))
+    }
+
+    fn step_list(&self, turn: &Turn, active: bool) -> Div {
+        let p = self.palette;
+        column()
+            .gap(px(4.))
+            .pl(px(12.))
+            .border_l_1()
+            .border_color(p.border)
+            .text_color(p.muted)
+            .text_size(px(13.))
+            .children(turn.steps.iter().map(|s| {
+                let mut text = self.step_label(s, active);
+                if let Some(detail) = &s.detail {
+                    text.push_str(" · ");
+                    text.push_str(detail);
+                }
+                row()
+                    .gap(px(8.))
+                    .child(icon(
+                        if s.ended_ms.is_some() {
+                            "check"
+                        } else {
+                            "circle-dot"
+                        },
+                        14.,
+                    ))
+                    .child(div().min_w_0().flex_1().child(text))
+            }))
+    }
+
+    /// What is happening now, or what the answer drew on once it is complete.
+    fn progress(&self, turn: &Turn, active: bool, cx: &mut Context<Self>) -> Div {
+        let open = self.open_steps.contains(&turn.id);
         let status = if active {
-            turn.steps.last().map(label).unwrap_or_default()
+            turn.steps
+                .last()
+                .map(|s| self.step_label(s, active))
+                .unwrap_or_default()
         } else {
             turn.steps
                 .iter()
                 .filter(|s| {
                     matches!(
                         s.key.as_str(),
-                        "search_web" | "search_external" | "read_sources"
+                        "search_web" | "search_external" | "read_sources" | "retry_empty"
                     )
                 })
-                .map(label)
+                .map(|s| self.step_label(s, active))
                 .collect::<Vec<_>>()
                 .join(" · ")
         };
+        let time = self
+            .t("steps.duration")
+            .replace("{seconds}", &self.elapsed(turn));
         column()
-            .gap(px(4.))
-            .text_color(p.muted)
-            .text_size(px(13.))
+            .gap(px(6.))
             .child(
-                p.button(
-                    "step-summary",
-                    self.t(if open { "steps.hide" } else { "steps.show" }),
-                )
-                .justify_start()
-                .max_w_full()
-                .h(px(25.))
-                .px(px(4.))
-                .child(summary)
-                .when(!status.is_empty(), |row| {
-                    row.child(div().min_w_0().truncate().child(status))
-                })
-                .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.open_steps.remove(&id) {
-                        this.open_steps.insert(id.clone());
-                    }
-                    cx.notify();
-                })),
+                row().w_full().child(
+                    self.step_toggle(turn, cx)
+                        .ml(px(-6.))
+                        .max_w_full()
+                        .child(div().min_w_0().truncate().child(status))
+                        .child(div().flex_shrink_0().child(format!("· {time}")))
+                        .child(icon(if open { "chevron-up" } else { "chevron-down" }, 14.)),
+                ),
             )
-            .when(open, |list| {
-                list.children(turn.steps.iter().map(|s| {
-                    let mut text = label(s);
-                    if let Some(detail) = &s.detail {
-                        text.push_str(" · ");
-                        text.push_str(detail);
-                    }
-                    row()
-                        .gap(px(7.))
-                        .pl(px(8.))
-                        .child(icon(
-                            if s.ended_ms.is_some() {
-                                "check"
-                            } else {
-                                "circle-dot"
-                            },
-                            14.,
-                        ))
-                        .child(div().min_w_0().flex_1().child(text))
-                }))
-            })
+            .when(open, |list| list.child(self.step_list(turn, active)))
     }
 
-    pub(super) fn follow_control(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The row has its own space, so it never covers the text or its actions.
+    pub(super) fn follow_control(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let active = self.session.active_id.is_some();
-        let pause = active && !self.follow_paused && self.near_end();
-        let label = self.t(if !active {
-            "app.latest"
-        } else if pause {
-            "chat.pause_follow"
-        } else {
+        let label = self.t(if active {
             "chat.follow_latest"
+        } else {
+            "app.latest"
         });
-        p.button("follow", label)
-            .px(px(9.))
-            .h(px(27.))
-            .bg(p.raised)
-            .text_size(px(12.))
-            .child(icon(if pause { "pause" } else { "arrow-down" }, 14.))
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.follow_paused = pause;
-                if !pause {
+        row().flex_shrink_0().pb(px(8.)).child(
+            p.control("follow", label)
+                .h(px(28.))
+                .px(px(12.))
+                .rounded_full()
+                .bg(p.layer)
+                .border_1()
+                .border_color(p.border)
+                .text_color(p.text)
+                .text_size(px(12.))
+                .child(icon("arrow-down", 14.).text_color(p.muted))
+                .child(label)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.follow_paused = false;
                     this.scroll.scroll_to_bottom();
-                }
-                cx.notify();
-            }))
+                    cx.notify();
+                })),
+        )
     }
+
     pub(super) fn feed(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = self.palette;
-        column()
+        reveal_focus(column(), &self.scroll, &self.revealed)
             .id("conversation")
-            .track_focus(&self.feed_focus)
+            // An open list of choices takes this focus target.
+            .when(self.menu.is_none(), |v| v.track_focus(&self.feed_focus))
             .w_full()
             .flex_1()
             .min_h_0()
             .px(px(24.))
-            .pt(px(20.))
-            .pb(px(22.))
+            .pt(px(14.))
+            .pb(px(20.))
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
-            .gap(px(24.))
+            .gap(px(28.))
             .aria_label(self.t("app.conversation"))
             .when(self.session.context_trimmed, |v| {
                 v.child(
@@ -261,12 +318,11 @@ impl Panel {
                             .when(!turn.question.is_empty(), |q| {
                                 q.child(
                                     div()
-                                        .max_w(relative(0.88))
+                                        .max_w(relative(0.85))
                                         .bg(p.raised)
                                         .px(px(14.))
-                                        .py(px(10.))
-                                        .rounded(px(16.))
-                                        .rounded_br(px(6.))
+                                        .py(px(8.))
+                                        .rounded(px(14.))
                                         .when(long && !expanded, |v| v.line_clamp(6))
                                         .child(turn.question.clone()),
                                 )
@@ -279,10 +335,9 @@ impl Panel {
                                 });
                                 let id = turn.id.clone();
                                 q.child(
-                                    p.button("toggle-question", label)
+                                    p.labelled("toggle-question", label)
                                         .h(px(24.))
-                                        .text_color(p.accent)
-                                        .child(label)
+                                        .px(px(6.))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if !this.long_questions.remove(&id) {
                                                 this.long_questions.insert(id.clone());
@@ -292,7 +347,9 @@ impl Panel {
                                 )
                             }),
                     );
-                if !turn.steps.is_empty() && !failed && turn.state != "stopped" {
+                let settled = failed || turn.state == "stopped";
+                let progress = !turn.steps.is_empty() && !settled;
+                if progress && (active || Self::used_tools(turn)) {
                     content = content.child(self.progress(turn, active, cx));
                 }
                 if !turn.answer.is_empty() {
@@ -302,7 +359,7 @@ impl Panel {
                             TextViewStyle::default()
                                 .table_head(
                                     StyleRefinement::default()
-                                        .bg(p.layer)
+                                        .bg(p.raised)
                                         .text_color(p.text)
                                         .font_weight(FontWeight::SEMIBOLD),
                                 )
@@ -310,8 +367,8 @@ impl Panel {
                                     StyleRefinement::default()
                                         .bg(p.layer)
                                         .border_1()
-                                        .border_color(p.control)
-                                        .rounded(px(12.)),
+                                        .border_color(p.border)
+                                        .rounded(px(10.)),
                                 ),
                         )
                         .stream_fade(active)
@@ -323,7 +380,8 @@ impl Panel {
                         .code_block_actions(move |block, _, _| {
                             let code = block.code();
                             p.button("copy-code", copy_code)
-                                .h(px(26.))
+                                .h(px(28.))
+                                .min_w(px(28.))
                                 .bg(p.layer)
                                 .child(icon("copy", 14.))
                                 .on_click(move |_, _, cx| {
@@ -334,13 +392,24 @@ impl Panel {
                         });
                     content = content.child(text);
                 }
-                if let Some(status) = &turn.status {
-                    content = content.child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(if failed { p.bad } else { p.muted })
-                            .child(status.render(self.settings.language)),
-                    );
+                // The progress line already reports a running step.
+                if let Some(status) = turn.status.as_ref().filter(|_| !(active && progress)) {
+                    let text = status.render(self.settings.language);
+                    content = content.child(if failed {
+                        row()
+                            .items_start()
+                            .gap(px(10.))
+                            .px(px(12.))
+                            .py(px(10.))
+                            .rounded(px(10.))
+                            .bg(p.well)
+                            .text_size(px(14.))
+                            .line_height(relative(1.45))
+                            .child(icon("circle-alert", 16.).mt(px(2.)).text_color(p.bad))
+                            .child(div().flex_1().min_w_0().child(text))
+                    } else {
+                        div().text_size(px(13.)).text_color(p.muted).child(text)
+                    });
                 } else if active && turn.answer.is_empty() && turn.steps.is_empty() {
                     content = content.child(
                         div()
@@ -350,21 +419,27 @@ impl Panel {
                     );
                 }
                 if !turn.citations.is_empty() && !active {
-                    content = content.child(column().gap(px(3.)).children(
+                    content = content.child(column().gap(px(2.)).children(
                         turn.citations.iter().enumerate().map(|(index, citation)| {
                             let turn_id = turn.id.clone();
                             let source = citation.id.clone();
                             p.button(("source", index), citation.title.clone())
+                                .role(Role::Link)
                                 .justify_start()
+                                .h(px(28.))
                                 .px(px(6.))
-                                .text_color(p.accent)
-                                .child(icon("external-link", 14.))
+                                .ml(px(-6.))
+                                .gap(px(8.))
+                                .font_weight(FontWeight::NORMAL)
+                                .child(p.key(citation.id.clone()).text_color(p.accent))
                                 .child(
                                     div()
                                         .flex_1()
                                         .truncate()
-                                        .child(format!("{} · {}", citation.id, citation.title)),
+                                        .text_color(p.accent)
+                                        .child(citation.title.clone()),
                                 )
+                                .child(icon("external-link", 14.))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     if let Ok(url) =
                                         this.engine.assistant.citation_url(&turn_id, &source)
@@ -376,86 +451,25 @@ impl Panel {
                     ));
                 }
                 if !active {
-                    let mut actions = row().flex_wrap().gap(px(4.));
-                    if !turn.question.is_empty() {
-                        let id = turn.id.clone();
+                    let action = |id: &'static str, glyph: &'static str, label: &'static str| {
+                        p.button(id, self.t(label))
+                            .h(px(28.))
+                            .min_w(px(28.))
+                            .child(icon(glyph, 15.))
+                    };
+                    let mut actions = row().flex_wrap().gap(px(2.));
+                    if last && settled {
                         actions = actions.child(
-                            p.button("edit-question", self.t("chat.edit"))
-                                .px(px(6.))
+                            p.control("retry", self.t("app.retry"))
                                 .h(px(28.))
-                                .child(icon("pencil", 14.))
-                                .child(self.t("chat.edit_short"))
-                                .on_click(
-                                    cx.listener(move |this, _, w, cx| this.review_edit(&id, w, cx)),
-                                ),
-                        );
-                    }
-                    if !turn.answer.is_empty() {
-                        let reply = turn.answer.clone();
-                        actions = actions.child(
-                            p.button("copy", self.t("app.copy"))
-                                .h(px(28.))
-                                .px(px(6.))
-                                .child(icon("copy", 14.))
-                                .child(self.t("app.copy"))
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.copy(reply.clone(), cx)),
-                                ),
-                        );
-                    }
-                    if turn.state == "complete"
-                        && !turn.answer.trim().is_empty()
-                        && self.voice.mode != VoiceMode::Call
-                    {
-                        let id = turn.id.clone();
-                        actions =
-                            actions.child(
-                                p.button("speak", self.t("voice.listen"))
-                                    .h(px(28.))
-                                    .px(px(6.))
-                                    .child(icon("volume-2", 14.))
-                                    .child(self.t("voice.listen"))
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.speak(id.clone(), w, cx)
-                                    })),
-                            );
-                    }
-                    if !turn.answer.is_empty() {
-                        let id = turn.id.clone();
-                        actions = actions.child(
-                            p.button("export-exchange", self.t("chat.export"))
-                                .px(px(6.))
-                                .h(px(28.))
-                                .child(icon("download", 14.))
-                                .child(self.t("chat.export_short"))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    this.review_export(&id, w, cx)
-                                })),
-                        );
-                    }
-                    if last
-                        && (failed
-                            || turn.state == "stopped"
-                            || (turn.state == "complete" && !turn.voice_mode))
-                    {
-                        let complete = turn.state == "complete";
-                        let label = self.t(if complete {
-                            "chat.regenerate"
-                        } else {
-                            "app.retry"
-                        });
-                        actions = actions.child(
-                            p.button("retry", label)
-                                .px(px(6.))
-                                .h(px(28.))
+                                .px(px(10.))
+                                .mr(px(4.))
+                                .bg(p.raised)
+                                .text_color(p.text)
                                 .child(icon("rotate-ccw", 14.))
-                                .child(label)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    if complete {
-                                        this.review_regeneration(&id, window, cx);
-                                    } else {
-                                        this.request(Request::Retry(false), window, cx);
-                                    }
+                                .child(self.t("app.retry"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.request(Request::Retry(false), window, cx);
                                 })),
                         );
                     }
@@ -463,10 +477,8 @@ impl Panel {
                         let profile_id = turn.profile_id.clone();
                         if turn.search_service.is_some() {
                             actions = actions.child(
-                                p.button("retry-offline", self.t("app.answer_without_search"))
-                                    .px(px(6.))
+                                p.labelled("retry-offline", self.t("app.answer_without_search"))
                                     .h(px(28.))
-                                    .child(self.t("app.answer_without_search"))
                                     .on_click(cx.listener(|this, _, w, cx| {
                                         this.request(Request::Retry(true), w, cx)
                                     })),
@@ -491,10 +503,8 @@ impl Panel {
                             ("app.edit_connection", Tab::Connections)
                         };
                         actions = actions.child(
-                            p.button("recover", self.t(label))
-                                .px(px(6.))
+                            p.labelled("recover", self.t(label))
                                 .h(px(28.))
-                                .child(self.t(label))
                                 .on_click(cx.listener(move |this, _, w, cx| {
                                     if tab == Tab::Connections {
                                         this.recover_connection(&profile_id, w, cx);
@@ -504,20 +514,83 @@ impl Panel {
                                 })),
                         );
                     }
-                    content = content.child(actions);
-                    if last {
-                        content = content.children(turn.follow_ups.iter().enumerate().map(
-                            |(idx, prompt)| {
+                    if !turn.answer.is_empty() {
+                        let reply = turn.answer.clone();
+                        let id = turn.id.clone();
+                        let copied = self.copied.as_ref() == Some(&turn.id);
+                        actions = actions.child(
+                            action("copy", if copied { "check" } else { "copy" }, "app.copy")
+                                .when(copied, |b| b.text_color(p.ok))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.copy_answer(&id, reply.clone(), cx)
+                                })),
+                        );
+                    }
+                    if turn.state == "complete"
+                        && !turn.answer.trim().is_empty()
+                        && self.voice.mode != VoiceMode::Call
+                    {
+                        let id = turn.id.clone();
+                        actions =
+                            actions.child(action("speak", "volume-2", "voice.listen").on_click(
+                                cx.listener(move |this, _, w, cx| this.speak(id.clone(), w, cx)),
+                            ));
+                    }
+                    if last && turn.state == "complete" && !turn.voice_mode {
+                        let id = turn.id.clone();
+                        actions = actions.child(
+                            action("regenerate", "rotate-ccw", "chat.regenerate").on_click(
+                                cx.listener(move |this, _, window, cx| {
+                                    this.review_regeneration(&id, window, cx)
+                                }),
+                            ),
+                        );
+                    }
+                    if !turn.question.is_empty() {
+                        let id = turn.id.clone();
+                        actions =
+                            actions.child(action("edit-question", "pencil", "chat.edit").on_click(
+                                cx.listener(move |this, _, w, cx| this.review_edit(&id, w, cx)),
+                            ));
+                    }
+                    if !turn.answer.is_empty() {
+                        let id = turn.id.clone();
+                        actions = actions.child(
+                            action("export-exchange", "download", "chat.export").on_click(
+                                cx.listener(move |this, _, w, cx| this.review_export(&id, w, cx)),
+                            ),
+                        );
+                    }
+                    let timed = progress && !Self::used_tools(turn);
+                    if timed {
+                        let time = self
+                            .t("steps.duration")
+                            .replace("{seconds}", &self.elapsed(turn));
+                        actions = actions
+                            .child(self.step_toggle(turn, cx).text_size(px(12.)).child(time));
+                    }
+                    content = content.child(actions.ml(px(if settled { 0. } else { -6. })));
+                    if timed && self.open_steps.contains(&turn.id) {
+                        content = content.child(self.step_list(turn, false));
+                    }
+                    if last && !turn.follow_ups.is_empty() {
+                        content = content.child(column().gap(px(2.)).children(
+                            turn.follow_ups.iter().enumerate().map(|(idx, prompt)| {
                                 let text = prompt.clone();
                                 p.button(("follow", idx), text.clone())
-                                    .text_color(p.accent)
                                     .justify_start()
-                                    .child(div().truncate().child(text.clone()))
+                                    .px(px(6.))
+                                    .ml(px(-6.))
+                                    .gap(px(8.))
+                                    .font_weight(FontWeight::NORMAL)
+                                    .text_color(p.text)
+                                    .child(icon("corner-down-left", 14.).text_color(p.muted))
+                                    .child(div().min_w_0().truncate().child(text.clone()))
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.reading = false;
                                         this.set_text(text.clone(), window, cx);
                                     }))
-                            },
+                            }),
                         ));
                     }
                 }

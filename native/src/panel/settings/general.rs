@@ -12,32 +12,54 @@ impl Panel {
             TextSize::Larger => 19.,
         }
     }
+    /// Text plus a recorder. The line below shows what the desktop registered.
+    fn shortcut_entry(
+        &self,
+        field: &'static str,
+        label: &'static str,
+        bound: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let capture = Capture::Global(field);
+        let active = self.capture == Some(capture);
+        self.entry(
+            self.t(label),
+            bound,
+            row()
+                .gap(px(6.))
+                .child(div().w(px(170.)).child(self.input(field, label)))
+                .child(
+                    self.secondary(
+                        format!("record-{field}"),
+                        self.t(if active {
+                            "general.shortcut_cancel"
+                        } else {
+                            "general.shortcut_record"
+                        }),
+                    )
+                    .h(px(34.))
+                    .when(active, |b| {
+                        b.bg(self.palette.tint).text_color(self.palette.accent)
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, w, cx| this.begin_capture(capture, w, cx)),
+                    ),
+                ),
+        )
+    }
+
     pub(super) fn general(&self, cx: &mut Context<Self>) -> Div {
-        let recorder = |field: &'static str, cx: &mut Context<Self>| {
-            let capture = Capture::Global(field);
-            let active = self.capture == Some(capture);
-            self.action(
-                format!("record-{field}"),
-                self.t(if active {
-                    "general.shortcut_cancel"
-                } else {
-                    "general.shortcut_record"
-                }),
-                active,
-            )
-            .on_click(cx.listener(move |this, _, w, cx| this.begin_capture(capture, w, cx)))
-        };
         let s = &self.settings;
         let bound = self.engine.shortcuts.status.lock().unwrap().clone();
         let quick = if bound.0.is_empty() {
-            &format!("{} --show", crate::identity::command())
+            format!("{} --show", crate::identity::command())
         } else {
-            &bound.0
+            bound.0
         };
         let call = if bound.1.is_empty() {
-            &format!("{} --call", crate::identity::command())
+            format!("{} --call", crate::identity::command())
         } else {
-            &bound.1
+            bound.1
         };
         let tray = if self.engine.tray_active.load(Ordering::Acquire) {
             self.localized("Tray connected", "Bandeja conectada")
@@ -47,54 +69,82 @@ impl Panel {
                 "Sin bandeja disponible. Abre Velt con --show.",
             )
         };
-        stack()
-            .child(
-                line()
-                    .child(self.t("general.language"))
-                    .child(self.language(cx)),
+        let interface = vec![
+            self.entry(
+                self.t("general.language"),
+                "",
+                self.segments(
+                    "language",
+                    &s.language,
+                    [
+                        (Language::English, "English"),
+                        (Language::Spanish, "Español"),
+                    ],
+                    cx,
+                    |this, v, w, cx| this.set_language(v, w, cx),
+                ),
+            ),
+            self.entry(
+                self.t("general.appearance"),
+                "",
+                self.segments(
+                    "appearance",
+                    &s.appearance,
+                    [
+                        (Appearance::System, "general.appearance_system"),
+                        (Appearance::Light, "general.appearance_light"),
+                        (Appearance::Dark, "general.appearance_dark"),
+                    ],
+                    cx,
+                    |this, v, _, cx| {
+                        let result = this.engine.assistant.config.set_appearance(v);
+                        if result.is_ok() {
+                            this.palette = Palette::apply(v, cx);
+                        }
+                        this.preference(result, cx);
+                    },
+                ),
+            ),
+            self.entry(
+                self.t("general.text_size"),
+                "",
+                self.segments(
+                    "text-size",
+                    &s.text_size,
+                    [
+                        (TextSize::Standard, "general.size_standard"),
+                        (TextSize::Large, "general.size_large"),
+                        (TextSize::Larger, "general.size_larger"),
+                    ],
+                    cx,
+                    |this, v, _, cx| {
+                        let result = this.engine.assistant.config.set_text_size(v);
+                        this.preference(result, cx);
+                    },
+                ),
+            ),
+            div()
+                .px(px(10.))
+                .py(px(8.))
+                .text_color(self.palette.muted)
+                .text_size(px(self.font_size()))
+                .child(self.t("general.size_example"))
+                .into_any_element(),
+        ];
+        // Wayland leaves stacking to the desktop, so there the option only
+        // stops the panel from hiding.
+        let pin = if cfg!(target_os = "linux") && self.window_control.is_none() {
+            self.localized(
+                "On Wayland this keeps the panel open when it loses focus.",
+                "En Wayland mantiene abierto el panel al perder el foco.",
             )
-            .child(self.choices(
-                "general.appearance",
-                s.appearance,
-                &[
-                    (Appearance::System, "general.appearance_system"),
-                    (Appearance::Light, "general.appearance_light"),
-                    (Appearance::Dark, "general.appearance_dark"),
-                ],
-                cx,
-                |this, v, _, cx| {
-                    let result = this.engine.assistant.config.set_appearance(v);
-                    if result.is_ok() {
-                        this.palette = Palette::apply(v, cx);
-                    }
-                    this.preference(result, cx);
-                },
-            ))
-            .child(self.choices(
-                "general.text_size",
-                s.text_size,
-                &[
-                    (TextSize::Standard, "general.size_standard"),
-                    (TextSize::Large, "general.size_large"),
-                    (TextSize::Larger, "general.size_larger"),
-                ],
-                cx,
-                |this, v, _, cx| {
-                    this.saved(
-                        this.engine.assistant.config.set_text_size(v),
-                        "general.size_applied",
-                        cx,
-                    )
-                },
-            ))
-            .child(
-                div()
-                    .text_size(px(self.font_size()))
-                    .child(self.t("general.size_example")),
-            )
-            .child(self.heading("general.application"))
-            .child(self.check(
+        } else {
+            ""
+        };
+        let window = vec![
+            self.toggle(
                 "general.always_on_top",
+                pin,
                 s.always_on_top,
                 cx,
                 |this, _, cx| {
@@ -107,88 +157,70 @@ impl Panel {
                     }
                     this.preference(result, cx);
                 },
-            ))
-            .when(
-                cfg!(target_os = "linux") && self.window_control.is_none(),
-                |v| {
-                    v.child(self.hint(self.localized(
-                        "On Wayland this keeps the panel open when it loses focus.",
-                        "En Wayland mantiene abierto el panel al perder el foco.",
-                    )))
-                },
-            )
-            .child(
-                self.check("general.hide_on_blur", s.hide_on_blur, cx, |this, _, cx| {
-                    this.preference(
-                        this.engine
-                            .assistant
-                            .config
-                            .set_hide_on_blur(!this.settings.hide_on_blur),
-                        cx,
-                    )
-                }),
-            )
-            .child(self.hint(tray))
-            .child(self.heading("general.answers"))
-            .child(
-                self.check("general.follow_ups", s.follow_ups, cx, |this, _, cx| {
-                    this.preference(
-                        this.engine
-                            .assistant
-                            .config
-                            .set_follow_ups(!this.settings.follow_ups),
-                        cx,
-                    )
-                }),
-            )
-            .child(self.hint(self.t("general.follow_ups_detail")))
-            .child(self.check(
-                "general.notify_hidden",
-                s.notify_when_hidden,
+            ),
+            self.toggle(
+                "general.hide_on_blur",
+                self.t("general.hide_on_blur_detail"),
+                s.hide_on_blur,
                 cx,
                 |this, _, cx| {
-                    this.preference(
-                        this.engine
-                            .assistant
-                            .config
-                            .set_notify_when_hidden(!this.settings.notify_when_hidden),
-                        cx,
-                    )
+                    let next = !this.settings.hide_on_blur;
+                    let result = this.engine.assistant.config.set_hide_on_blur(next);
+                    this.preference(result, cx);
                 },
-            ))
-            .child(self.check(
+            ),
+        ];
+        let answers = vec![
+            self.toggle(
+                "general.follow_ups",
+                self.t("general.follow_ups_detail"),
+                s.follow_ups,
+                cx,
+                |this, _, cx| {
+                    let next = !this.settings.follow_ups;
+                    let result = this.engine.assistant.config.set_follow_ups(next);
+                    this.preference(result, cx);
+                },
+            ),
+            self.toggle(
                 "general.hold_answer",
+                self.t("general.hold_answer_detail"),
                 s.hold_answer_start,
                 cx,
                 |this, _, cx| {
-                    this.preference(
-                        this.engine
-                            .assistant
-                            .config
-                            .set_hold_answer_start(!this.settings.hold_answer_start),
-                        cx,
-                    )
+                    let next = !this.settings.hold_answer_start;
+                    let result = this.engine.assistant.config.set_hold_answer_start(next);
+                    this.preference(result, cx);
                 },
-            ))
-            .child(self.heading("general.shortcuts"))
-            .child(self.field("quick", "general.shortcut"))
+            ),
+            self.toggle(
+                "general.notify_hidden",
+                self.t("general.notify_detail"),
+                s.notify_when_hidden,
+                cx,
+                |this, _, cx| {
+                    let next = !this.settings.notify_when_hidden;
+                    let result = this.engine.assistant.config.set_notify_when_hidden(next);
+                    this.preference(result, cx);
+                },
+            ),
+        ];
+        let shortcuts = vec![
+            self.shortcut_entry("quick", "general.shortcut", quick, cx),
+            self.shortcut_entry("call", "general.call_shortcut", call, cx),
+        ];
+        stack()
+            .child(self.section("general.interface", interface))
             .child(
-                line()
-                    .child(recorder("quick", cx))
-                    .child(self.hint(quick.to_string())),
+                column()
+                    .w_full()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .child(self.section("general.application", window))
+                    .child(self.hint(tray).text_size(px(12.))),
             )
-            .child(self.field("call", "general.call_shortcut"))
-            .child(
-                line()
-                    .child(recorder("call", cx))
-                    .child(self.hint(call.to_string())),
-            )
-            .child(
-                line().child(
-                    self.action("apply-keys", self.t("general.shortcut_save"), true)
-                        .on_click(cx.listener(|this, _, w, cx| this.save_bindings(None, w, cx))),
-                ),
-            )
+            .child(self.section("general.answers", answers))
+            .child(self.section("general.shortcuts", shortcuts))
     }
 
     fn preference(&mut self, result: velt_core::Result<SettingsView>, cx: &mut Context<Self>) {
@@ -217,39 +249,6 @@ impl Panel {
             InstallKind::Development => "update.install_dev",
             InstallKind::Other => "update.install_other",
         });
-        let mut panel = stack()
-            .child(self.heading("update.section"))
-            .child(self.hint(format!(
-                "{} v{} · {} · {install}",
-                crate::identity::title(),
-                snapshot.current_version,
-                match std::env::consts::OS {
-                    "macos" => "macOS",
-                    "windows" => "Windows",
-                    _ => "Linux",
-                }
-            )))
-            .when_some(snapshot.capability_reason, |v, m| {
-                v.child(self.hint(m.render(self.settings.language)))
-            })
-            .child(self.check(
-                "update.auto_check",
-                self.settings.updates.auto_check,
-                cx,
-                |this, _, cx| {
-                    this.saved(
-                        this.engine
-                            .assistant
-                            .config
-                            .set_auto_update_check(!this.settings.updates.auto_check),
-                        "update.auto_check_saved",
-                        cx,
-                    );
-                },
-            ));
-        if snapshot.capability == UpdateCapability::DevDisabled {
-            return panel;
-        }
         let checking = matches!(snapshot.state, UpdateStatus::Checking);
         let locked = matches!(
             snapshot.state,
@@ -257,32 +256,68 @@ impl Panel {
                 | UpdateStatus::Installing { .. }
                 | UpdateStatus::ReadyToRestart { .. }
         );
-        panel = panel.child(
-            line()
-                .when(!locked, |row| {
-                    row.child(
-                        self.action(
-                            "check-update",
-                            self.t(if checking {
-                                "update.checking"
-                            } else {
-                                "update.check_now"
-                            }),
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, _, _| {
-                            let updates = this.engine.updates.clone();
-                            let events = this.engine.update_events.clone();
-                            this.engine.runtime.spawn(async move {
-                                updates.check(&events, true).await;
-                            });
-                        })),
+        let enabled = snapshot.capability != UpdateCapability::DevDisabled;
+        let check = row()
+            .gap(px(6.))
+            .when(enabled && !locked, |d| {
+                d.child(
+                    self.secondary(
+                        "check-update",
+                        self.t(if checking {
+                            "update.checking"
+                        } else {
+                            "update.check_now"
+                        }),
                     )
-                })
-                .child(self.action("releases", "GitHub", false).on_click(
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let updates = this.engine.updates.clone();
+                        let events = this.engine.update_events.clone();
+                        this.engine.runtime.spawn(async move {
+                            updates.check(&events, true).await;
+                        });
+                    })),
+                )
+            })
+            .when(enabled, |d| {
+                d.child(self.palette.labelled("releases", "GitHub").on_click(
                     cx.listener(|this, _, _, cx| cx.open_url(&this.engine.updates.release_url())),
-                )),
-        );
+                ))
+            });
+        let mut panel = stack()
+            .child(self.section(
+                "",
+                vec![
+                    self.entry(
+                        format!("{} v{}", crate::identity::title(), snapshot.current_version),
+                        format!(
+                            "{} · {install}",
+                            match std::env::consts::OS {
+                                "macos" => "macOS",
+                                "windows" => "Windows",
+                                _ => "Linux",
+                            }
+                        ),
+                        check,
+                    ),
+                    self.toggle(
+                        "update.auto_check",
+                        "",
+                        self.settings.updates.auto_check,
+                        cx,
+                        |this, _, cx| {
+                            let next = !this.settings.updates.auto_check;
+                            let result = this.engine.assistant.config.set_auto_update_check(next);
+                            this.preference(result, cx);
+                        },
+                    ),
+                ],
+            ))
+            .when_some(snapshot.capability_reason, |v, m| {
+                v.child(self.hint(m.render(self.settings.language)))
+            });
+        if snapshot.capability == UpdateCapability::DevDisabled {
+            return panel;
+        }
         let update = match snapshot.state {
             UpdateStatus::Available { update } => Some(update),
             UpdateStatus::Error {
@@ -320,7 +355,7 @@ impl Panel {
                     .child(value.replace("{version}", &update.version))
                     .child(
                         line().child(
-                            self.action("cancel-download", self.t("app.cancel"), false)
+                            self.secondary("cancel-download", self.t("app.cancel"))
                                 .on_click(cx.listener(|this, _, _, _| {
                                     this.engine.updates.cancel_download();
                                 })),
@@ -357,7 +392,7 @@ impl Panel {
                     )
                     .child(self.hint(self.t(detail)))
                     .child(
-                        line().child(self.primary("restart", "update.restart").on_click(
+                        line().child(self.primary("restart", self.t("update.restart")).on_click(
                             cx.listener(move |this, _, _, cx| {
                                 if this.confirm(detail, cx) {
                                     let _ = this.engine.launch.try_send(Launch::Restart);
@@ -417,17 +452,16 @@ impl Panel {
                     line()
                         .when_some(download, |row, url| {
                             row.child(
-                                self.action(
+                                self.primary(
                                     "download",
                                     self.t("update.download_github")
                                         .replace("{version}", &update.version),
-                                    true,
                                 )
                                 .on_click(cx.listener(move |_, _, _, cx| cx.open_url(&url))),
                             )
                         })
                         .when(snapshot.capability == UpdateCapability::SelfUpdate, |row| {
-                            row.child(self.primary("install", "update.install").on_click(
+                            row.child(self.primary("install", self.t("update.install")).on_click(
                                 cx.listener(|this, _, w, cx| {
                                     if this.pending {
                                         return;
@@ -442,7 +476,7 @@ impl Panel {
                                 }),
                             ))
                         })
-                        .child(self.action("skip", skip, false).on_click(cx.listener(
+                        .child(self.palette.labelled("skip", skip).on_click(cx.listener(
                             move |this, _, _, cx| {
                                 let result = this
                                     .engine
@@ -455,14 +489,14 @@ impl Panel {
                         ))),
                 )
                 .when_some(guide, |v, (install, relaunch)| {
-                    v.child(self.heading("update.how_to_upgrade"))
+                    v.child(self.label("update.how_to_upgrade"))
                         .child(self.hint(self.t(install)))
                         .child(self.hint(self.t(relaunch).replace("{version}", &update.version)))
                 })
                 .when_some(update.manual_command, |v, command| {
                     v.child(self.hint(command.clone())).child(
                         line().child(
-                            self.action("copy-install", self.t("update.copy_command"), false)
+                            self.secondary("copy-install", self.t("update.copy_command"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.copy(command.clone(), cx)
                                 })),

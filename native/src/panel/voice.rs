@@ -129,7 +129,8 @@ impl Panel {
                 .profile()
                 .is_none_or(|p| p.key_state == "missing" && p.profile.auth != Auth::None)
         {
-            self.settings_tab(Tab::Connections, w, cx);
+            let id = self.settings.selected_profile.clone();
+            self.recover_connection(&id, w, cx);
             self.notice = Some(self.t("error.key_required").into());
             return false;
         }
@@ -474,8 +475,13 @@ impl Panel {
     pub(super) fn mic_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         self.palette
             .button("mic", self.t("voice.dictate"))
-            .rounded_full()
             .child(icon("mic", 16.))
+            // The pointer starts on press so it can also hold to talk.
+            .on_click(cx.listener(|this, event: &ClickEvent, w, cx| {
+                if event.is_keyboard() {
+                    this.begin_dictation(w, cx);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, w, cx| {
@@ -493,18 +499,20 @@ impl Panel {
             self.palette.accent
         };
         row()
-            .h(px(34.))
+            .h(px(28.))
+            .flex_shrink_0()
             .gap(px(3.))
             .justify_center()
             .children(m[4..].iter().map(|v| {
                 div()
-                    .w(px(4.))
-                    .h(px(4. + 27. * f32::from(*v) / 255.))
+                    .w(px(3.))
+                    .h(px(4. + 20. * f32::from(*v) / 255.))
                     .rounded_full()
                     .bg(ink)
             }))
     }
 
+    /// Takes the place of the editor, so the draft keeps its position.
     pub(super) fn dictation_bar(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let elapsed = self.speech.started.map_or(0, |v| v.elapsed().as_secs());
@@ -517,40 +525,48 @@ impl Panel {
             "voice.state_transcribing"
         });
         row()
-            .bg(p.glass)
+            .bg(p.layer)
             .w_full()
-            .rounded(px(18.))
+            .min_h(px(56.))
+            .rounded(px(16.))
             .border_1()
             .border_color(p.control)
-            .p(px(9.))
-            .gap(px(8.))
+            .py(px(8.))
+            .pl(px(16.))
+            .pr(px(8.))
+            .gap(px(10.))
             .flex_wrap()
-            .child(div().size(px(9.)).rounded_full().bg(p.bad))
-            .child(format!("{}:{:02}", elapsed / 60, elapsed % 60))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .size(px(8.))
+                    .rounded_full()
+                    .bg(if recording { p.bad } else { p.muted }),
+            )
+            .child(div().font_weight(FontWeight::MEDIUM).child(format!(
+                "{}:{:02}",
+                elapsed / 60,
+                elapsed % 60
+            )))
             .child(self.meter())
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(13.))
+                    .min_w_0()
+                    .truncate()
                     .text_color(p.muted)
                     .child(label),
             )
             .child(
-                p.button("cancel-dict", self.t("voice.dictate_cancel"))
-                    .px(px(8.))
-                    .child(self.t("app.cancel"))
+                p.labelled("cancel-dict", self.t("app.cancel"))
+                    .aria_label(self.t("voice.dictate_cancel"))
                     .on_click(
                         cx.listener(|this, _, w, cx| this.finish_dictation(true, false, w, cx)),
                     ),
             )
             .when(recording, |bar| {
                 bar.child(
-                    p.button("use-dict", self.t("voice.dictate_stop"))
-                        .bg(p.primary)
-                        .text_color(p.ink)
-                        .px(px(9.))
-                        .child(icon("check", 16.))
-                        .child(self.t("voice.dictate_stop"))
+                    p.primary("use-dict", self.t("voice.dictate_stop"))
                         .on_click(
                             cx.listener(|this, _, w, cx| {
                                 this.finish_dictation(false, false, w, cx)
@@ -569,16 +585,18 @@ impl Panel {
             "voice.pause"
         });
         row()
-            .bg(p.layer)
+            .bg(p.raised)
             .text_size(px(13.))
             .w_full()
-            .py(px(5.))
-            .px(px(10.))
-            .rounded(px(12.))
+            .h(px(40.))
+            .flex_shrink_0()
+            .pl(px(12.))
+            .pr(px(4.))
+            .rounded(px(10.))
             .mb(px(8.))
-            .gap(px(7.))
+            .gap(px(8.))
             .child(self.meter())
-            .child(div().flex_1().truncate().child(self.t(if paused {
+            .child(div().flex_1().min_w_0().truncate().child(self.t(if paused {
                 "voice.pause"
             } else {
                 "voice.state_speaking"
@@ -586,7 +604,6 @@ impl Panel {
             .child(
                 p.button("pause", label)
                     .child(icon(if paused { "play" } else { "pause" }, 15.))
-                    .child(label)
                     .on_click(cx.listener(|this, _, _, _| {
                         this.engine.audio.toggle_speech_pause(&this.engine.host);
                     })),
@@ -621,7 +638,7 @@ impl Panel {
             });
             w.resize(size(
                 px(704.) + pad.left + pad.right,
-                px(228.) + pad.top + pad.bottom,
+                px(188.) + pad.top + pad.bottom,
             ));
         }
     }
@@ -691,15 +708,17 @@ impl Panel {
         let identity = row()
             .min_w_0()
             .flex_1()
-            .gap(px(12.))
+            .gap(px(14.))
             .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
             .when(!compact, |v| {
                 v.child(
                     row()
-                        .h(px(56.))
+                        .h(px(48.))
                         .px(px(12.))
-                        .bg(p.selected)
-                        .rounded(px(18.))
+                        .bg(p.layer)
+                        .border_1()
+                        .border_color(p.border)
+                        .rounded(px(12.))
                         .child(self.meter()),
                 )
             })
@@ -707,11 +726,11 @@ impl Panel {
                 column()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(4.))
+                    .gap(px(2.))
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(px(if compact { 16. } else { 20. }))
+                            .text_size(px(if compact { 15. } else { 17. }))
                             .truncate()
                             .child(status),
                     )
@@ -729,21 +748,24 @@ impl Panel {
                         )
                     }),
             );
+        let round = |id: &'static str, label: &'static str, glyph: &'static str| {
+            p.button(id, label)
+                .size(px(40.))
+                .rounded_full()
+                .bg(p.raised)
+                .text_color(p.text)
+                .child(icon(glyph, 17.))
+        };
         let actions = row()
-            .flex_wrap()
-            .justify_center()
+            .flex_shrink_0()
+            .gap(px(8.))
             .child(
-                p.button("call-attach", self.t("app.attach"))
-                    .child(icon("paperclip", 16.))
+                round("call-attach", self.t("app.attach"), "paperclip")
                     .on_click(cx.listener(|this, _, w, cx| this.pick_files(w, cx))),
             )
-            .gap(px(10.))
             .child(
-                p.button("mute", mute)
-                    .px(px(10.))
-                    .bg(if muted { p.selected } else { p.raised })
-                    .child(icon(if muted { "mic-off" } else { "mic" }, 17.))
-                    .when(!compact, |v| v.child(mute))
+                round("mute", mute, if muted { "mic-off" } else { "mic" })
+                    .when(muted, |b| b.bg(p.text).text_color(p.surface))
                     .on_click(cx.listener(|this, _, _, _| {
                         this.engine
                             .audio
@@ -751,133 +773,117 @@ impl Panel {
                     })),
             )
             .child(
-                p.button("interrupt", self.t("voice.interrupt"))
-                    .px(px(10.))
-                    .bg(p.raised)
-                    .child(icon("square", 15.))
-                    .when(!compact, |b| b.child(self.t("voice.interrupt")))
-                    .on_click(cx.listener(|this, _, _, _| {
+                round("interrupt", self.t("voice.interrupt"), "square").on_click(cx.listener(
+                    |this, _, _, _| {
                         this.engine.audio.interrupt_voice(&this.engine.host);
-                    })),
+                    },
+                )),
             )
             .child(
-                p.button("hangup", self.t("voice.call_end"))
-                    .px(px(12.))
-                    .bg(p.bad)
-                    .text_color(p.ink)
+                p.filled("hangup", self.t("voice.call_end"), p.bad)
+                    .h(px(40.))
+                    .w(px(56.))
+                    .rounded_full()
                     .child(icon("phone-off", 17.))
-                    .child(self.t("voice.call_hang_up"))
                     .on_click(cx.listener(|this, _, _, _| {
                         this.engine.audio.stop_voice_call(&this.engine.host);
                     })),
             );
+        let speaking = self.voice.ptt_active;
+        let hint = caption.is_empty();
+        let modes = row().children([(false, "voice.handsfree"), (true, "voice.ptt")].map(
+            |(held, k)| {
+                p.labelled(k, self.t(k))
+                    .h(px(28.))
+                    .role(Role::RadioButton)
+                    .aria_toggled((held == ptt).into())
+                    .when(held == ptt, |b| b.bg(p.raised).text_color(p.text))
+                    .on_click(cx.listener(move |this, _, _, _| {
+                        this.engine.audio.set_call_input_mode(
+                            &this.engine.host,
+                            if held {
+                                VoiceInputMode::PushToTalk
+                            } else {
+                                VoiceInputMode::HandsFree
+                            },
+                        );
+                    }))
+            },
+        ));
         view.child(
             column()
                 .w_full()
+                .max_w(px(752.))
                 .flex_shrink_0()
-                .gap(px(10.))
-                .items_center()
-                .p(px(14.))
+                .px(px(18.))
+                .pb(px(12.))
                 .child(
                     row()
                         .w_full()
-                        .h(px(58.))
-                        .gap(px(8.))
+                        .h(px(56.))
+                        .gap(px(12.))
                         .child(identity)
                         .child(actions),
                 )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(22.))
-                        .text_size(px(13.))
-                        .text_color(p.accent)
-                        .truncate()
-                        .child(if caption.is_empty() {
-                            self.t(if muted {
-                                "voice.call_muted_hint"
-                            } else if ptt {
-                                "voice.ptt_hint"
+                .when(self.notice.is_some(), |v| v.child(self.banner(cx)))
+                .when(self.notice.is_none(), |v| {
+                    v.child(
+                        div()
+                            .w_full()
+                            .h(px(34.))
+                            .py(px(6.))
+                            .text_size(px(14.))
+                            .text_color(if hint { p.muted } else { p.text })
+                            .truncate()
+                            .child(if hint {
+                                self.t(if muted {
+                                    "voice.call_muted_hint"
+                                } else if ptt {
+                                    "voice.ptt_hint"
+                                } else {
+                                    "voice.call_short_tip"
+                                })
+                                .to_owned()
                             } else {
-                                "voice.call_short_tip"
-                            })
-                            .to_owned()
-                        } else {
-                            caption
-                        }),
-                )
+                                caption
+                            }),
+                    )
+                })
                 .child(
                     row()
                         .w_full()
-                        .border_t_1()
-                        .border_color(p.border)
-                        .pt(px(8.))
-                        .gap(px(5.))
+                        .gap(px(6.))
                         .flex_wrap()
-                        .justify_between()
-                        .when(self.notice.is_some(), |v| v.child(self.banner(cx)))
+                        .child(modes)
+                        .child(div().flex_1())
                         .when(ptt && !muted, |v| {
                             v.child(
-                                p.button("hold", self.t("voice.call_ptt_hold"))
-                                    .px(px(14.))
-                                    .bg(if self.voice.ptt_active {
-                                        p.primary
-                                    } else {
-                                        p.selected
-                                    })
-                                    .text_color(if self.voice.ptt_active {
-                                        p.ink
-                                    } else {
-                                        p.accent
-                                    })
-                                    .child(icon("mic", 15.))
-                                    .child(self.t(if self.voice.ptt_active {
+                                p.labelled(
+                                    "hold",
+                                    self.t(if speaking {
                                         "voice.call_ptt_speaking"
                                     } else {
                                         "voice.call_ptt_hold"
-                                    }))
-                                    .on_mouse_down(
-                                        MouseButton::Left,
-                                        cx.listener(|this, _, _, _| {
-                                            this.speech.pointer = true;
-                                            this.engine.audio.voice_ptt_press(&this.engine.host);
-                                        }),
-                                    ),
+                                    }),
+                                )
+                                .px(px(14.))
+                                .bg(if speaking { p.primary } else { p.raised })
+                                .text_color(if speaking { p.ink } else { p.text })
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, _| {
+                                        this.speech.pointer = true;
+                                        this.engine.audio.voice_ptt_press(&this.engine.host);
+                                    }),
+                                ),
                             )
                         })
                         .child(
-                            row()
-                                .gap(px(5.))
-                                .justify_center()
-                                .flex_wrap()
-                                .children([(false, "voice.handsfree"), (true, "voice.ptt")].map(
-                                    |(held, k)| {
-                                        p.button(k, self.t(k))
-                                            .px(px(9.))
-                                            .when(held == ptt, |b| {
-                                                b.bg(p.selected).text_color(p.accent)
-                                            })
-                                            .child(self.t(k))
-                                            .on_click(cx.listener(move |this, _, _, _| {
-                                                this.engine.audio.set_call_input_mode(
-                                                    &this.engine.host,
-                                                    if held {
-                                                        VoiceInputMode::PushToTalk
-                                                    } else {
-                                                        VoiceInputMode::HandsFree
-                                                    },
-                                                );
-                                            }))
-                                    },
-                                ))
-                                .child(
-                                    p.button("transcript", label)
-                                        .px(px(9.))
-                                        .child(icon("message-square", 15.))
-                                        .when(!compact, |v| v.child(label))
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.toggle_transcript(w, cx)
-                                        })),
+                            p.labelled("transcript", label)
+                                .h(px(28.))
+                                .mr(px(-10.))
+                                .on_click(
+                                    cx.listener(|this, _, w, cx| this.toggle_transcript(w, cx)),
                                 ),
                         ),
                 ),

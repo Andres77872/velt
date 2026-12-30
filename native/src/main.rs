@@ -167,11 +167,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
                 let engine = engine.clone();
                 let changes = changes.clone();
                 let opening = cx.update(move |cx| {
-                    let height = if quick {
-                        panel::compact_height(&settings)
-                    } else {
-                        520.
-                    };
+                    let height = if quick { panel::COMPACT_HEIGHT } else { 520. };
                     // GPUI Kit 1.2 adds a 20 px client-side shadow on each side.
                     // Wayland needs the full buffer size before the first configure.
                     let wayland = cfg!(target_os = "linux")
@@ -185,7 +181,7 @@ fn run(args: &[String]) -> anyhow::Result<()> {
                         titlebar: None,
                         window_background: WindowBackgroundAppearance::Transparent,
                         window_decorations: Some(WindowDecorations::Client),
-                        window_min_size: Some(size(px(420.), px(panel::compact_height(&settings)))),
+                        window_min_size: Some(size(px(420.), px(panel::COMPACT_HEIGHT))),
                         ..Default::default()
                     };
                     gpui_kit::open_window(opts, cx, move |window, cx| {

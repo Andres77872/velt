@@ -7,16 +7,22 @@ use velt_core::{
 pub(super) struct Notice {
     pub text: String,
     pub action: Option<Recovery>,
+    pub failed: bool,
 }
 
 pub(super) enum Recovery {
     Voice,
     Vision(Request),
+    PreviousChat,
 }
 
 impl From<String> for Notice {
     fn from(text: String) -> Self {
-        Self { text, action: None }
+        Self {
+            text,
+            action: None,
+            failed: false,
+        }
     }
 }
 
@@ -41,6 +47,7 @@ impl Notice {
         Self {
             text: message.render(language),
             action,
+            failed: true,
         }
     }
 
@@ -58,9 +65,10 @@ impl Panel {
         let Some(action) = self.notice.take().and_then(|n| n.action) else {
             return;
         };
-        let Recovery::Vision(request) = action else {
-            self.settings_tab(Tab::Voice, w, cx);
-            return;
+        let request = match action {
+            Recovery::Vision(request) => request,
+            Recovery::Voice => return self.settings_tab(Tab::Voice, w, cx),
+            Recovery::PreviousChat => return self.review_previous(w, cx),
         };
         // Commands can use a pinned connection. A retry belongs to the
         // original turn even if the draft was subsequently edited.

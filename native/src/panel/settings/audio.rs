@@ -91,44 +91,34 @@ impl Panel {
         });
     }
 
-    fn fish_key(&mut self, remove: bool, test: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || (remove && !self.confirm("voice.remove_key_title", cx)) {
+    fn test_fish_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending {
             return;
         }
-        let key = if remove { None } else { self.form().secret(cx) };
-        if test {
-            let audio = self.engine.audio.clone();
-            let task = self
-                .engine
-                .runtime
-                .spawn(async move { audio.test_key(key.map(|s| s.to_string()), false).await });
-            self.complete(task, w, cx, |this, _, _, _| {
-                this.notice = Some(this.t("voice.fish_key_tested").into())
-            });
-        } else {
-            if key.is_none() && !remove {
-                self.notice = Some(self.t("voice.key_needed").into());
-                cx.notify();
-                return;
-            }
-            let temporary = self.form().session_only;
-            let app = self.engine.assistant.clone();
-            let task = self
-                .engine
-                .runtime
-                .spawn_blocking(move || app.config.save_fish_audio_key(key, temporary));
-            self.complete(task, w, cx, move |this, _, w, cx| {
-                this.edit().set("key", "", w, cx);
-                this.notice = Some(
-                    this.t(if remove {
-                        "voice.fish_key_removed"
-                    } else {
-                        "voice.fish_key_saved"
-                    })
-                    .into(),
-                );
-            });
+        let key = self.form().secret(cx);
+        let audio = self.engine.audio.clone();
+        let task = self
+            .engine
+            .runtime
+            .spawn(async move { audio.test_key(key.map(|s| s.to_string()), false).await });
+        self.complete(task, w, cx, |this, _, _, _| {
+            this.notice = Some(this.t("voice.fish_key_tested").into())
+        });
+    }
+
+    fn remove_fish_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending || !self.confirm("voice.remove_key_title", cx) {
+            return;
         }
+        let app = self.engine.assistant.clone();
+        let task = self
+            .engine
+            .runtime
+            .spawn_blocking(move || app.config.save_fish_audio_key(None, false));
+        self.complete(task, w, cx, move |this, _, w, cx| {
+            this.edit().set("key", "", w, cx);
+            this.notice = Some(this.t("voice.fish_key_removed").into());
+        });
     }
 
     fn mic_test(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -199,435 +189,587 @@ impl Panel {
         });
     }
 
-    pub(super) fn audio_preferences(&self, cx: &mut Context<Self>) -> Div {
-        let f = self.form();
-        let a = &f.audio;
-        let page = f.audio_page;
-        let nav = line().children(
+    /// Stays above the scrolled content so every page is one press away.
+    pub(super) fn audio_pages(&self, cx: &mut Context<Self>) -> Div {
+        line().child(self.segments(
+            "audio-page",
+            &self.form().audio_page,
             [
-                (AudioPage::Key, "Fish Audio"),
-                (AudioPage::Dictation, self.t("voice.dictation_section")),
-                (AudioPage::Call, self.t("voice.behavior_section")),
-                (AudioPage::Output, self.t("voice.output_section")),
-                (AudioPage::Devices, self.t("voice.devices_section")),
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(i, (opt, name))| {
-                self.action(("audio-tab", i), name, opt == page)
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if this.form().audio_page != opt {
-                            this.engine.audio.stop_mic_test(&this.engine.host);
-                            if this.voice.mode == VoiceMode::ReadAloud
-                                && this.voice.turn_id.is_none()
-                            {
-                                this.engine.audio.stop_speech(&this.engine.host);
-                            }
-                            this.edit().audio_page = opt;
-                            this.notice = None;
-                            this.form().scroll.set_offset(Point::default());
-                            if opt == AudioPage::Devices {
-                                this.load_devices(w, cx);
-                            }
-                            cx.notify();
-                        }
-                    }))
-            }),
-        );
-        let view = stack().child(nav);
-        let lang_hint = self.localized(
-            "Language code such as en or es. Leave blank for automatic detection.",
-            "Código de idioma, por ejemplo es o en. Déjalo vacío para la detección automática.",
-        );
-        match page {
-            AudioPage::Key => {
-                view.child(self.hint(self.t("voice.audio_policy")))
-                    .child(self.field("key", "voice.fish_key"))
-                    .child(self.hint(self.status_key(self.settings.fish_audio_key_state)))
-                    .child(self.session_option(cx))
-                    .child(
-                        line()
-                            .child(
-                                self.action("save-fish", self.t("voice.save_key"), true)
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.fish_key(false, false, w, cx)
-                                    })),
-                            )
-                            .child(
-                                self.action("test-fish", self.t("voice.test_key"), false)
-                                    .on_click(cx.listener(|this, _, w, cx| {
-                                        this.fish_key(false, true, w, cx)
-                                    })),
-                            )
-                            .when(self.settings.fish_audio_key_state != "missing", |v| {
-                                v.child(
-                                    self.action("remove-fish", self.t("voice.remove_key"), false)
-                                        .text_color(self.palette.bad)
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.fish_key(true, false, w, cx)
-                                        })),
-                                )
-                            }),
-                    )
-                    .child(self.hint(self.t("voice.fish_key_help")))
-            }
-            AudioPage::Dictation => view
-                .child(self.choices(
-                    "voice.dictation_mode",
-                    a.dictation_mode,
-                    &[
-                        (Mode::Toggle, "voice.dictation_mode_toggle"),
-                        (Mode::PushToTalk, "voice.dictation_mode_ptt"),
-                        (Mode::Hybrid, "voice.dictation_mode_hybrid"),
-                        (Mode::AutoStop, "voice.dictation_mode_auto"),
-                    ],
-                    cx,
-                    |this, mode, _, _| this.edit().audio.dictation_mode = mode,
-                ))
-                .when(a.dictation_mode == Mode::AutoStop, |v| {
-                    v.child(self.choices(
-                        "voice.dictation_silence",
-                        a.dictation_silence_ms,
-                        &[
-                            (1200, "voice.dictation_silence_fast"),
-                            (1800, "voice.dictation_silence_balanced"),
-                            (2600, "voice.dictation_silence_relaxed"),
-                        ],
-                        cx,
-                        |this, v, _, _| this.edit().audio.dictation_silence_ms = v,
-                    ))
-                })
-                .child(self.choices(
-                    "voice.dictation_shortcut",
-                    a.dictation_shortcut,
-                    &[
-                        (Shortcut::Disabled, "voice.shortcut_off"),
-                        (Shortcut::F8, "voice.shortcut_f8"),
-                        (Shortcut::RightCtrl, "voice.shortcut_right_ctrl"),
-                        (Shortcut::PrimaryShiftV, "voice.shortcut_primary_shift_v"),
-                        (
-                            Shortcut::PrimaryShiftSpace,
-                            "voice.shortcut_primary_shift_space",
-                        ),
-                        (Shortcut::CtrlSpace, "voice.shortcut_ctrl_space"),
-                        (Shortcut::AltSpace, "voice.shortcut_alt_space"),
-                    ],
-                    cx,
-                    |this, v, _, _| this.edit().audio.dictation_shortcut = v,
-                ))
-                .when(a.dictation_shortcut != Shortcut::Disabled, |v| {
-                    let capture = Capture::Dictation(a.dictation_shortcut);
-                    let active = self.capture == Some(capture);
+                (AudioPage::Key, "voice.account_short"),
+                (AudioPage::Dictation, "voice.dictation_section"),
+                (AudioPage::Call, "voice.calls_short"),
+                (AudioPage::Output, "voice.output_short"),
+                (AudioPage::Devices, "voice.devices_short"),
+            ],
+            cx,
+            |this, page, w, cx| {
+                if this.form().audio_page == page {
+                    return;
+                }
+                this.engine.audio.stop_mic_test(&this.engine.host);
+                if this.voice.mode == VoiceMode::ReadAloud && this.voice.turn_id.is_none() {
+                    this.engine.audio.stop_speech(&this.engine.host);
+                }
+                this.edit().audio_page = page;
+                this.edit().confirm = None;
+                this.notice = None;
+                this.form().scroll.set_offset(Point::default());
+                if page == AudioPage::Devices {
+                    this.load_devices(w, cx);
+                }
+            },
+        ))
+    }
+
+    pub(super) fn audio_preferences(&self, cx: &mut Context<Self>) -> Div {
+        let view = stack();
+        match self.form().audio_page {
+            AudioPage::Key => self.fish_account(view, cx),
+            AudioPage::Dictation => self.dictation(view, cx),
+            AudioPage::Call => self.calls(view, cx),
+            AudioPage::Output => self.output(view, cx),
+            AudioPage::Devices => self.devices(view, cx),
+        }
+    }
+
+    fn fish_account(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        let state = self.settings.fish_audio_key_state;
+        view.child(
+            column()
+                .w_full()
+                .flex_shrink_0()
+                .gap(px(6.))
+                .child(self.field("key", "voice.fish_key"))
+                .child(self.hint(self.status_key(state)).text_size(px(12.))),
+        )
+        .child(self.section("", vec![self.session_option(cx)]))
+        .child(
+            line()
+                .child(
+                    self.secondary("test-fish", self.t("voice.test_key"))
+                        .on_click(cx.listener(|this, _, w, cx| this.test_fish_key(w, cx))),
+                )
+                .when(state != "missing", |v| {
                     v.child(
-                        line().child(
-                            self.action(
+                        self.danger(
+                            "remove-fish",
+                            self.t("voice.remove_key"),
+                            "voice.remove_key_title",
+                        )
+                        .on_click(cx.listener(|this, _, w, cx| this.remove_fish_key(w, cx))),
+                    )
+                }),
+        )
+        .child(self.hint(format!(
+            "{} {}",
+            self.t("voice.fish_key_help"),
+            self.t("voice.audio_policy")
+        )))
+    }
+
+    fn dictation(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        let a = &self.form().audio;
+        let modes = [
+            (
+                Mode::Toggle,
+                "voice.dictation_mode_toggle",
+                "voice.dictation_mode_toggle_desc",
+            ),
+            (
+                Mode::PushToTalk,
+                "voice.dictation_mode_ptt",
+                "voice.dictation_mode_ptt_desc",
+            ),
+            (
+                Mode::Hybrid,
+                "voice.dictation_mode_hybrid",
+                "voice.dictation_mode_hybrid_desc",
+            ),
+            (
+                Mode::AutoStop,
+                "voice.dictation_mode_auto",
+                "voice.dictation_mode_auto_desc",
+            ),
+        ]
+        .map(|(mode, title, detail)| {
+            self.option(
+                title,
+                self.t(title),
+                self.t(detail),
+                a.dictation_mode == mode,
+                cx,
+                move |this, _, _| this.edit().audio.dictation_mode = mode,
+            )
+        });
+        let shortcuts = [
+            Shortcut::Disabled,
+            Shortcut::F8,
+            Shortcut::RightCtrl,
+            Shortcut::PrimaryShiftV,
+            Shortcut::PrimaryShiftSpace,
+            Shortcut::CtrlSpace,
+            Shortcut::AltSpace,
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, value)| {
+            self.option(
+                ("dictation-key", i),
+                self.key_names(keys::shortcut_name(value, self.settings.language))
+                    .join(" + "),
+                if value == Shortcut::PrimaryShiftV {
+                    self.t("voice.shortcut_paste")
+                } else {
+                    ""
+                },
+                a.dictation_shortcut == value,
+                cx,
+                move |this, _, _| this.edit().audio.dictation_shortcut = value,
+            )
+        })
+        .collect();
+        let extras = vec![
+            self.toggle(
+                "voice.auto_send",
+                "",
+                a.auto_send_dictation,
+                cx,
+                |this, _, _| {
+                    this.edit().audio.auto_send_dictation = !this.form().audio.auto_send_dictation
+                },
+            ),
+            self.toggle(
+                "voice.dictation_sounds",
+                "",
+                a.dictation_sounds,
+                cx,
+                |this, _, _| {
+                    this.edit().audio.dictation_sounds = !this.form().audio.dictation_sounds
+                },
+            ),
+        ];
+        view.child(self.section("voice.dictation_mode", modes.into_iter().collect()))
+            .when(a.dictation_mode == Mode::AutoStop, |v| {
+                let pauses = [
+                    (1200, "voice.dictation_silence_fast"),
+                    (1800, "voice.dictation_silence_balanced"),
+                    (2600, "voice.dictation_silence_relaxed"),
+                ]
+                .map(|(pause, title)| {
+                    self.option(
+                        title,
+                        self.t(title),
+                        "",
+                        a.dictation_silence_ms == pause,
+                        cx,
+                        move |this, _, _| this.edit().audio.dictation_silence_ms = pause,
+                    )
+                });
+                v.child(self.section("voice.dictation_silence", pauses.into_iter().collect()))
+            })
+            .child(
+                column()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(self.section("voice.dictation_shortcut", shortcuts))
+                    .when(a.dictation_shortcut != Shortcut::Disabled, |v| {
+                        let capture = Capture::Dictation(a.dictation_shortcut);
+                        let active = self.capture == Some(capture);
+                        v.child(
+                            self.secondary(
                                 "test-shortcut",
                                 self.t(if active {
                                     "general.shortcut_cancel"
                                 } else {
                                     "voice.shortcut_try"
                                 }),
-                                active,
                             )
-                            .on_click(
-                                cx.listener(move |this, _, w, cx| {
-                                    this.begin_capture(capture, w, cx)
-                                }),
-                            ),
-                        ),
-                    )
-                })
-                .child(self.field("language", "voice.language"))
-                .child(self.hint(lang_hint))
-                .child(self.check(
-                    "voice.dictation_sounds",
-                    a.dictation_sounds,
-                    cx,
-                    |this, _, _| {
-                        this.edit().audio.dictation_sounds = !this.form().audio.dictation_sounds
-                    },
-                ))
-                .child(self.check(
-                    "voice.auto_send",
-                    a.auto_send_dictation,
-                    cx,
-                    |this, _, _| {
-                        this.edit().audio.auto_send_dictation =
-                            !this.form().audio.auto_send_dictation
-                    },
-                )),
-            AudioPage::Call => view
-                .child(self.choices(
-                    "voice.call_engine",
-                    a.call_engine,
-                    &[
-                        (CallEngine::Cascade, "voice.cascade"),
-                        (CallEngine::Live3, "voice.live3"),
-                    ],
-                    cx,
-                    |this, v, _, _| this.edit().audio.call_engine = v,
-                ))
-                .child(self.hint(self.t("voice.live3_hint")))
-                .child(self.choices(
-                    "voice.voice_call_mode",
-                    a.voice_input_mode,
-                    &[
-                        (VoiceInputMode::HandsFree, "voice.handsfree"),
-                        (VoiceInputMode::PushToTalk, "voice.ptt"),
-                    ],
-                    cx,
-                    |this, v, _, _| this.edit().audio.voice_input_mode = v,
-                ))
-                .child(
-                    self.hint(self.t(if a.voice_input_mode == VoiceInputMode::HandsFree {
-                        "voice.handsfree_hint"
-                    } else {
-                        "voice.ptt_hint"
-                    })),
-                )
-                .child(self.check(
-                    "voice.echo_cancel",
-                    a.echo_cancellation,
-                    cx,
-                    |this, _, _| {
-                        this.edit().audio.echo_cancellation = !this.form().audio.echo_cancellation
-                    },
-                ))
-                .child(self.check("voice.barge_in", a.barge_in, cx, |this, _, _| {
-                    this.edit().audio.barge_in = !this.form().audio.barge_in
-                }))
-                .child(self.check(
-                    "voice.stop_on_hide",
-                    a.stop_mic_on_hide,
-                    cx,
-                    |this, _, _| {
-                        this.edit().audio.stop_mic_on_hide = !this.form().audio.stop_mic_on_hide
-                    },
-                ))
-                .child(self.hint(self.localized(
-                    "Input and echo control changes apply to your next call.",
-                    "Los cambios de entrada y cancelación de eco se aplican en la próxima llamada.",
-                ))),
-            AudioPage::Output => self.output(view, cx),
-            AudioPage::Devices => {
-                let active = self.engine.voice.lock().unwrap().mic_test;
-                let mut view = view.child(
-                    line()
-                        .child(
-                            self.action(
-                                "mic-test",
-                                self.t(if active {
-                                    "voice.mic_test_stop"
-                                } else {
-                                    "voice.mic_test"
-                                }),
-                                active,
-                            )
-                            .on_click(cx.listener(|this, _, w, cx| this.mic_test(w, cx))),
+                            .when(active, |b| {
+                                b.bg(self.palette.tint).text_color(self.palette.accent)
+                            })
+                            .on_click(cx.listener(
+                                move |this, _, w, cx| this.begin_capture(capture, w, cx),
+                            )),
                         )
-                        .child(self.meter())
-                        .child(
-                            self.action(
-                                "reload-devices",
-                                self.localized("Refresh", "Actualizar"),
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, w, cx| this.load_devices(w, cx))),
-                        ),
-                );
-                for (input, devices, current, k) in [
-                    (
-                        true,
-                        &f.devices.inputs,
-                        &a.input_device,
-                        "voice.input_device",
+                    }),
+            )
+            .child(
+                column()
+                    .w_full()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .child(self.field("language", "voice.language"))
+                    .child(
+                        self.hint(self.localized(
+                            "Language code such as en or es. Leave blank for automatic detection.",
+                            "Código de idioma, por ejemplo es o en. Déjalo vacío para la detección automática.",
+                        ))
+                        .text_size(px(12.)),
                     ),
-                    (
-                        false,
-                        &f.devices.outputs,
-                        &a.output_device,
-                        "voice.output_device",
+            )
+            .child(self.section("", extras))
+    }
+
+    fn calls(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        let a = &self.form().audio;
+        let engines = [
+            (CallEngine::Cascade, "voice.cascade", ""),
+            (CallEngine::Live3, "voice.live3", self.t("voice.live3_hint")),
+        ]
+        .map(|(engine, title, detail)| {
+            self.option(
+                title,
+                self.t(title),
+                detail,
+                a.call_engine == engine,
+                cx,
+                move |this, _, _| this.edit().audio.call_engine = engine,
+            )
+        });
+        let modes = [
+            (
+                VoiceInputMode::HandsFree,
+                "voice.handsfree",
+                "voice.handsfree_hint",
+            ),
+            (VoiceInputMode::PushToTalk, "voice.ptt", "voice.ptt_hint"),
+        ]
+        .map(|(mode, title, detail)| {
+            self.option(
+                title,
+                self.t(title),
+                self.t(detail),
+                a.voice_input_mode == mode,
+                cx,
+                move |this, _, _| this.edit().audio.voice_input_mode = mode,
+            )
+        });
+        let extras = vec![
+            self.toggle("voice.barge_in", "", a.barge_in, cx, |this, _, _| {
+                this.edit().audio.barge_in = !this.form().audio.barge_in
+            }),
+            self.toggle(
+                "voice.echo_cancel",
+                "",
+                a.echo_cancellation,
+                cx,
+                |this, _, _| {
+                    this.edit().audio.echo_cancellation = !this.form().audio.echo_cancellation
+                },
+            ),
+            self.toggle(
+                "voice.stop_on_hide",
+                "",
+                a.stop_mic_on_hide,
+                cx,
+                |this, _, _| {
+                    this.edit().audio.stop_mic_on_hide = !this.form().audio.stop_mic_on_hide
+                },
+            ),
+        ];
+        view.child(self.section("voice.call_engine", engines.into_iter().collect()))
+            .child(self.section("voice.voice_call_mode", modes.into_iter().collect()))
+            .child(
+                column()
+                    .w_full()
+                    .flex_shrink_0()
+                    .gap(px(6.))
+                    .child(self.section("", extras))
+                    .child(
+                        self.hint(self.localized(
+                            "Input and echo control changes apply to your next call.",
+                            "Los cambios de entrada y cancelación de eco se aplican en la próxima llamada.",
+                        ))
+                        .text_size(px(12.)),
                     ),
-                ] {
-                    view = view.child(self.heading(k)).child(
-                        line().children(
-                            std::iter::once((None, self.t("voice.default_device").to_string()))
-                                .chain(devices.iter().map(|d| (Some(d.id.clone()), d.name.clone())))
-                                .enumerate()
-                                .map(|(i, (id, name))| {
-                                    self.action((k, i), name, &id == current)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            if input {
-                                                this.engine.audio.stop_mic_test(&this.engine.host);
-                                                this.edit().audio.input_device = id.clone();
-                                            } else {
-                                                this.edit().audio.output_device = id.clone();
-                                            }
-                                            cx.notify();
-                                        }))
-                                }),
-                        ),
-                    );
-                }
-                view
-            }
+            )
+    }
+
+    fn devices(&self, view: Div, cx: &mut Context<Self>) -> Div {
+        let f = self.form();
+        let a = &f.audio;
+        let active = self.engine.voice.lock().unwrap().mic_test;
+        let mut view = view.child(
+            line()
+                .child(
+                    self.secondary(
+                        "mic-test",
+                        self.t(if active {
+                            "voice.mic_test_stop"
+                        } else {
+                            "voice.mic_test"
+                        }),
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.mic_test(w, cx))),
+                )
+                .child(
+                    self.palette
+                        .labelled("reload-devices", self.localized("Refresh", "Actualizar"))
+                        .on_click(cx.listener(|this, _, w, cx| this.load_devices(w, cx))),
+                )
+                .when(active, |d| d.child(self.meter())),
+        );
+        for (input, devices, current, k) in [
+            (
+                true,
+                &f.devices.inputs,
+                &a.input_device,
+                "voice.input_device",
+            ),
+            (
+                false,
+                &f.devices.outputs,
+                &a.output_device,
+                "voice.output_device",
+            ),
+        ] {
+            let rows = std::iter::once((None, self.t("voice.default_device").to_string()))
+                .chain(devices.iter().map(|d| (Some(d.id.clone()), d.name.clone())))
+                .enumerate()
+                .map(|(i, (id, name))| {
+                    let selected = &id == current;
+                    self.option((k, i), name, "", selected, cx, move |this, _, _| {
+                        if input {
+                            this.engine.audio.stop_mic_test(&this.engine.host);
+                            this.edit().audio.input_device = id.clone();
+                        } else {
+                            this.edit().audio.output_device = id.clone();
+                        }
+                    })
+                })
+                .collect();
+            view = view.child(self.section(k, rows));
         }
+        view
     }
 
     fn output(&self, view: Div, cx: &mut Context<Self>) -> Div {
         let f = self.form();
         let a = &f.audio;
-        let mut modes = vec![
+        let models = [
+            (FishTtsModel::S3Pro, "voice.model_s3_pro"),
+            (FishTtsModel::Drama3, "voice.model_drama_3"),
+            (FishTtsModel::S3ProFree, "voice.model_s3_pro_free"),
+        ]
+        .map(|(model, title)| {
+            self.option(
+                title,
+                self.t(title),
+                "",
+                a.tts_model == model,
+                cx,
+                move |this, _, _| this.edit().audio.tts_model = model,
+            )
+        });
+        let mut latency = vec![
             (FishLatency::Balanced, "voice.latency_balanced"),
             (FishLatency::Normal, "voice.latency_normal"),
         ];
         if a.tts_model.supports_low_latency() {
-            modes.push((FishLatency::Low, "voice.latency_low"));
+            latency.push((FishLatency::Low, "voice.latency_low"));
         }
-        let mut v = view
-            .child(self.choices(
-                "voice.model",
-                a.tts_model,
-                &[
-                    (FishTtsModel::S3Pro, "voice.model_s3_pro"),
-                    (FishTtsModel::Drama3, "voice.model_drama_3"),
-                    (FishTtsModel::S3ProFree, "voice.model_s3_pro_free"),
-                ],
-                cx,
-                |this, v, _, _| this.edit().audio.tts_model = v,
-            ))
-            .child(self.choices(
-                "voice.latency",
-                a.effective_latency(),
-                &modes,
-                cx,
-                |this, v, _, _| this.edit().audio.tts_latency = v,
-            ))
-            .child(self.field("voice", "voice.voice_id"))
-            .child(self.hint(if a.voice_name.is_empty() {
+        let latency = latency
+            .into_iter()
+            .map(|(value, title)| {
+                self.option(
+                    title,
+                    self.t(title),
+                    "",
+                    a.effective_latency() == value,
+                    cx,
+                    move |this, _, _| this.edit().audio.tts_latency = value,
+                )
+            })
+            .collect();
+        let playing = self.voice.mode == VoiceMode::ReadAloud;
+        let voice = self.entry(
+            if a.voice_name.is_empty() {
                 self.t("voice.default_voice").to_owned()
             } else {
                 a.voice_name.clone()
-            }))
-            .child(
-                line()
-                    .child(
-                        self.action(
-                            "preview-voice",
-                            self.t(if self.voice.mode == VoiceMode::ReadAloud {
-                                "voice.stop_speaking"
-                            } else {
-                                "voice.preview"
-                            }),
-                            true,
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.preview_voice(w, cx))),
-                    )
-                    .child(
-                        self.action("choose-fish", self.t("voice.browse"), f.advanced)
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.edit().advanced = !this.form().advanced;
-                                if this.form().advanced && this.form().catalog.is_none() {
-                                    this.browse(false, w, cx);
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        self.action("clear-voice", self.t("voice.voice_clear"), false)
-                            .on_click(cx.listener(|this, _, w, cx| {
-                                this.edit().set("voice", "", w, cx);
-                                this.edit().audio.voice_id.clear();
-                                this.edit().audio.voice_name.clear();
-                                cx.notify();
-                            })),
-                    ),
-            );
-        if f.advanced {
-            v = v.child(self.field("query", "voice.catalog_filter")).child(
-                line()
-                    .child(self.check("voice.catalog_mine", f.mine, cx, |this, _, _| {
-                        this.edit().mine = !this.form().mine
-                    }))
-                    .child(
-                        self.check("voice.catalog_licensed", f.licensed, cx, |this, _, _| {
-                            this.edit().licensed = !this.form().licensed
+            },
+            "",
+            row()
+                .gap(px(6.))
+                .child(
+                    self.secondary(
+                        "preview-voice",
+                        self.t(if playing {
+                            "voice.stop_speaking"
+                        } else {
+                            "voice.preview"
                         }),
                     )
-                    .child(
-                        self.action("find-voice", self.localized("Search", "Buscar"), true)
-                            .on_click(cx.listener(|this, _, w, cx| this.browse(false, w, cx))),
-                    ),
-            );
-            if let Some(page) = &f.catalog {
-                v = v
-                    .when(page.items.is_empty(), |v| {
-                        v.child(self.hint(self.t("voice.catalog_empty")))
-                    })
-                    .children(page.items.iter().enumerate().map(|(i, voice)| {
-                        let voice = voice.clone();
-                        self.action(
-                            ("voice-item", i),
-                            format!("{} · {}", voice.title, voice.languages.join(", ")),
-                            a.voice_id == voice.id,
-                        )
-                        .justify_start()
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let f = this.edit();
-                            f.audio.voice_id.clone_from(&voice.id);
-                            f.audio.voice_name.clone_from(&voice.title);
-                            f.set("voice", &voice.id, w, cx);
-                            f.advanced = false;
+                    .on_click(cx.listener(|this, _, w, cx| this.preview_voice(w, cx))),
+                )
+                .child(
+                    self.secondary("choose-fish", self.t("voice.browse"))
+                        .aria_expanded(f.advanced)
+                        .when(f.advanced, |b| {
+                            b.bg(self.palette.tint).text_color(self.palette.accent)
+                        })
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.edit().advanced = !this.form().advanced;
+                            if this.form().advanced && this.form().catalog.is_none() {
+                                this.browse(false, w, cx);
+                            }
                             cx.notify();
-                        }))
-                    }))
-                    .when(page.has_more, |v| {
-                        v.child(
-                            self.action("more-voices", self.t("voice.catalog_more"), true)
-                                .on_click(cx.listener(|this, _, w, cx| this.browse(true, w, cx))),
-                        )
-                    });
-            }
+                        })),
+                ),
+        );
+        let mut picker = column()
+            .w_full()
+            .flex_shrink_0()
+            .gap(px(8.))
+            .child(self.section("tab.voice", vec![voice]));
+        if f.advanced {
+            picker = picker.child(self.voice_catalog(cx));
         }
-        v = v
-            .child(self.adjust("voice.speed", a.tts_speed, 0.7, 1.5, cx))
-            .child(self.check(
+        let mut tuning = vec![
+            self.stepper("voice.speed", a.tts_speed, 0.7, 1.5, cx),
+            self.toggle(
                 "voice.expressive_cues",
+                "",
                 a.expressive_cues,
                 cx,
                 |this, _, _| this.edit().audio.expressive_cues = !this.form().audio.expressive_cues,
-            ));
+            ),
+        ];
         if a.tts_model.supports_sampling_tuning() {
-            v = v
-                .child(self.heading("voice.advanced_drama"))
-                .child(self.adjust("voice.drama_temp", a.drama_temperature, 0., 1., cx))
-                .child(self.adjust("voice.drama_top_p", a.drama_top_p, 0., 1., cx));
+            tuning.push(self.stepper("voice.drama_temp", a.drama_temperature, 0., 1., cx));
+            tuning.push(self.stepper("voice.drama_top_p", a.drama_top_p, 0., 1., cx));
         }
-        v
+        view.child(picker)
+            .child(self.section("", tuning))
+            .child(self.section("voice.model", models.into_iter().collect()))
+            .child(self.section("voice.latency", latency))
+            .child(
+                column()
+                    .w_full()
+                    .flex_shrink_0()
+                    .items_start()
+                    .gap(px(6.))
+                    .child(self.field("voice", "voice.voice_id"))
+                    .when(!f.value("voice", cx).is_empty(), |v| {
+                        v.child(
+                            self.palette
+                                .labelled("clear-voice", self.t("voice.voice_clear"))
+                                .ml(px(-10.))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.edit().set("voice", "", w, cx);
+                                    this.edit().audio.voice_id.clear();
+                                    this.edit().audio.voice_name.clear();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
     }
 
-    fn adjust(
+    fn voice_catalog(&self, cx: &mut Context<Self>) -> Div {
+        let f = self.form();
+        let mut rows = vec![
+            row()
+                .w_full()
+                .p(px(6.))
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.input("query", "voice.catalog_filter")),
+                )
+                .child(
+                    self.secondary("find-voice", self.localized("Search", "Buscar"))
+                        .h(px(34.))
+                        .on_click(cx.listener(|this, _, w, cx| this.browse(false, w, cx))),
+                )
+                .into_any_element(),
+            self.toggle("voice.catalog_mine", "", f.mine, cx, |this, _, _| {
+                this.edit().mine = !this.form().mine
+            }),
+            self.toggle(
+                "voice.catalog_licensed",
+                "",
+                f.licensed,
+                cx,
+                |this, _, _| this.edit().licensed = !this.form().licensed,
+            ),
+        ];
+        if let Some(page) = &f.catalog {
+            if page.items.is_empty() {
+                rows.push(
+                    self.hint(self.t("voice.catalog_empty"))
+                        .p(px(10.))
+                        .into_any_element(),
+                );
+            }
+            rows.extend(page.items.iter().enumerate().map(|(i, voice)| {
+                let selected = f.audio.voice_id == voice.id;
+                let voice = voice.clone();
+                self.option(
+                    ("voice-item", i),
+                    voice.title.clone(),
+                    voice.languages.join(", "),
+                    selected,
+                    cx,
+                    move |this, w, cx| {
+                        let f = this.edit();
+                        f.audio.voice_id.clone_from(&voice.id);
+                        f.audio.voice_name.clone_from(&voice.title);
+                        f.set("voice", &voice.id, w, cx);
+                        f.advanced = false;
+                    },
+                )
+            }));
+            if page.has_more {
+                rows.push(
+                    self.palette
+                        .labelled("more-voices", self.t("voice.catalog_more"))
+                        .w_full()
+                        .on_click(cx.listener(|this, _, w, cx| this.browse(true, w, cx)))
+                        .into_any_element(),
+                );
+            }
+        }
+        self.section("", rows)
+    }
+
+    fn stepper(
         &self,
         k: &'static str,
         value: f32,
         min: f32,
         max: f32,
         cx: &mut Context<Self>,
-    ) -> Div {
-        line()
-            .child(self.t(k).replace("{value}", &format!("{value:.2}")))
-            .children([-0.05, 0.05].into_iter().enumerate().map(|(i, step)| {
-                self.action((k, i), if i == 0 { "−" } else { "+" }, false)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let a = &mut this.edit().audio;
-                        let target = match k {
-                            "voice.speed" => &mut a.tts_speed,
-                            "voice.drama_temp" => &mut a.drama_temperature,
-                            _ => &mut a.drama_top_p,
-                        };
-                        *target = (*target + step).clamp(min, max);
-                        cx.notify();
-                    }))
-            }))
+    ) -> AnyElement {
+        let label = self.t(k).replace("{value}", &format!("{value:.2}"));
+        let buttons = row().gap(px(4.)).children(
+            [(-0.05, "minus"), (0.05, "plus")]
+                .into_iter()
+                .enumerate()
+                .map(|(i, (step, glyph))| {
+                    self.palette
+                        .button(
+                            (k, i),
+                            format!("{label} {}", if step < 0. { "−" } else { "+" }),
+                        )
+                        .bg(self.palette.raised)
+                        .child(icon(glyph, 15.))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let a = &mut this.edit().audio;
+                            let target = match k {
+                                "voice.speed" => &mut a.tts_speed,
+                                "voice.drama_temp" => &mut a.drama_temperature,
+                                _ => &mut a.drama_top_p,
+                            };
+                            *target = (*target + step).clamp(min, max);
+                            cx.notify();
+                        }))
+                }),
+        );
+        self.entry(label, "", buttons)
     }
 }

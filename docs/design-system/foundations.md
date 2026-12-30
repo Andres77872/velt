@@ -2,7 +2,51 @@
 
 The native palette, type scale and controls are defined in [style.rs](../../native/src/style.rs). Velt follows the system appearance unless the user selects a fixed theme.
 
-> These CSS examples and contrast calculations document the original design targets. The [native implementation](../wiki/architecture/frontend-and-ux.md) uses GPUI layout and events. Verify contrast and scaling on the rendered controls when changing a token.
+## Current native tokens
+
+`Palette` in [style.rs](../../native/src/style.rs) is the only place that names colors.
+
+| Token | Dark | Light | Role |
+| --- | --- | --- | --- |
+| `surface` | `#161719` | `#fafafa` | Window ground |
+| `layer` | `#1e1f22` | `#ffffff` | Editor, menus, dialogs and grouped rows |
+| `raised` | `#2a2b2f` | `#efeff1` | Question bubble, secondary buttons and the highlighted row |
+| `hover` | `#303236` | `#e6e6e9` | Pointer feedback |
+| `tint` | `#1b2a40` | `#e3edfb` | An option that is on, always with a label or icon |
+| `border` | `#2c2d31` | `#e2e2e5` | Decorative hairlines (1.2–1.3:1). Never the only boundary of a control |
+| `control` | `#75777d` | `#83858b` | Boundary of fields, switches and the focused editor |
+| `text` | `#ececee` | `#1a1b1e` | Body copy and titles |
+| `muted` | `#a6a8ae` | `#5d5f66` | Secondary copy and resting icons |
+| `accent` | `#86b8fb` | `#1558b0` | Links, active icons and the focus ring |
+| `primary` | `#4f95f5` | `#1c66cf` | Ground of the recommended action |
+| `ink` | `#06101f` | `#ffffff` | Label on `primary` and on a destructive button |
+| `warn` | `#eec27a` | `#8f5400` | Missing key and other warnings |
+| `bad` | `#f58f86` | `#b3302b` | Errors, recording, hang up and permanent removal |
+| `well` | `#331e1e` | `#fdeeec` | Ground of failure messages |
+| `ok` | `#6bcfab` | `#0b6e4f` | Readiness |
+
+Contrast calculated with the WCAG 2 formula on `surface`, `layer`, `raised`, `hover` and `tint`:
+
+| Pair | Dark | Light | Minimum |
+| --- | --- | --- | --- |
+| `text` | 10.89–15.20 | 13.83–17.22 | 4.5 |
+| `muted` | 5.40–7.55 | 5.12–6.37 | 4.5 |
+| `accent` | 6.28–8.77 | 5.52–6.87 | 4.5 |
+| `warn` | 7.73–10.79 | 4.91–6.11 | 4.5 |
+| `bad` | 5.60–7.82 | 5.00–6.22 | 4.5 |
+| `ok` | 6.81–9.51 | 5.02–6.25 | 4.5 |
+| `ink` on `primary` | 6.31 | 5.45 | 4.5 |
+| `ink` on `bad` | 8.31 | 6.22 | 4.5 |
+| `control` on `surface` and `layer` | 3.68–4.01 | 3.53–3.69 | 3 |
+
+- **Type.** Geist for the interface and Geist Mono for code. Controls use 13 px medium and captions 12 px. Text preferences and zoom scale both the text and the control sizes.
+- **Shape.** Controls are 32 px high with a radius of 8. Boxed rows, menus and notices are rounder, and the client-decorated window uses 14.
+- **Elevation.** Only menus and dialogs cast a shadow. The conversation, the editor and the settings stay flat.
+- **Focus.** A 2 px `accent` ring sits inside the control so it never moves the layout. Filled buttons draw it in `ink` two pixels from the edge.
+
+## Original design targets
+
+> The sections below document the earlier web interface. Their CSS examples and contrast calculations are kept for reference. The [native implementation](../wiki/architecture/frontend-and-ux.md) uses GPUI layout and events. Verify contrast and scaling on the rendered controls when changing a token.
 
 ---
 

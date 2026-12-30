@@ -60,7 +60,7 @@ impl Form {
         self.original = Some(self.snapshot(cx));
     }
 
-    fn changed(&self, cx: &App) -> bool {
+    pub(super) fn changed(&self, cx: &App) -> bool {
         self.original
             .as_ref()
             .is_some_and(|saved| *saved != self.snapshot(cx))
@@ -100,8 +100,14 @@ impl Panel {
                 }
                 self.menu = Some(Menu::Settings);
                 let form = self.edit();
+                // A new connection starts with its key. The model list needs it.
+                let field = if profile.id.is_empty() {
+                    "key"
+                } else {
+                    "model"
+                };
                 form.load_profile(*profile, w, cx);
-                form.fields["model"].update(cx, |s, cx| s.focus(w, cx));
+                form.fields[field].update(cx, |s, cx| s.focus(w, cx));
                 self.notice = None;
                 cx.notify();
             }

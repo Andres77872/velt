@@ -32,10 +32,11 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parents[1]
 BINS = {"velt": ROOT / "target/release/velt"}
-# The Velt dark-mode Send control changes from --raised to --primary on input.
-# Read the right side of the form, away from the wordmark and the suggestions.
-DISABLED = bytes.fromhex("2d2825")
-ENABLED = bytes.fromhex("ff9f56")
+# The Velt dark-mode Send control changes from raised to primary on input
+# (native/src/style.rs). Read the right side of the form, away from the wordmark
+# and the suggestions. A baseline must share this palette and layout.
+DISABLED = bytes.fromhex("2f2b2a")
+ENABLED = bytes.fromhex("f5954f")
 
 
 def build():
@@ -138,7 +139,7 @@ def key(dpy, name):
 def placeholder(window, quick):
     # A single "x" and its caret finish before x=65. The Spanish prompt crosses
     # this strip in both views. Count bright glyph pixels on the dark form.
-    text = window.get_image(65, 22 if quick else 264, 67, 28, X.ZPixmap, 0xffffffff)
+    text = window.get_image(65, 18 if quick else 166, 67, 28, X.ZPixmap, 0xffffffff)
     return sum(v > 115 for v in text.data[1::4]) >= 20
 
 

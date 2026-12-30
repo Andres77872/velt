@@ -19,9 +19,9 @@ STRIDE = 4 * WIDTH
 PANEL_LEFT = (WIDTH - 704) // 2
 TEXT_START, TEXT_END = 4 * (PANEL_LEFT + 65), 4 * (PANEL_LEFT + 132)
 SEND_START, SEND_END = 4 * (PANEL_LEFT + 330), 4 * (PANEL_LEFT + 700)
-GLASS = bytes.fromhex("1e1a19")  # BGRx
-BUTTON = bytes.fromhex("2d2825")
-ACTIVE = bytes.fromhex("ff9f56")
+LAYER = bytes.fromhex("221f1e")  # BGRx
+BUTTON = bytes.fromhex("2f2b2a")
+ACTIVE = bytes.fromhex("f5954f")
 
 
 @contextmanager
@@ -111,17 +111,17 @@ class Probe:
                 continue
             # Keep only the band containing the form. Never save a screen image.
             pixels = sample.get_buffer().extract_dup(420 * STRIDE, 280 * STRIDE)
-            # The launcher can be one or two rows. Find the first solid strip
-            # of the editor around x=65, relative to the left edge of Velt.
-            band = range(25, 120) if quick else range(120, 160)
+            # Find the first solid strip of the editor around x=65, relative to
+            # the left edge of Velt. The quick entry is an editor on its own.
+            band = range(25, 120) if quick else range(4, 60)
             top = next((y for y in band
-                        if pixels.count(GLASS, y * STRIDE + TEXT_START,
+                        if pixels.count(LAYER, y * STRIDE + TEXT_START,
                                         y * STRIDE + TEXT_END) >= 54), None)
             if top is None:
                 continue
             # The single letter ends before this strip. Stop timing as soon as
             # the placeholder disappears, independently of the CSS transition.
-            letters = sum(green > 115 for y in range(top + 10, top + 33)
+            letters = sum(green > 115 for y in range(top + 12, top + 40)
                           for green in pixels[y * STRIDE + TEXT_START + 1:y * STRIDE + TEXT_END:4])
             if (letters >= 20) != empty:
                 continue
